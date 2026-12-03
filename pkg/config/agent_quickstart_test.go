@@ -21,8 +21,12 @@ func TestApplyAgentQuickstart_KeyOnly(t *testing.T) {
 	if err := ApplyAgentQuickstart(cfg, AgentQuickstart{}); err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Agent.Mode || cfg.NetworkState.Source != "http://64.38.144.158:32003" || cfg.Listen != "127.0.0.1:9000" {
+	if !cfg.Agent.Mode || cfg.NetworkState.Source != "https://devnet2-network.sentio.xyz" || cfg.Listen != "127.0.0.1:9000" {
 		t.Fatalf("mode=%v source=%q listen=%q", cfg.Agent.Mode, cfg.NetworkState.Source, cfg.Listen)
+	}
+	if !cfg.NetworkState.EndpointSignerMode() || cfg.NetworkState.EndpointChainID != 7892301 {
+		t.Fatalf("devnet2 verifies indexer endpoints by signer: tls=%v verify=%q chain=%d",
+			cfg.NetworkState.EndpointTLSEnabled(), cfg.NetworkState.EndpointVerify, cfg.NetworkState.EndpointChainID)
 	}
 	if !cfg.StorageIntegrity.Agent.Enabled || cfg.StorageIntegrity.Agent.StateDir != "" || cfg.StorageIntegrity.Agent.NetworkID != "" {
 		t.Fatalf("SI agent = %+v; want enabled with a discovered network and the default state dir", cfg.StorageIntegrity.Agent)
@@ -309,8 +313,8 @@ func TestApplyAgentQuickstart_OverriddenNetworkWarns(t *testing.T) {
 		q      AgentQuickstart
 		want   string
 	}{
-		"config source":   {func(c *Config) { c.Agent.Mode = true; c.NetworkState.Source = "http://node:10003" }, AgentQuickstart{ConfigFileLoaded: true, Network: "devnet2"}, "network_state.source"},
-		"flag source":     {func(c *Config) { c.Agent.Upstream = "10.0.0.8:9001"; c.NetworkState.Source = "network_state.yaml" }, AgentQuickstart{Network: "devnet2", SI: "off"}, "network_state.source"},
+		"config source": {func(c *Config) { c.Agent.Mode = true; c.NetworkState.Source = "http://node:10003" }, AgentQuickstart{ConfigFileLoaded: true, Network: "devnet2"}, "network_state.source"},
+		"flag source":   {func(c *Config) { c.Agent.Upstream = "10.0.0.8:9001"; c.NetworkState.Source = "network_state.yaml" }, AgentQuickstart{Network: "devnet2", SI: "off"}, "network_state.source"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			logs := captureQuickstartLogs(t)
@@ -357,5 +361,32 @@ func TestApplyAgentQuickstart_LogsTheConfigFileThatDisablesIt(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), "agent quickstart defaults are off") {
 		t.Fatalf("without a config file the quickstart applies:\n%s", logs.String())
+	}
+}
+
+// The preset's endpoint verification yields to anything configured: an
+// explicit endpoint_tls false keeps plaintext (and no signer mode, which
+// would not validate), and an explicit endpoint_verify is kept.
+func TestApplyAgentQuickstart_PresetEndpointVerifyYields(t *testing.T) {
+	off := quickstartBase()
+	plain := false
+	off.NetworkState.EndpointTLS = &plain
+	if err := ApplyAgentQuickstart(off, AgentQuickstart{}); err != nil {
+		t.Fatal(err)
+	}
+	if off.NetworkState.EndpointTLSEnabled() || off.NetworkState.EndpointVerify != "" || off.NetworkState.EndpointChainID != 0 {
+		t.Fatalf("endpoint_tls false must stay plaintext: %+v", off.NetworkState)
+	}
+	if err := off.Validate(); err != nil {
+		t.Fatalf("endpoint_tls false with the preset must validate: %v", err)
+	}
+
+	hostname := quickstartBase()
+	hostname.NetworkState.EndpointVerify = EndpointVerifyHostname
+	if err := ApplyAgentQuickstart(hostname, AgentQuickstart{}); err != nil {
+		t.Fatal(err)
+	}
+	if hostname.NetworkState.EndpointVerify != EndpointVerifyHostname || hostname.NetworkState.EndpointChainID != 0 || !hostname.NetworkState.EndpointTLSEnabled() {
+		t.Fatalf("an explicit endpoint_verify must win: %+v", hostname.NetworkState)
 	}
 }

@@ -117,13 +117,20 @@ func TestQuickstartPresetSetsEndpointTLS(t *testing.T) {
 	}
 }
 
-func TestDevnet2PresetStaysPlaintext(t *testing.T) {
+// The devnet2 indexers serve signer-bound TLS on their advertised ports, so
+// the preset bootstraps from an https host and verifies every advertised
+// endpoint by its registered signer.
+func TestDevnet2PresetVerifiesBySigner(t *testing.T) {
 	c := quickstartBase()
 	if err := ApplyAgentQuickstart(c, AgentQuickstart{}); err != nil {
 		t.Fatal(err)
 	}
-	if c.NetworkState.Source != "http://64.38.144.158:32003" || c.NetworkState.EndpointTLSEnabled() || c.NetworkState.IndexerRPCScheme() != "http" {
-		t.Fatalf("devnet2 preset changed: %+v", c.NetworkState)
+	ns := c.NetworkState
+	if ns.Source != "https://devnet2-network.sentio.xyz" || !ns.EndpointSignerMode() || ns.EndpointChainID != 7892301 || ns.IndexerRPCScheme() != "https" {
+		t.Fatalf("devnet2 preset: %+v", ns)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("the devnet2 preset must validate: %v", err)
 	}
 }
 
