@@ -22,16 +22,34 @@ const (
 
 // AgentNetworkPreset is what joining a named network sets.
 type AgentNetworkPreset struct {
-	// Source is the bootstrap storage RPC (network_state.source).
+	// Source is the bootstrap storage RPC (network_state.source). An https
+	// source is verified by host name like any Source.
 	Source string
 	// EndpointTLS is the network's network_state.endpoint_tls: whether the
 	// housegate and storage RPC endpoints its indexers advertise speak TLS.
 	EndpointTLS bool
+	// EndpointVerify and EndpointChainID are the network's
+	// network_state.endpoint_verify and endpoint_chain_id: how a TLS dial of
+	// an advertised endpoint authenticates the indexer ("signer": by its
+	// registered signer, on this chain).
+	EndpointVerify  string
+	EndpointChainID uint64
 }
 
 // AgentNetworkPresets maps -network names to their presets.
+//
+// devnet2 bootstraps from its network-state host behind a public certificate
+// and verifies every indexer endpoint by the signer the registry lists
+// (chain 7892301, the devnet2 L2). The indexers serve signer-bound TLS on
+// their advertised ports and stop accepting public plaintext, so the earlier
+// preset (plaintext http://64.38.144.158:32003) stops working then.
 var AgentNetworkPresets = map[string]AgentNetworkPreset{
-	"devnet2": {Source: "http://64.38.144.158:32003"},
+	"devnet2": {
+		Source:          "https://devnet2-network.sentio.xyz",
+		EndpointTLS:     true,
+		EndpointVerify:  EndpointVerifySigner,
+		EndpointChainID: 7892301,
+	},
 }
 
 // AgentQuickstart carries the agent-UX flags and env values of spec
@@ -95,6 +113,13 @@ func ApplyAgentQuickstart(cfg *Config, q AgentQuickstart) error {
 			if cfg.NetworkState.EndpointTLS == nil {
 				tlsOn := preset.EndpointTLS
 				cfg.NetworkState.EndpointTLS = &tlsOn
+			}
+			// Likewise for how those endpoints are verified: the preset
+			// fills it only when TLS is on and none of it was configured.
+			if cfg.NetworkState.EndpointTLSEnabled() && preset.EndpointVerify != "" &&
+				cfg.NetworkState.EndpointVerify == "" && cfg.NetworkState.EndpointChainID == 0 {
+				cfg.NetworkState.EndpointVerify = preset.EndpointVerify
+				cfg.NetworkState.EndpointChainID = preset.EndpointChainID
 			}
 		case q.Network != "" && cfg.NetworkState.Source != preset.Source:
 			// Final review M7: an explicitly given network that loses is

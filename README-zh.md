@@ -474,7 +474,7 @@ bazel-bin/cmd/housegate_/housegate -agent -agent-upstream 10.0.0.8:9001
 | `-endpoint-chain-id` | `0` | indexer 端点证书绑定的 chain id，`-endpoint-verify signer` 时必填（配置 `network_state.endpoint_chain_id`） |
 | `-agent-key` | (空) | JWS 签名用的以太坊私钥 |
 | `-agent-owner` | (空) | `-agent-key` 是 operator key 时的计费 owner（也可用 `HOUSEGATE_AGENT_OWNER`） |
-| `-network` | `devnet2`（无配置文件时） | agent 网络预设；`devnet2` = `http://64.38.144.158:32003`，端点为明文（也可用 `HOUSEGATE_NETWORK`）。预设在 `network_state.endpoint_tls` 未配置时也会设置它。`-state` / `HOUSEGATE_NETWORK_STATE_SOURCE` 与固定的 upstream 优先于它 |
+| `-network` | `devnet2`（无配置文件时） | agent 网络预设；`devnet2` = `https://devnet2-network.sentio.xyz`，indexer 端点按注册的 signer 校验（`endpoint_tls: true`、`endpoint_verify: signer`、`endpoint_chain_id: 7892301`）（也可用 `HOUSEGATE_NETWORK`）。预设在 `network_state.endpoint_tls` 未配置时会设置它；TLS 开启且 `endpoint_verify` / `endpoint_chain_id` 都未配置时也会设置这两项。`-state` / `HOUSEGATE_NETWORK_STATE_SOURCE` 与固定的 upstream 优先于它 |
 | `-si` | `auto`（无配置文件时） | storage-integrity 签名：`auto` 在 network state 为 RPC source 时启用，另有 `on`、`off`（也可用 `HOUSEGATE_SI`） |
 | `-si-state-dir` | 按操作系统 | `client_seq` 状态目录（也可用 `HOUSEGATE_SI_STATE_DIR`） |
 | `-si-lanes` | (空) | `client_seq` lane（也可用 `HOUSEGATE_SI_LANES`，配置项 `storage_integrity.agent.lanes`）：`auto`（默认）在网络报告已启用 client lane 后改用 client lane 签名，`off` 保持旧式 statement id（driver sidecar）。`storage_integrity.agent.max_inflight_per_lane`（默认 16）限制单个 client lane 上同时在途的 SI 语句数，旧式 lane 不受限。显式设置 `state_dir` 时，client lane 位于 `<state_dir>/<network_id>/<signer>/lanes/` |
