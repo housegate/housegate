@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/registry"
@@ -185,6 +186,10 @@ func TestRpcNetworkState_DatabaseHosting(t *testing.T) {
 			return indexer, nil
 		},
 	})
+	// The registry's answers change between the calls below, so every reading
+	// of the clock is past the previous answer's HostingTTL.
+	now := time.Unix(1_760_000_000, 0)
+	rpc.SetClock(func() time.Time { now = now.Add(network.HostingTTL); return now })
 	ctx := context.Background()
 	addr, id, hosted, err := rpc.DatabaseHosting(ctx, "shop")
 	if err != nil || !hosted || id != 2 || addr.Addr() != "10.0.0.2:9000" {

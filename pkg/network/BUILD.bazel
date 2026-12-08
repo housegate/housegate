@@ -26,12 +26,14 @@ go_library(
 go_test(
     name = "network_test",
     srcs = [
+        "export_test.go",
         "indexer_signers_test.go",
         "inmemory_commitgate_observer_test.go",
         "inmemory_hosting_test.go",
         "inmemory_writer_test.go",
         "permission_commitgate_observer_test.go",
         "permission_writer_predicate_test.go",
+        "rpc_hosting_cache_test.go",
         "rpc_indexer_scheme_test.go",
         "rpc_indexer_signer_test.go",
         "rpc_indexer_signers_test.go",

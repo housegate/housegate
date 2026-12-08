@@ -31,6 +31,12 @@ const infoFailureTTL = time.Minute
 // TTL is the cost.
 const infoSuccessTTL = time.Minute
 
+// writerSuccessTTL bounds how long a "yes" of the writer pre-check is reused
+// per database. The pre-check is advisory: a writer revoked within the TTL is
+// refused by the server, with the client_seq unspent. A "no" and an unknown
+// answer are never reused, so a grant takes effect at the next INSERT.
+const writerSuccessTTL = time.Minute
+
 // infoRefreshRetry is the minimum interval between refresh attempts of an
 // expired info answer whose last refresh failed; the stale answer is served
 // meanwhile (stale-while-error).
@@ -218,7 +224,8 @@ func (p *Plugin) checkSkew(ctx context.Context, database string, info registry.S
 // indexer hosting database refuses, locally and session-preserving. Any
 // error is "unknown" and the server decides: an RPC failure or an indexer
 // without the method (counted), or a database no indexer hosts (not a
-// discovery failure; the bootstrap cannot know its writers).
+// discovery failure; the bootstrap cannot know its writers). A "yes" is reused
+// for writerSuccessTTL.
 func (p *Plugin) precheckWriter(ctx context.Context, database string) error {
 	if p.discovery == nil || !p.writerPrecheck {
 		return nil
@@ -226,6 +233,12 @@ func (p *Plugin) precheckWriter(ctx context.Context, database string) error {
 	principal := p.account
 	if p.owner != "" {
 		principal = strings.ToLower(p.owner)
+	}
+	p.mu.Lock()
+	known := p.now().Before(p.writerUntil[database])
+	p.mu.Unlock()
+	if known {
+		return nil
 	}
 	ok, err := p.discovery.StorageIntegrityWriterCheck(ctx, database, principal)
 	if err != nil {
@@ -243,6 +256,9 @@ func (p *Plugin) precheckWriter(ctx context.Context, database string) error {
 			KeepSession: true,
 		}
 	}
+	p.mu.Lock()
+	p.writerUntil[database] = p.now().Add(writerSuccessTTL)
+	p.mu.Unlock()
 	return nil
 }
 
