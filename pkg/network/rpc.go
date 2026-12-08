@@ -65,6 +65,7 @@ type RpcNetworkState struct {
 	hostingMu    sync.Mutex
 	hosting      map[string]hostingEntry
 	hostingSeq   uint64 // orders hosting lookups and failures; see hostingEntry.seq
+	hostingSwept uint64 // the newest seq swept from hosting
 	replicaMu    sync.Mutex
 	replicaHosts map[string]replicaHostsEntry
 }
@@ -444,12 +445,14 @@ func (r *RpcNetworkState) resolveHosting(ctx context.Context, database string) (
 	return db, true, info, infoOK, nil
 }
 
-// storeHosting records e unless a newer outcome is already recorded.
+// storeHosting records e unless a newer outcome is already recorded, or may
+// have been: a sweep forgets which databases it dropped, so a lookup older than
+// anything swept is not recorded. That costs at most another lookup.
 func (r *RpcNetworkState) storeHosting(database string, e hostingEntry) {
 	now := r.clock()
 	r.hostingMu.Lock()
 	defer r.hostingMu.Unlock()
-	if r.hosting[database].seq > e.seq {
+	if e.seq < r.hostingSwept || e.seq < r.hosting[database].seq {
 		return
 	}
 	if r.hosting == nil {
@@ -458,6 +461,7 @@ func (r *RpcNetworkState) storeHosting(database string, e hostingEntry) {
 	if len(r.hosting) >= hostingSweepSize {
 		for k, old := range r.hosting {
 			if !now.Before(old.until) {
+				r.hostingSwept = max(r.hostingSwept, old.seq)
 				delete(r.hosting, k)
 			}
 		}

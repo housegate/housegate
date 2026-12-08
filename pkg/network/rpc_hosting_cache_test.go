@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -233,5 +234,36 @@ func TestRpcNetworkState_FailureAtThePreviousIndexerKeepsTheNewerAnswer(t *testi
 	}
 	if id := hostingID(t, rpc); id != 3 || lookups.Load() != 2 {
 		t.Fatalf("indexer = %d after %d lookups, want 3 still cached after 2", id, lookups.Load())
+	}
+}
+
+// Sweeping the cache does not forget the order: a lookup older than a swept
+// answer is still not kept.
+func TestRpcNetworkState_SweptHostingAnswerStillOutranksAnOlderLookup(t *testing.T) {
+	hold := make(chan struct{})
+	rpc, entered, lookups := movingDatabase(t, nil, hold)
+	var now atomic.Int64
+	rpc.SetClock(func() time.Time { return time.Unix(now.Load(), 0) })
+	slow := make(chan struct{})
+	go func() {
+		defer close(slow)
+		_, _, _, _ = rpc.DatabaseHosting(context.Background(), "shop")
+	}()
+	<-entered
+	if id := hostingID(t, rpc); id != 3 {
+		t.Fatalf("indexer = %d, want 3", id)
+	}
+	// The answer for shop expires, and enough other databases sweep it.
+	now.Add(int64(network.HostingTTL / time.Second))
+	for i := range network.HostingSweepSize {
+		if _, _, _, err := rpc.DatabaseHosting(context.Background(), "other"+strconv.Itoa(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := lookups.Load()
+	close(hold)
+	<-slow
+	if id := hostingID(t, rpc); id != 3 || lookups.Load() != before+1 {
+		t.Fatalf("indexer = %d after %d more lookups, want 3 from one more", id, lookups.Load()-before)
 	}
 }
