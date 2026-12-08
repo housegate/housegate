@@ -3,7 +3,9 @@ package network_test
 import (
 	"context"
 	"net"
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -116,5 +118,120 @@ func TestRpcNetworkState_UnreachableHostingIndexerIsResolvedAgain(t *testing.T) 
 		if got := strings.Join(bootstrap.calls, ","); got != tc.want {
 			t.Fatalf("%s: bootstrap calls = %s, want %s", tc.name, got, tc.want)
 		}
+	}
+}
+
+// movingDatabase is a registry where database "shop" moves from indexer 2 to
+// indexer 3: the first lookup reads 2 and, when hold is set, is answered only
+// once hold is closed; every later lookup reads 3.
+func movingDatabase(t *testing.T, ports map[uint64]uint16, hold chan struct{}) (rpc *network.RpcNetworkState, entered chan struct{}, lookups *atomic.Int32) {
+	t.Helper()
+	entered, lookups = make(chan struct{}), new(atomic.Int32)
+	rpc, _ = newFakeRpc(t, map[string]rpcMethod{
+		"sentio_getDatabaseInfoById": func([]interface{}) (interface{}, *rpcErrEnvelope) {
+			if lookups.Add(1) > 1 {
+				return network.DatabaseInfo{DatabaseId: "shop", IndexerId: 3}, nil
+			}
+			close(entered)
+			if hold != nil {
+				<-hold
+			}
+			return network.DatabaseInfo{DatabaseId: "shop", IndexerId: 2}, nil
+		},
+		"sentio_getIndexerInfoById": func(params []interface{}) (interface{}, *rpcErrEnvelope) {
+			id := uint64(params[0].(float64))
+			return network.IndexerInfo{IndexerId: id, IndexerUrl: "127.0.0.1", ClickhouseProxyPort: 9000, StorageNodeRpcPort: ports[id]}, nil
+		},
+	})
+	return rpc, entered, lookups
+}
+
+func hostingID(t *testing.T, rpc *network.RpcNetworkState) uint64 {
+	t.Helper()
+	_, id, hosted, err := rpc.DatabaseHosting(context.Background(), "shop")
+	if err != nil || !hosted {
+		t.Fatalf("hosting: hosted = %v, %v", hosted, err)
+	}
+	return id
+}
+
+// A lookup that started earlier but finishes later does not replace the newer
+// answer.
+func TestRpcNetworkState_SlowHostingLookupKeepsTheNewerAnswer(t *testing.T) {
+	hold := make(chan struct{})
+	rpc, entered, lookups := movingDatabase(t, nil, hold)
+	slow := make(chan struct{})
+	go func() {
+		defer close(slow)
+		_, _, _, _ = rpc.DatabaseHosting(context.Background(), "shop")
+	}()
+	<-entered
+	if id := hostingID(t, rpc); id != 3 {
+		t.Fatalf("indexer = %d, want 3", id)
+	}
+	close(hold)
+	<-slow
+	if id := hostingID(t, rpc); id != 3 || lookups.Load() != 2 {
+		t.Fatalf("indexer = %d after %d lookups, want 3 still cached after 2", id, lookups.Load())
+	}
+}
+
+// A lookup that started before its database's indexer proved unreachable may
+// have read the same outdated registry, so its answer is not kept either.
+func TestRpcNetworkState_HostingLookupOlderThanAFailureIsNotKept(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := uint16(l.Addr().(*net.TCPAddr).Port)
+	l.Close()
+	hold := make(chan struct{})
+	rpc, entered, lookups := movingDatabase(t, map[uint64]uint16{3: closed}, hold)
+	slow := make(chan struct{})
+	go func() {
+		defer close(slow)
+		_, _, _, _ = rpc.DatabaseHosting(context.Background(), "shop")
+	}()
+	<-entered
+	if _, err := rpc.StorageIntegrityWriterCheck(context.Background(), "shop", "0xb1"); err == nil {
+		t.Fatal("want an error from the closed port")
+	}
+	close(hold)
+	<-slow
+	if id := hostingID(t, rpc); id != 3 || lookups.Load() != 3 {
+		t.Fatalf("indexer = %d after %d lookups, want 3 from a third lookup", id, lookups.Load())
+	}
+}
+
+// A call that fails against the previous indexer does not drop the answer
+// resolved since.
+func TestRpcNetworkState_FailureAtThePreviousIndexerKeepsTheNewerAnswer(t *testing.T) {
+	called, fail := make(chan struct{}), make(chan struct{})
+	_, old := hostingFake(t, map[string]rpcMethod{
+		"sentio_isDatabaseWriter": func([]interface{}) (interface{}, *rpcErrEnvelope) {
+			close(called)
+			<-fail
+			panic(http.ErrAbortHandler) // closes the connection without an answer
+		},
+	})
+	rpc, _, lookups := movingDatabase(t, map[uint64]uint16{2: old, 3: 1}, nil)
+	var now atomic.Int64
+	rpc.SetClock(func() time.Time { return time.Unix(now.Load(), 0) })
+	failed := make(chan error)
+	go func() {
+		_, err := rpc.StorageIntegrityWriterCheck(context.Background(), "shop", "0xb1")
+		failed <- err
+	}()
+	<-called
+	now.Add(int64(network.HostingTTL / time.Second))
+	if id := hostingID(t, rpc); id != 3 {
+		t.Fatalf("indexer = %d, want 3", id)
+	}
+	close(fail)
+	if err := <-failed; err == nil {
+		t.Fatal("want an error from the aborted call")
+	}
+	if id := hostingID(t, rpc); id != 3 || lookups.Load() != 2 {
+		t.Fatalf("indexer = %d after %d lookups, want 3 still cached after 2", id, lookups.Load())
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/housegate/housegate/pkg/network"
@@ -47,6 +48,7 @@ type rpcMethod func(params []interface{}) (result interface{}, err *rpcErrEnvelo
 // records the method names hit in arrival order.
 type fakeRpcServer struct {
 	methods map[string]rpcMethod
+	mu      sync.Mutex // guards calls while requests overlap
 	calls   []string
 }
 
@@ -56,7 +58,9 @@ func (f *fakeRpcServer) handler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	f.mu.Lock()
 	f.calls = append(f.calls, req.Method)
+	f.mu.Unlock()
 	resp := rpcResponse{JsonRpc: "2.0", ID: req.ID, Result: json.RawMessage("null")}
 	fn, ok := f.methods[req.Method]
 	if !ok {

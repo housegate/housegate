@@ -64,6 +64,7 @@ type RpcNetworkState struct {
 	now          func() time.Time
 	hostingMu    sync.Mutex
 	hosting      map[string]hostingEntry
+	hostingSeq   uint64 // orders hosting lookups and failures; see hostingEntry.seq
 	replicaMu    sync.Mutex
 	replicaHosts map[string]replicaHostsEntry
 }
@@ -78,8 +79,14 @@ const HostingTTL = 5 * time.Second
 // expired entries.
 const hostingSweepSize = 256
 
-// hostingEntry is a cached database and the indexer hosting it.
+// hostingEntry is the outcome of the newest lookup of a database: the database
+// and the indexer hosting it, reusable before until. An outcome that is not
+// reused (not hosted, or its indexer proved unreachable) has a zero until and
+// only keeps its place in the order.
 type hostingEntry struct {
+	// seq is when the lookup started, or the failure was seen. A lookup that
+	// started earlier never replaces the entry, however late it finishes.
+	seq   uint64
 	db    DatabaseInfo
 	info  IndexerInfo
 	until time.Time
@@ -408,51 +415,69 @@ func (r *RpcNetworkState) clock() time.Time {
 // HostingTTL: an unknown or PendingDelete database, an unknown indexer and a
 // failed lookup are asked again.
 func (r *RpcNetworkState) resolveHosting(ctx context.Context, database string) (db DatabaseInfo, dbOK bool, info IndexerInfo, infoOK bool, err error) {
+	now := r.clock()
 	r.hostingMu.Lock()
-	e, cached := r.hosting[database]
-	r.hostingMu.Unlock()
-	if cached && r.clock().Before(e.until) {
+	if e := r.hosting[database]; now.Before(e.until) {
+		r.hostingMu.Unlock()
 		return e.db, true, e.info, true, nil
 	}
+	r.hostingSeq++
+	seq := r.hostingSeq
+	r.hostingMu.Unlock()
 	dbOK, err = r.call(ctx, "sentio_getDatabaseInfoById", []interface{}{database}, &db)
 	if err != nil {
 		return db, false, info, false, fmt.Errorf("rpc: database %s lookup: %w", database, err)
 	}
 	if !dbOK {
+		r.storeHosting(database, hostingEntry{seq: seq})
 		return db, false, info, false, nil
 	}
 	infoOK, err = r.call(ctx, "sentio_getIndexerInfoById", []interface{}{db.IndexerId}, &info)
 	if err != nil {
 		return db, true, info, false, fmt.Errorf("rpc: indexer %d hosting %s: %w", db.IndexerId, database, err)
 	}
+	e := hostingEntry{seq: seq}
 	if infoOK && !db.PendingDelete {
-		now := r.clock()
-		r.hostingMu.Lock()
-		if r.hosting == nil {
-			r.hosting = map[string]hostingEntry{}
-		}
-		if len(r.hosting) >= hostingSweepSize {
-			for k, e := range r.hosting {
-				if !now.Before(e.until) {
-					delete(r.hosting, k)
-				}
+		e.db, e.info, e.until = db, info, r.clock().Add(HostingTTL)
+	}
+	r.storeHosting(database, e)
+	return db, true, info, infoOK, nil
+}
+
+// storeHosting records e unless a newer outcome is already recorded.
+func (r *RpcNetworkState) storeHosting(database string, e hostingEntry) {
+	now := r.clock()
+	r.hostingMu.Lock()
+	defer r.hostingMu.Unlock()
+	if r.hosting[database].seq > e.seq {
+		return
+	}
+	if r.hosting == nil {
+		r.hosting = map[string]hostingEntry{}
+	}
+	if len(r.hosting) >= hostingSweepSize {
+		for k, old := range r.hosting {
+			if !now.Before(old.until) {
+				delete(r.hosting, k)
 			}
 		}
-		r.hosting[database] = hostingEntry{db: db, info: info, until: now.Add(HostingTTL)}
-		r.hostingMu.Unlock()
 	}
-	return db, true, info, infoOK, nil
+	r.hosting[database] = e
 }
 
 // callHosting is callAt against the endpoint resolved for database. When the
 // indexer gives no JSON-RPC answer the resolution is dropped, in case the
-// database or the indexer moved.
+// database or the indexer moved, together with any lookup already in flight.
+// A resolution that has since changed to another endpoint is kept.
 func (r *RpcNetworkState) callHosting(ctx context.Context, database, endpoint, method string, params []interface{}, result interface{}) (bool, error) {
 	ok, err := r.callAt(ctx, endpoint, method, params, result)
 	var answered *jsonrpcError
 	if err != nil && !errors.As(err, &answered) {
 		r.hostingMu.Lock()
-		delete(r.hosting, database)
+		if e, recorded := r.hosting[database]; recorded && r.storageEndpoint(e.info.IndexerUrl, e.info.StorageNodeRpcPort) == endpoint {
+			r.hostingSeq++
+			r.hosting[database] = hostingEntry{seq: r.hostingSeq}
+		}
 		r.hostingMu.Unlock()
 	}
 	return ok, err
