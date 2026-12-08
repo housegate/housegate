@@ -285,3 +285,50 @@ func TestSignerModeRedialKeepsTheConfiguredName(t *testing.T) {
 	}
 	_ = net.Conn(r)
 }
+
+// The signer lookup is a round trip to the network state. It runs alongside
+// the connect and handshake instead of after them: this server completes the
+// handshake only once the lookup has started.
+func TestSignerModeLooksTheSignerUpDuringTheHandshake(t *testing.T) {
+	key, address := signerKey(t)
+	cert := signerCert(t, key, chainID)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	started := make(chan struct{})
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			return
+		}
+		_ = tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{cert}}).Handshake()
+	}()
+	lookups := 0
+	cfg, err := endpointtls.NewSigner(chainID, func(string) (string, error) {
+		lookups++
+		close(started)
+		return address, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := cfg.Dial(context.Background(), l.Addr().String(), 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	conn.Close()
+	<-served
+	if lookups != 1 {
+		t.Fatalf("lookups = %d, want one per dial", lookups)
+	}
+}

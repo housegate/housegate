@@ -144,7 +144,10 @@ type Plugin struct {
 	infos map[string]infoEntry // by database; successes only, for infoSuccessTTL
 	// infoFailures remembers a failed info lookup per database for
 	// infoFailureTTL; discoveryWarnEvery throttles the P7 fallback warning.
-	infoFailures       map[string]infoFailure
+	infoFailures map[string]infoFailure
+	// writerUntil is when the writer pre-check's last "yes" expires, by
+	// database; the principal is fixed for the plugin.
+	writerUntil        map[string]time.Time
 	discoveryWarnEvery time.Duration
 	statusWarnEvery    time.Duration // throttles the status-lookup failure warning per table
 	// logKey scopes this plugin's throttled-log ids. It is a per-process
@@ -300,6 +303,7 @@ func New(opts Options) (*Plugin, error) {
 		selectors:          map[string]*laneSelector{},
 		infos:              map[string]infoEntry{},
 		infoFailures:       map[string]infoFailure{},
+		writerUntil:        map[string]time.Time{},
 		discoveryWarnEvery: discoveryWarnInterval,
 		statusWarnEvery:    statusWarnInterval,
 		logKey:             pluginLogKeys.Add(1),

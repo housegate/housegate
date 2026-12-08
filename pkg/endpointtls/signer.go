@@ -168,7 +168,8 @@ func CertificateSigner(leaf *x509.Certificate, chainID uint64, now time.Time) (s
 
 // SignerLookup returns the signer address the network state registers for
 // the indexer advertising addr ("host:port"). An error, or an empty address,
-// refuses the connection.
+// refuses the connection. A dial calls it once, from its own goroutine, while
+// it connects; a dial that fails first leaves the call to finish unused.
 type SignerLookup func(addr string) (string, error)
 
 // signerVerifier checks a server certificate against the signer registered

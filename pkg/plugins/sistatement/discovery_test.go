@@ -335,6 +335,40 @@ func TestDiscovery_WriterPrecheckUnhostedDatabaseIsUnknown(t *testing.T) {
 	}
 }
 
+// The pre-check is advisory, so a "yes" is reused for writerSuccessTTL: the
+// server still refuses a writer revoked meanwhile. A "no" or an unknown answer
+// is asked again, so a grant takes effect at the next INSERT.
+func TestDiscovery_WriterPrecheckReusesOnlyAYes(t *testing.T) {
+	d := &fakeDiscovery{info: goodInfo()}
+	p, _, _ := discoveryPlugin(t, d, "", true)
+	now := time.Unix(1_760_000_000, 0)
+	p.now = func() time.Time { return now }
+	sess := int64(0)
+	for _, step := range []struct {
+		name      string
+		writer    bool
+		writerErr error
+		advance   time.Duration
+		refused   bool
+		checks    int
+	}{
+		{name: "no", refused: true, checks: 1},
+		{name: "no is asked again", refused: true, checks: 2},
+		{name: "unknown", writerErr: errors.New("timeout"), checks: 3},
+		{name: "unknown is asked again, now yes", writer: true, checks: 4},
+		{name: "yes is reused", checks: 4},
+		{name: "yes expires", advance: writerSuccessTTL, refused: true, checks: 5},
+	} {
+		d.writer, d.writerErr = step.writer, step.writerErr
+		now = now.Add(step.advance)
+		sess++
+		err := p.OnQuery(context.Background(), insertQctx(newSession(sess, ""), lateSQL))
+		if (err != nil) != step.refused || len(d.checked) != step.checks {
+			t.Fatalf("%s: err = %v, checks = %d; want refused %v after %d checks", step.name, err, len(d.checked), step.refused, step.checks)
+		}
+	}
+}
+
 func TestDiscovery_OwnerIsThePrecheckPrincipal(t *testing.T) {
 	d := &fakeDiscovery{info: goodInfo(), writer: true}
 	p, _, _ := discoveryPlugin(t, d, "", true)

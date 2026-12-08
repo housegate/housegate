@@ -26,6 +26,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -44,7 +45,8 @@ import (
 // RpcNetworkState is a read-only registry.Registry backed by a sentio
 // storage-node JSON-RPC endpoint. Concurrency-safe: nextID is atomic;
 // the http client is goroutine-safe; the only state held between calls
-// is the replica-hosts cache, guarded by replicaMu.
+// is the hosting cache, guarded by hostingMu, and the replica-hosts cache,
+// guarded by replicaMu.
 type RpcNetworkState struct {
 	endpoint string
 	client   *http.Client
@@ -58,10 +60,37 @@ type RpcNetworkState struct {
 	// advertise; empty means the scheme of endpoint.
 	indexerScheme string
 
-	// now is the replica-hosts cache's clock; nil means time.Now.
+	// now is the caches' clock; nil means time.Now.
 	now          func() time.Time
+	hostingMu    sync.Mutex
+	hosting      map[string]hostingEntry
+	hostingSeq   uint64 // orders hosting lookups and failures; see hostingEntry.seq
+	hostingSwept uint64 // the newest seq swept from hosting
 	replicaMu    sync.Mutex
 	replicaHosts map[string]replicaHostsEntry
+}
+
+// HostingTTL is how long RpcNetworkState reuses the answer to "which indexer
+// hosts this database". An agent asks it for the table status, the SI info,
+// the writer pre-check and the upstream switch of every SI INSERT, and each
+// answer costs two sequential round trips to the source.
+const HostingTTL = 5 * time.Second
+
+// hostingSweepSize is the cache size at which an insert first drops the
+// expired entries.
+const hostingSweepSize = 256
+
+// hostingEntry is the outcome of the newest lookup of a database: the database
+// and the indexer hosting it, reusable before until. An outcome that is not
+// reused (not hosted, or its indexer proved unreachable) has a zero until and
+// only keeps its place in the order.
+type hostingEntry struct {
+	// seq is when the lookup started, or the failure was seen. A lookup that
+	// started earlier never replaces the entry, however late it finishes.
+	seq   uint64
+	db    DatabaseInfo
+	info  IndexerInfo
+	until time.Time
 }
 
 // DefaultReplicaHostsTTL is how long RpcNetworkState reuses one database's
@@ -373,27 +402,106 @@ func (r *RpcNetworkState) storageEndpointFor(ctx context.Context, database strin
 	return endpoint, nil
 }
 
+// clock is the caches' current time.
+func (r *RpcNetworkState) clock() time.Time {
+	if r.now != nil {
+		return r.now()
+	}
+	return time.Now()
+}
+
+// resolveHosting returns database and the indexer hosting it. dbOK=false
+// means the registry does not know the database, infoOK=false that it does not
+// know the indexer. Only a complete answer for a live database is reused, for
+// HostingTTL: an unknown or PendingDelete database, an unknown indexer and a
+// failed lookup are asked again.
+func (r *RpcNetworkState) resolveHosting(ctx context.Context, database string) (db DatabaseInfo, dbOK bool, info IndexerInfo, infoOK bool, err error) {
+	now := r.clock()
+	r.hostingMu.Lock()
+	if e := r.hosting[database]; now.Before(e.until) {
+		r.hostingMu.Unlock()
+		return e.db, true, e.info, true, nil
+	}
+	r.hostingSeq++
+	seq := r.hostingSeq
+	r.hostingMu.Unlock()
+	dbOK, err = r.call(ctx, "sentio_getDatabaseInfoById", []interface{}{database}, &db)
+	if err != nil {
+		return db, false, info, false, fmt.Errorf("rpc: database %s lookup: %w", database, err)
+	}
+	if !dbOK {
+		r.storeHosting(database, hostingEntry{seq: seq})
+		return db, false, info, false, nil
+	}
+	infoOK, err = r.call(ctx, "sentio_getIndexerInfoById", []interface{}{db.IndexerId}, &info)
+	if err != nil {
+		return db, true, info, false, fmt.Errorf("rpc: indexer %d hosting %s: %w", db.IndexerId, database, err)
+	}
+	e := hostingEntry{seq: seq}
+	if infoOK && !db.PendingDelete {
+		e.db, e.info, e.until = db, info, r.clock().Add(HostingTTL)
+	}
+	r.storeHosting(database, e)
+	return db, true, info, infoOK, nil
+}
+
+// storeHosting records e unless a newer outcome is already recorded, or may
+// have been: a sweep forgets which databases it dropped, so a lookup older than
+// anything swept is not recorded. That costs at most another lookup.
+func (r *RpcNetworkState) storeHosting(database string, e hostingEntry) {
+	now := r.clock()
+	r.hostingMu.Lock()
+	defer r.hostingMu.Unlock()
+	if e.seq < r.hostingSwept || e.seq < r.hosting[database].seq {
+		return
+	}
+	if r.hosting == nil {
+		r.hosting = map[string]hostingEntry{}
+	}
+	if len(r.hosting) >= hostingSweepSize {
+		for k, old := range r.hosting {
+			if !now.Before(old.until) {
+				r.hostingSwept = max(r.hostingSwept, old.seq)
+				delete(r.hosting, k)
+			}
+		}
+	}
+	r.hosting[database] = e
+}
+
+// callHosting is callAt against the endpoint resolved for database. When the
+// indexer gives no JSON-RPC answer the resolution is dropped, in case the
+// database or the indexer moved, together with any lookup already in flight.
+// A resolution that has since changed to another endpoint is kept.
+func (r *RpcNetworkState) callHosting(ctx context.Context, database, endpoint, method string, params []interface{}, result interface{}) (bool, error) {
+	ok, err := r.callAt(ctx, endpoint, method, params, result)
+	var answered *jsonrpcError
+	if err != nil && !errors.As(err, &answered) {
+		r.hostingMu.Lock()
+		if e, recorded := r.hosting[database]; recorded && r.storageEndpoint(e.info.IndexerUrl, e.info.StorageNodeRpcPort) == endpoint {
+			r.hostingSeq++
+			r.hosting[database] = hostingEntry{seq: r.hostingSeq}
+		}
+		r.hostingMu.Unlock()
+	}
+	return ok, err
+}
+
 // hostingStorageEndpoint returns the storage RPC endpoint of the indexer
 // hosting database; hosted=false (and no error) means the database is
 // unknown to the registry.
 func (r *RpcNetworkState) hostingStorageEndpoint(ctx context.Context, database string) (endpoint string, hosted bool, err error) {
-	var db DatabaseInfo
-	ok, err := r.call(ctx, "sentio_getDatabaseInfoById", []interface{}{database}, &db)
+	db, dbOK, info, infoOK, err := r.resolveHosting(ctx, database)
 	if err != nil {
 		// Not "unknown": the bootstrap may not host the database, so its
 		// answer could be wrong. The caller treats the error as a failed
 		// lookup (status: unsigned pass-through, the server answers 733).
-		return "", false, fmt.Errorf("rpc: database %s lookup: %w", database, err)
+		return "", false, err
 	}
-	if !ok {
+	if !dbOK {
 		return "", false, nil
 	}
-	var info IndexerInfo
-	ok, err = r.call(ctx, "sentio_getIndexerInfoById", []interface{}{db.IndexerId}, &info)
-	if err != nil {
-		return "", false, fmt.Errorf("rpc: indexer %d hosting %s: %w", db.IndexerId, database, err)
-	}
-	if !ok || info.IndexerUrl == "" || info.StorageNodeRpcPort == 0 {
+	if !infoOK || info.IndexerUrl == "" || info.StorageNodeRpcPort == 0 {
 		return "", false, fmt.Errorf("rpc: indexer %d hosting %s advertises no storage RPC endpoint", db.IndexerId, database)
 	}
 	return r.storageEndpoint(info.IndexerUrl, info.StorageNodeRpcPort), true, nil
@@ -422,20 +530,17 @@ func (r *RpcNetworkState) storageEndpoint(indexerURL string, port uint16) string
 // a JSON-null or PendingDelete database is not hosted; a hosted database
 // whose indexer is unknown or advertises no housegate address is an error.
 func (r *RpcNetworkState) DatabaseHosting(ctx context.Context, database string) (registry.ProxyAddress, uint64, bool, error) {
-	var db DatabaseInfo
-	ok, err := r.call(ctx, "sentio_getDatabaseInfoById", []interface{}{database}, &db)
-	if err != nil {
-		return registry.ProxyAddress{}, 0, false, fmt.Errorf("rpc: database %s lookup: %w", database, err)
-	}
-	if !ok || db.PendingDelete {
+	db, dbOK, info, infoOK, err := r.resolveHosting(ctx, database)
+	if dbOK && db.PendingDelete {
 		return registry.ProxyAddress{}, 0, false, nil
 	}
-	var info IndexerInfo
-	ok, err = r.call(ctx, "sentio_getIndexerInfoById", []interface{}{db.IndexerId}, &info)
 	if err != nil {
-		return registry.ProxyAddress{}, 0, false, fmt.Errorf("rpc: indexer %d hosting %s: %w", db.IndexerId, database, err)
+		return registry.ProxyAddress{}, 0, false, err
 	}
-	if !ok {
+	if !dbOK {
+		return registry.ProxyAddress{}, 0, false, nil
+	}
+	if !infoOK {
 		return registry.ProxyAddress{}, 0, false, fmt.Errorf("rpc: indexer %d hosting %s is unknown", db.IndexerId, database)
 	}
 	return hostingProxyAddress(database, db.IndexerId, info)
@@ -452,7 +557,7 @@ func (r *RpcNetworkState) StorageIntegrityTableStatus(ctx context.Context, datab
 		return registry.TableStatus{}, fmt.Errorf("rpc: getStorageIntegrityTableStatus %s.%s: %w", database, table, err)
 	}
 	var status registry.TableStatus
-	ok, err := r.callAt(ctx, endpoint, "sentio_getStorageIntegrityTableStatus", []interface{}{database, table}, &status)
+	ok, err := r.callHosting(ctx, database, endpoint, "sentio_getStorageIntegrityTableStatus", []interface{}{database, table}, &status)
 	if err != nil {
 		return registry.TableStatus{}, fmt.Errorf("rpc: getStorageIntegrityTableStatus %s.%s: %w", database, table, err)
 	}
@@ -478,7 +583,7 @@ func (r *RpcNetworkState) StorageIntegrityInfo(ctx context.Context, database str
 		return registry.StorageIntegrityInfo{}, err
 	}
 	var info registry.StorageIntegrityInfo
-	ok, err := r.callAt(ctx, endpoint, "sentio_getStorageIntegrityInfo", nil, &info)
+	ok, err := r.callHosting(ctx, database, endpoint, "sentio_getStorageIntegrityInfo", nil, &info)
 	if err != nil {
 		return registry.StorageIntegrityInfo{}, fmt.Errorf("rpc: getStorageIntegrityInfo at %s: %w", endpoint, err)
 	}
@@ -502,7 +607,7 @@ func (r *RpcNetworkState) StorageIntegrityWriterCheck(ctx context.Context, datab
 		return false, fmt.Errorf("rpc: isDatabaseWriter %s: %w", database, registry.ErrDatabaseNotHosted)
 	}
 	var writer bool
-	ok, err := r.callAt(ctx, endpoint, "sentio_isDatabaseWriter", []interface{}{database, account}, &writer)
+	ok, err := r.callHosting(ctx, database, endpoint, "sentio_isDatabaseWriter", []interface{}{database, account}, &writer)
 	if err != nil {
 		return false, fmt.Errorf("rpc: isDatabaseWriter at %s: %w", endpoint, err)
 	}
@@ -524,11 +629,7 @@ var _ registry.StorageIntegrityDiscovery = (*RpcNetworkState)(nil)
 // map. A successful answer is reused for DefaultReplicaHostsTTL per database;
 // a failed lookup is not cached.
 func (r *RpcNetworkState) StorageIntegrityReplicaHosts(ctx context.Context, database string, owner uint64) ([]uint64, error) {
-	now := time.Now
-	if r.now != nil {
-		now = r.now
-	}
-	at := now()
+	at := r.clock()
 	r.replicaMu.Lock()
 	if e, ok := r.replicaHosts[database]; ok && at.Before(e.until) {
 		r.replicaMu.Unlock()

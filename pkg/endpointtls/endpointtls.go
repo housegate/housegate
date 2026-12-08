@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -169,6 +170,17 @@ func (c *Config) dial(ctx context.Context, network, target, name string, timeout
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
+	}
+	if c.SignerMode() {
+		// The lookup is a round trip to the network state. Start it now, so
+		// it overlaps the connect and the handshake; verification waits for
+		// its answer. Every dial still asks afresh.
+		signer := *c.signer
+		ask := signer.lookup
+		answer := sync.OnceValues(func() (string, error) { return ask(name) })
+		go answer()
+		signer.lookup = func(string) (string, error) { return answer() }
+		c = &Config{base: c.base, signer: &signer}
 	}
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, network, target)
