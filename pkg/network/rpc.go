@@ -446,13 +446,19 @@ func (r *RpcNetworkState) resolveHosting(ctx context.Context, database string) (
 }
 
 // storeHosting records e unless a newer outcome is already recorded, or may
-// have been: a sweep forgets which databases it dropped, so a lookup older than
-// anything swept is not recorded. That costs at most another lookup.
+// have been: a sweep forgets which databases it dropped, so for a database with
+// no entry, a lookup older than anything swept is not recorded. That costs at
+// most another lookup. An entry is newer than anything swept for its database,
+// so it alone decides.
 func (r *RpcNetworkState) storeHosting(database string, e hostingEntry) {
 	now := r.clock()
 	r.hostingMu.Lock()
 	defer r.hostingMu.Unlock()
-	if e.seq < r.hostingSwept || e.seq < r.hosting[database].seq {
+	newest := r.hostingSwept
+	if recorded, ok := r.hosting[database]; ok {
+		newest = recorded.seq
+	}
+	if e.seq < newest {
 		return
 	}
 	if r.hosting == nil {
