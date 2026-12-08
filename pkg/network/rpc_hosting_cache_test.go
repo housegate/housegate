@@ -267,3 +267,60 @@ func TestRpcNetworkState_SweptHostingAnswerStillOutranksAnOlderLookup(t *testing
 		t.Fatalf("indexer = %d after %d more lookups, want 3 from one more", id, lookups.Load()-before)
 	}
 }
+
+// A sweep of other databases does not make a recorded answer outrank a newer
+// lookup of the same database.
+func TestRpcNetworkState_NewerHostingLookupReplacesTheAnswerAfterASweep(t *testing.T) {
+	// The first lookup of shop reads indexer 2 and the second, after a move,
+	// indexer 3. Each is answered once its release channel is closed.
+	var lookups atomic.Int32
+	entered := make(chan struct{})
+	release := []chan struct{}{make(chan struct{}), make(chan struct{})}
+	rpc, _ := newFakeRpc(t, map[string]rpcMethod{
+		"sentio_getDatabaseInfoById": func(params []interface{}) (interface{}, *rpcErrEnvelope) {
+			name := params[0].(string)
+			if name != "shop" {
+				return network.DatabaseInfo{DatabaseId: name, IndexerId: 4}, nil
+			}
+			n := int(lookups.Add(1))
+			if n <= len(release) {
+				entered <- struct{}{}
+				<-release[n-1]
+			}
+			return network.DatabaseInfo{DatabaseId: name, IndexerId: uint64(min(n+1, 3))}, nil
+		},
+		"sentio_getIndexerInfoById": func(params []interface{}) (interface{}, *rpcErrEnvelope) {
+			return network.IndexerInfo{IndexerId: uint64(params[0].(float64)), IndexerUrl: "127.0.0.1", ClickhouseProxyPort: 9000}, nil
+		},
+	})
+	var now atomic.Int64
+	rpc.SetClock(func() time.Time { return time.Unix(now.Load(), 0) })
+	var done []chan struct{}
+	for range release {
+		finished := make(chan struct{})
+		done = append(done, finished)
+		go func() {
+			defer close(finished)
+			_, _, _, _ = rpc.DatabaseHosting(context.Background(), "shop")
+		}()
+		<-entered
+	}
+	// Later lookups of other databases fill the cache and expire, so recording
+	// the first answer for shop sweeps them.
+	for i := range network.HostingSweepSize {
+		if _, _, _, err := rpc.DatabaseHosting(context.Background(), "other"+strconv.Itoa(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now.Add(int64(network.HostingTTL / time.Second))
+	close(release[0])
+	<-done[0]
+	if id := hostingID(t, rpc); id != 2 {
+		t.Fatalf("indexer = %d after the first lookup, want 2", id)
+	}
+	close(release[1])
+	<-done[1]
+	if id := hostingID(t, rpc); id != 3 || lookups.Load() != 2 {
+		t.Fatalf("indexer = %d after %d lookups, want 3 cached from the second", id, lookups.Load())
+	}
+}
