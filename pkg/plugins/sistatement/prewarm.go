@@ -23,45 +23,55 @@ const prewarmTimeout = defaultSwitchTimeout
 // the writer pre-check at the same time: they are independent round trips.
 // The info and writer answers only count once the target is Active; until
 // then nothing about them is observed or remembered (resolveNetworkID,
-// precheckWriter). A target that is not Active does not wait for them: they
-// finish in the background, bounded by prewarmTimeout, and only cache good
-// answers.
+// precheckWriter).
+//
+// The info and writer lookups run detached from the statement, so a target
+// that is not Active returns without waiting for them: they finish in the
+// background, bounded by prewarmTimeout, and only cache good answers. For an
+// Active target the statement waits for both answers and its own context
+// (deadline and cancellation) is the lookups' only bound, as when they ran in
+// line.
 func (p *Plugin) targetLookups(ctx context.Context, target sicore.InsertTarget) (status registry.TableStatus, active bool, info infoLookup, writer writerAnswer) {
 	if p.discovery == nil {
 		status, active = p.activeStatus(ctx, target)
 		return status, active, info, writer
 	}
+	detached := context.WithoutCancel(ctx)
+	var (
+		lctx    context.Context
+		lcancel context.CancelFunc
+	)
+	if d, ok := ctx.Deadline(); ok {
+		lctx, lcancel = context.WithDeadline(detached, d)
+	} else {
+		lctx, lcancel = context.WithCancel(detached)
+	}
 	infoc, writerc := make(chan infoLookup, 1), make(chan writerAnswer, 1)
-	lookups := func(ctx context.Context) {
+	lookups := func() {
+		defer lcancel()
 		var wg sync.WaitGroup
 		wg.Add(1)
-		go func() { defer wg.Done(); infoc <- p.siInfo(ctx, target.Database) }()
-		writerc <- p.lookupWriter(ctx, target.Database)
+		go func() { defer wg.Done(); infoc <- p.siInfo(lctx, target.Database) }()
+		writerc <- p.lookupWriter(lctx, target.Database)
 		wg.Wait()
 	}
 	if !p.goBackground(func(bg context.Context) {
-		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), prewarmTimeout)
-		defer cancel()
-		stop := context.AfterFunc(bg, cancel)
+		stop := context.AfterFunc(bg, lcancel)
 		defer stop()
-		lookups(lctx)
+		lookups()
 	}) {
-		go lookups(ctx) // closing: no background context to hang them on
+		go lookups() // closing: no background context to hang them on
 	}
 	status, active = p.activeStatus(ctx, target)
 	if !active {
+		time.AfterFunc(prewarmTimeout, lcancel)
 		return status, active, info, writer
 	}
-	for got := 0; got < 2; got++ {
-		select {
-		case info = <-infoc:
-		case writer = <-writerc:
-		case <-ctx.Done():
-			// The statement is gone; neither answer is counted or remembered.
-			return status, active, infoLookup{step: "info", err: ctx.Err()}, writerAnswer{}
-		}
-	}
-	return status, active, info, writer
+	// Cancelling the statement ends the lookups; their answers, including one
+	// that already arrived, are still used.
+	stop := context.AfterFunc(ctx, lcancel)
+	defer stop()
+	return status, active, <-infoc, <-writerc
 }
 
 // warmEvaluator starts opening the evaluation connection of an inline VALUES
@@ -155,11 +165,12 @@ func (p *Plugin) answersFreshLocked(database string, now time.Time) bool {
 }
 
 // warmInfo caches database's SI info through siInfo, sharing its refresh
-// single-flight and generation fence, and reports whether the lookup gave a
-// good answer. A failure is neither counted nor remembered.
+// single-flight and generation fence, and reports whether a usable answer is
+// cached: a stale answer served while its refresh fails counts, since siInfo
+// already backs off that refresh. A failure is neither counted nor
+// remembered.
 func (p *Plugin) warmInfo(ctx context.Context, database string) bool {
-	lk := p.siInfo(ctx, database)
-	return lk.err == nil && lk.failedStep == ""
+	return p.siInfo(ctx, database).err == nil
 }
 
 // goBackground runs fn on the plugin's background context unless the plugin

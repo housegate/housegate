@@ -12,6 +12,7 @@ import (
 	"github.com/ClickHouse/ch-go/proto"
 
 	"github.com/housegate/housegate/pkg/auth"
+	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 )
@@ -84,7 +85,7 @@ func (d *rendezvousDiscovery) StorageIntegrityWriterCheck(context.Context, strin
 	return d.writer, d.err
 }
 
-func lookupPlugin(t *testing.T, statuses registry.TableStatuses, d registry.StorageIntegrityDiscovery, metrics Observer) *Plugin {
+func lookupPlugin(t *testing.T, statuses registry.TableStatuses, d registry.StorageIntegrityDiscovery, metrics Observer, opts ...func(*Options)) *Plugin {
 	t.Helper()
 	signer, err := auth.NewRelaySigner(testKey)
 	if err != nil {
@@ -94,10 +95,14 @@ func lookupPlugin(t *testing.T, statuses registry.TableStatuses, d registry.Stor
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := New(Options{
+	o := Options{
 		Signer: signer, Statuses: statuses, Discovery: d, WriterPrecheck: true, Seq: seq,
 		MaxPayloadBytes: 1 << 20, Observer: metrics,
-	})
+	}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	p, err := New(o)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -528,4 +533,95 @@ func TestPlugin_LatePrewarmDoesNotUndoLaneExpiry(t *testing.T) {
 	if e := p.infos["shop"]; e.info.ClientLanesEnabled || !e.at.IsZero() {
 		t.Fatalf("the late prewarm answer undid the lane expiry: %+v", e)
 	}
+}
+
+// deadlineDiscovery records whether its lookups carry a deadline.
+type deadlineDiscovery struct {
+	mu        sync.Mutex
+	deadlines []bool
+}
+
+func (d *deadlineDiscovery) record(ctx context.Context) {
+	_, ok := ctx.Deadline()
+	d.mu.Lock()
+	d.deadlines = append(d.deadlines, ok)
+	d.mu.Unlock()
+}
+
+func (d *deadlineDiscovery) StorageIntegrityInfo(ctx context.Context, _ string) (registry.StorageIntegrityInfo, error) {
+	d.record(ctx)
+	return goodInfo(), nil
+}
+
+func (d *deadlineDiscovery) StorageIntegrityWriterCheck(ctx context.Context, _, _ string) (bool, error) {
+	d.record(ctx)
+	return true, nil
+}
+
+// The lookups of an Active INSERT keep the statement's own budget: no
+// deadline is added to a statement that has none.
+func TestPlugin_ActiveLookupsKeepTheStatementBudget(t *testing.T) {
+	d := &deadlineDiscovery{}
+	p := lookupPlugin(t, &scriptedStatuses{status: activeTestStatus(t)}, d, &discoveryMetrics{})
+	if err := p.OnQuery(context.Background(), insertQctx(newSession(1, ""), lateSQL)); err != nil {
+		t.Fatalf("OnQuery: %v", err)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for i, has := range d.deadlines {
+		if has {
+			t.Fatalf("lookup %d of %v carried a deadline the statement did not set", i, d.deadlines)
+		}
+	}
+}
+
+// cancelDiscovery answers the writer check at once and holds the info lookup
+// until its context ends.
+type cancelDiscovery struct {
+	writer   bool
+	answered chan struct{}
+}
+
+func (c *cancelDiscovery) StorageIntegrityInfo(ctx context.Context, _ string) (registry.StorageIntegrityInfo, error) {
+	<-ctx.Done()
+	return registry.StorageIntegrityInfo{}, ctx.Err()
+}
+
+func (c *cancelDiscovery) StorageIntegrityWriterCheck(context.Context, string, string) (bool, error) {
+	defer close(c.answered)
+	return c.writer, nil
+}
+
+// A writer "no" that arrived before the statement was cancelled still
+// refuses: cancellation ends the lookups instead of discarding their answers.
+func TestPlugin_CancelledActiveInsertKeepsAnArrivedWriterNo(t *testing.T) {
+	d := &cancelDiscovery{answered: make(chan struct{})}
+	p := lookupPlugin(t, &scriptedStatuses{status: activeTestStatus(t)}, d, &discoveryMetrics{},
+		func(o *Options) { o.NetworkID = testNetworkID })
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { <-d.answered; time.Sleep(20 * time.Millisecond); cancel() }()
+	q := insertQctx(newSession(1, ""), lateSQL)
+	err := p.OnQuery(ctx, q)
+	var ce *chproto.ClientError
+	if !errors.As(err, &ce) || ce.Code != chproto.CodeAccessDenied {
+		t.Fatalf("err = %v, want the writer refusal", err)
+	}
+}
+
+// A stale answer served while its refresh fails still counts as warmed:
+// prewarm does not back off a database that has a usable answer.
+func TestPlugin_PrewarmServedStaleIsWarmed(t *testing.T) {
+	d := &fakeDiscovery{infoErr: errors.New("transient"), writer: true}
+	p := lookupPlugin(t, &scriptedStatuses{}, d, &discoveryMetrics{})
+	p.mu.Lock()
+	p.infos["shop"] = infoEntry{info: goodInfo(), at: time.Now().Add(-2 * infoSuccessTTL)}
+	p.mu.Unlock()
+	p.prewarm("shop")
+	waitFor(t, "the prewarm", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		info, checked := d.counts()
+		_, pending := p.warmUntil["shop"]
+		return info == 1 && checked == 1 && !pending
+	})
 }
