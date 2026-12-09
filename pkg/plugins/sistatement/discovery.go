@@ -99,7 +99,8 @@ type infoLookup struct {
 // which warns once per database. A failure with no good answer, including an
 // answer without a network_id, is returned with its step; the caller
 // remembers it for infoFailureTTL (rememberInfoFailure) once the statement
-// needs SI info. Only an actual lookup reports failedStep. An answer is
+// needs SI info. Only an actual lookup reports failedStep, and not one cut
+// short by ctx ending. An answer is
 // cached only if no newer answer or invalidation landed while it was in
 // flight (infoGen).
 func (p *Plugin) siInfo(ctx context.Context, database string) infoLookup {
@@ -124,6 +125,21 @@ func (p *Plugin) siInfo(ctx context.Context, database string) infoLookup {
 	step := "info"
 	if err == nil && strings.TrimSpace(info.NetworkID) == "" {
 		step, err = "network_id", errors.New("the indexer reported no network_id")
+	}
+	if err != nil && ctx.Err() != nil {
+		// Cut short by the caller (a cancelled or expired statement, a closing
+		// plugin): not a discovery failure, so nothing is counted, remembered
+		// or backed off, and the next statement asks again.
+		if haveStale {
+			p.mu.Lock()
+			if e, ok := p.infos[database]; ok && p.infoGen[database] == gen {
+				e.refreshing = false
+				p.infos[database] = e
+			}
+			p.mu.Unlock()
+			return infoLookup{info: stale.info}
+		}
+		return infoLookup{step: step, err: err, gen: gen}
 	}
 	if err != nil {
 		if haveStale {

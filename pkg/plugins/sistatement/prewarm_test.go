@@ -625,3 +625,51 @@ func TestPlugin_PrewarmServedStaleIsWarmed(t *testing.T) {
 		return info == 1 && checked == 1 && !pending
 	})
 }
+
+// firstBlocksDiscovery holds its first info lookup until its context ends and
+// answers later ones.
+type firstBlocksDiscovery struct {
+	mu      sync.Mutex
+	calls   int
+	started chan struct{}
+}
+
+func (f *firstBlocksDiscovery) StorageIntegrityInfo(ctx context.Context, _ string) (registry.StorageIntegrityInfo, error) {
+	f.mu.Lock()
+	n := f.calls
+	f.calls++
+	f.mu.Unlock()
+	if n == 0 {
+		close(f.started)
+		<-ctx.Done()
+		return registry.StorageIntegrityInfo{}, ctx.Err()
+	}
+	return goodInfo(), nil
+}
+
+func (f *firstBlocksDiscovery) StorageIntegrityWriterCheck(context.Context, string, string) (bool, error) {
+	return true, nil
+}
+
+// A lookup cut short by its statement's cancellation is not a discovery
+// failure: it is neither counted nor remembered, and the next INSERT asks
+// again.
+func TestPlugin_CancelledLookupIsNotADiscoveryFailure(t *testing.T) {
+	d := &firstBlocksDiscovery{started: make(chan struct{})}
+	metrics := &discoveryMetrics{}
+	p := lookupPlugin(t, &scriptedStatuses{status: activeTestStatus(t)}, d, metrics)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { <-d.started; cancel() }()
+	if err := p.OnQuery(ctx, insertQctx(newSession(1, ""), lateSQL)); err == nil {
+		t.Fatal("the cancelled INSERT succeeded")
+	}
+	q := insertQctx(newSession(2, ""), lateSQL)
+	if err := p.OnQuery(context.Background(), q); err != nil || q.DeferredInsert == nil {
+		t.Fatalf("err = %v deferred = %v, want a fresh lookup", err, q.DeferredInsert)
+	}
+	metrics.mu.Lock()
+	defer metrics.mu.Unlock()
+	if metrics.failed["info"] != 0 {
+		t.Fatalf("a cancelled lookup counted as a discovery failure: %v", metrics.failed)
+	}
+}
