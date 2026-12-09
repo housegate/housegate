@@ -166,6 +166,16 @@ type Plugin struct {
 	nonSwitchable map[int64]bool
 	statefulNext  map[int64]string
 	hostingCache  map[string]hostingEntry // by database; successes only
+	// warmUntil is, per database, when prewarm may next look it up: far ahead
+	// while a prewarm runs, infoFailureTTL ahead after one failed.
+	warmUntil map[string]time.Time
+
+	// bgCtx scopes the background prewarm work; Close cancels it and waits
+	// for bgWG. bgClosed (under mu) refuses new work after Close.
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+	bgWG     sync.WaitGroup
+	bgClosed bool
 }
 
 // pendingStatement is a claimed SI INSERT whose input is still arriving. It
@@ -315,7 +325,9 @@ func New(opts Options) (*Plugin, error) {
 		nonSwitchable:      map[int64]bool{},
 		statefulNext:       map[int64]string{},
 		hostingCache:       map[string]hostingEntry{},
+		warmUntil:          map[string]time.Time{},
 	}
+	p.bgCtx, p.bgCancel = context.WithCancel(context.Background())
 	if p.openLanePool == nil {
 		p.openLanePool = func(siDir string) (*LanePool, error) {
 			return OpenLanePool(siDir, LanePoolOptions{
@@ -354,6 +366,7 @@ func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) (result
 		p.mu.Lock()
 		p.useNext[sessID] = pendingUse{queryID: qctx.Query.ID, db: db}
 		p.mu.Unlock()
+		p.prewarm(db)
 		return nil
 	}
 	// Spec 2026-10-09 §6.4 step 1: state the agent cannot replay on another
@@ -373,15 +386,18 @@ func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) (result
 		schemaHash   string
 		networkID    string
 		lanesEnabled bool
+		writer       writerAnswer
 	)
 	if targetErr == nil {
-		status, active := p.activeStatus(ctx, target)
+		p.warmEvaluator(qctx.Session, sql, target.Database)
+		status, active, info, w := p.targetLookups(ctx, target)
 		if !active {
 			return nil
 		}
+		writer = w
 		// Spec 2026-10-09 §6.4: the schema hash binds the network the
 		// hosting indexer reports, so it is resolved before the hash check.
-		if networkID, lanesEnabled, err = p.resolveNetworkID(ctx, target.Database); err != nil {
+		if networkID, lanesEnabled, err = p.resolveNetworkID(ctx, target.Database, info); err != nil {
 			return err
 		}
 		if schema, schemaHash, err = p.verifySchema(target, status, networkID); err != nil {
@@ -430,7 +446,7 @@ func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) (result
 		return fmt.Errorf("storage_integrity agent: %w", targetErr)
 	}
 	// Advisory, before the statement is claimed (spec 2026-10-09 §6.4).
-	if err := p.precheckWriter(ctx, target.Database); err != nil {
+	if err := p.precheckWriter(ctx, target.Database, writer); err != nil {
 		return err
 	}
 	tableID := target.CanonicalID()

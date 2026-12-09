@@ -74,6 +74,17 @@ func (p *Plugin) observeDiscovery(step string) {
 	}
 }
 
+// infoLookup is siInfo's answer. failedStep names a lookup that actually ran
+// and failed; the caller counts it once the statement needs SI info, so a
+// lookup started before the target's status was known is not counted for an
+// INSERT that turns out unsigned.
+type infoLookup struct {
+	info       registry.StorageIntegrityInfo
+	step       string
+	err        error
+	failedStep string
+}
+
 // siInfo returns the hosting indexer's SI info for database (spec 2026-10-09
 // §6.4 step 3). A success is cached for infoSuccessTTL; an older entry
 // triggers one refresh at a time (single-flight; concurrent statements are
@@ -83,19 +94,18 @@ func (p *Plugin) observeDiscovery(step string) {
 // the configured fallback or a refusal. Every successful lookup runs the clock-skew check,
 // which warns once per database. A failure with no good answer, including an
 // answer without a network_id, is remembered for infoFailureTTL and returned
-// with its step; only an actual lookup counts toward the discovery-failure
-// metric.
-func (p *Plugin) siInfo(ctx context.Context, database string) (registry.StorageIntegrityInfo, string, error) {
+// with its step; only an actual lookup reports failedStep.
+func (p *Plugin) siInfo(ctx context.Context, database string) infoLookup {
 	now := p.now()
 	p.mu.Lock()
 	stale, haveStale := p.infos[database]
 	if haveStale && (now.Sub(stale.at) < infoSuccessTTL || stale.refreshing || now.Before(stale.retryAt)) {
 		p.mu.Unlock()
-		return stale.info, "", nil
+		return infoLookup{info: stale.info}
 	}
 	if f, ok := p.infoFailures[database]; ok && !haveStale && now.Before(f.until) {
 		p.mu.Unlock()
-		return registry.StorageIntegrityInfo{}, f.step, f.err
+		return infoLookup{step: f.step, err: f.err}
 	}
 	if haveStale {
 		stale.refreshing = true
@@ -108,7 +118,6 @@ func (p *Plugin) siInfo(ctx context.Context, database string) (registry.StorageI
 		step, err = "network_id", errors.New("the indexer reported no network_id")
 	}
 	if err != nil {
-		p.observeDiscovery(step)
 		if haveStale {
 			p.mu.Lock()
 			if e, ok := p.infos[database]; ok {
@@ -123,19 +132,25 @@ func (p *Plugin) siInfo(ctx context.Context, database string) (registry.StorageI
 			logger.WarnEvery(fmt.Sprintf("sistatement-info-refresh-%d-%s", p.logKey, database), p.discoveryWarnEvery,
 				"sistatement: refreshing the hosting indexer's SI info failed; serving the last good answer",
 				"database", database, "age", now.Sub(stale.at), "step", step, "err", err)
-			return stale.info, "", nil
+			return infoLookup{info: stale.info, failedStep: step}
 		}
 		p.mu.Lock()
 		p.infoFailures[database] = infoFailure{step: step, err: err, until: now.Add(infoFailureTTL)}
 		p.mu.Unlock()
-		return registry.StorageIntegrityInfo{}, step, err
+		return infoLookup{step: step, err: err, failedStep: step}
 	}
+	p.storeInfo(ctx, database, info, now)
+	return infoLookup{info: info}
+}
+
+// storeInfo caches a successful info answer fetched at `at` and runs the
+// clock-skew check.
+func (p *Plugin) storeInfo(ctx context.Context, database string, info registry.StorageIntegrityInfo, at time.Time) {
 	p.mu.Lock()
-	p.infos[database] = infoEntry{info: info, at: now}
+	p.infos[database] = infoEntry{info: info, at: at}
 	delete(p.infoFailures, database)
 	p.mu.Unlock()
 	p.checkSkew(ctx, database, info)
-	return info, "", nil
 }
 
 // resolveNetworkID is spec 2026-10-09 §6.4 steps 3-4 with plan decision P7:
@@ -149,26 +164,31 @@ func (p *Plugin) siInfo(ctx context.Context, database string) (registry.StorageI
 // indexer's client_lanes_enabled with discovery (false when the lookup failed,
 // which keeps the always-valid legacy lane), and Options.ClientLanesEnabled
 // without it.
-func (p *Plugin) resolveNetworkID(ctx context.Context, database string) (networkID string, lanesEnabled bool, err error) {
+//
+// lk is siInfo's answer for database, looked up while the target's status was
+// still unknown; it is ignored without discovery.
+func (p *Plugin) resolveNetworkID(ctx context.Context, database string, lk infoLookup) (networkID string, lanesEnabled bool, err error) {
 	if p.discovery == nil {
 		return p.networkID, p.clientLanesEnabled != nil && p.clientLanesEnabled(), nil
 	}
-	info, step, err := p.siInfo(ctx, database)
-	if err != nil {
+	if lk.failedStep != "" {
+		p.observeDiscovery(lk.failedStep)
+	}
+	if lk.err != nil {
 		if p.networkID != "" {
 			_, logger := log.FromContext(ctx)
 			logger.WarnEvery(fmt.Sprintf("sistatement-discovery-%d-%s", p.logKey, database), p.discoveryWarnEvery,
 				"sistatement: network discovery failed; signing for the configured storage_integrity.agent.network_id",
-				"database", database, "network_id", p.networkID, "step", step, "err", err)
+				"database", database, "network_id", p.networkID, "step", lk.step, "err", lk.err)
 			return p.networkID, false, nil
 		}
-		return "", false, fmt.Errorf("storage_integrity agent: cannot discover network id from the indexer hosting %s: %w", database, err)
+		return "", false, fmt.Errorf("storage_integrity agent: cannot discover network id from the indexer hosting %s: %w", database, lk.err)
 	}
-	discovered := strings.TrimSpace(info.NetworkID)
+	discovered := strings.TrimSpace(lk.info.NetworkID)
 	if p.networkID != "" && discovered != strings.TrimSpace(p.networkID) {
 		return "", false, fmt.Errorf("storage_integrity agent: the indexer hosting %s reports network %s but storage_integrity.agent.network_id is %s; refusing to sign for the wrong network", database, discovered, p.networkID)
 	}
-	return discovered, info.ClientLanesEnabled, nil
+	return discovered, lk.info.ClientLanesEnabled, nil
 }
 
 // expireLanesInfo marks the cached info for database expired and clears its
@@ -219,46 +239,70 @@ func (p *Plugin) checkSkew(ctx context.Context, database string, info registry.S
 	return true
 }
 
-// precheckWriter is the advisory pre-check of spec 2026-10-09 §6.4 through
-// sentio_isDatabaseWriter (plan decision P2). Only a definite "no" from the
-// indexer hosting database refuses, locally and session-preserving. Any
-// error is "unknown" and the server decides: an RPC failure or an indexer
-// without the method (counted), or a database no indexer hosts (not a
-// discovery failure; the bootstrap cannot know its writers). A "yes" is reused
-// for writerSuccessTTL.
-func (p *Plugin) precheckWriter(ctx context.Context, database string) error {
-	if p.discovery == nil || !p.writerPrecheck {
-		return nil
-	}
-	principal := p.account
+// writerAnswer is the writer pre-check's lookup. asked is false when no
+// answer is needed: no discovery, the pre-check is off, or a "yes" is cached.
+type writerAnswer struct {
+	asked bool
+	ok    bool
+	err   error
+}
+
+func (p *Plugin) writerPrincipal() string {
 	if p.owner != "" {
-		principal = strings.ToLower(p.owner)
+		return strings.ToLower(p.owner)
+	}
+	return p.account
+}
+
+// lookupWriter asks sentio_isDatabaseWriter for database (plan decision P2)
+// unless a "yes" is still cached, and caches a new "yes" for
+// writerSuccessTTL. It counts and refuses nothing: precheckWriter does, once
+// the statement is known to be signed.
+func (p *Plugin) lookupWriter(ctx context.Context, database string) writerAnswer {
+	if p.discovery == nil || !p.writerPrecheck {
+		return writerAnswer{}
 	}
 	p.mu.Lock()
 	known := p.now().Before(p.writerUntil[database])
 	p.mu.Unlock()
 	if known {
+		return writerAnswer{}
+	}
+	ok, err := p.discovery.StorageIntegrityWriterCheck(ctx, database, p.writerPrincipal())
+	if err == nil && ok {
+		p.mu.Lock()
+		p.writerUntil[database] = p.now().Add(writerSuccessTTL)
+		p.mu.Unlock()
+	}
+	return writerAnswer{asked: true, ok: ok, err: err}
+}
+
+// precheckWriter is the advisory pre-check of spec 2026-10-09 §6.4 on
+// lookupWriter's answer. Only a definite "no" from the indexer hosting
+// database refuses, locally and session-preserving. Any error is "unknown"
+// and the server decides: an RPC failure or an indexer without the method
+// (counted), or a database no indexer hosts (not a discovery failure; the
+// bootstrap cannot know its writers).
+func (p *Plugin) precheckWriter(ctx context.Context, database string, ans writerAnswer) error {
+	if !ans.asked {
 		return nil
 	}
-	ok, err := p.discovery.StorageIntegrityWriterCheck(ctx, database, principal)
-	if err != nil {
-		if !errors.Is(err, registry.ErrDatabaseNotHosted) {
+	principal := p.writerPrincipal()
+	if ans.err != nil {
+		if !errors.Is(ans.err, registry.ErrDatabaseNotHosted) {
 			p.observeDiscovery("precheck")
 		}
 		_, logger := log.FromContext(ctx)
-		logger.Debugw("sistatement: writer pre-check unavailable; the server decides", "database", database, "principal", principal, "err", err)
+		logger.Debugw("sistatement: writer pre-check unavailable; the server decides", "database", database, "principal", principal, "err", ans.err)
 		return nil
 	}
-	if !ok {
+	if !ans.ok {
 		return &chproto.ClientError{
 			Code:        chproto.CodeAccessDenied,
 			Message:     fmt.Sprintf("storage_integrity agent: %s is not a writer of database %s (it needs Owner or Write on the database); the server would refuse this INSERT", principal, database),
 			KeepSession: true,
 		}
 	}
-	p.mu.Lock()
-	p.writerUntil[database] = p.now().Add(writerSuccessTTL)
-	p.mu.Unlock()
 	return nil
 }
 
@@ -334,6 +378,7 @@ func (p *Plugin) Close() error {
 	if p == nil {
 		return nil
 	}
+	p.stopBackground()
 	p.seqMu.Lock()
 	defer p.seqMu.Unlock()
 	p.seqClosed = true

@@ -12,6 +12,7 @@ import (
 	"github.com/ClickHouse/ch-go/proto"
 
 	"github.com/housegate/housegate/pkg/chproto"
+	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/replay/nativepayload"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
@@ -39,6 +40,14 @@ type ValuesEvaluation struct {
 // ClickHouse. Every failure is terminal; the lane never retries.
 type ValuesEvaluator interface {
 	Evaluate(ctx context.Context, req ValuesEvaluation) ([][]proto.InputColumn, error)
+}
+
+// ValuesWarmer is an optional ValuesEvaluator capability: open the evaluation
+// connection for req's endpoint and identity ahead of Evaluate, so the
+// evaluation skips the dial and the handshake. It never fails; Evaluate dials
+// as before when no warmed connection is there.
+type ValuesWarmer interface {
+	Warm(ctx context.Context, req ValuesEvaluation)
 }
 
 // InlineValuesOptions is the plugin-side view of storage_integrity.agent.inline_values.
@@ -112,26 +121,9 @@ func (p *Plugin) evaluateInlineValues(ctx context.Context, qctx *plugin.QueryCon
 		p.observeInline(func(o Observer) { o.InlineValuesClosureRefused() })
 		return nil, inlineWrap(err)
 	}
-	up := qctx.Session.Upstream()
-	if up == nil || up.Conn() == nil {
-		return nil, inlineErrorf("session has no current upstream")
-	}
-	address := ""
-	if named, ok := up.Conn().(interface{ UpstreamAddress() string }); ok {
-		address = named.UpstreamAddress()
-	}
-	if conn, ok := up.Conn().(net.Conn); address == "" && ok && conn.RemoteAddr() != nil {
-		address = conn.RemoteAddr().String()
-	}
-	if address == "" {
-		return nil, inlineErrorf("session upstream address is unavailable")
-	}
-	hello := qctx.Session.State().UpstreamHello()
-	if hello == nil {
-		return nil, inlineErrorf("session has no stored upstream hello; cannot open an evaluation connection")
-	}
-	if db := p.sessionDatabase(qctx.Session); db != "" {
-		hello.Database = db
+	address, hello, err := p.evaluationEndpoint(qctx.Session)
+	if err != nil {
+		return nil, err
 	}
 	names := make([]string, len(cols))
 	for i, c := range cols {
@@ -180,6 +172,34 @@ func (p *Plugin) evaluateInlineValues(ctx context.Context, qctx *plugin.QueryCon
 		return nil, inlineErrorf("evaluation produced no rows")
 	}
 	return plan, nil
+}
+
+// evaluationEndpoint is where and as whom the evaluation connection of sess
+// opens: the session's current upstream with its stored hello, on the
+// session database.
+func (p *Plugin) evaluationEndpoint(sess chsession.Session) (string, *chproto.ClientHello, error) {
+	up := sess.Upstream()
+	if up == nil || up.Conn() == nil {
+		return "", nil, inlineErrorf("session has no current upstream")
+	}
+	address := ""
+	if named, ok := up.Conn().(interface{ UpstreamAddress() string }); ok {
+		address = named.UpstreamAddress()
+	}
+	if conn, ok := up.Conn().(net.Conn); address == "" && ok && conn.RemoteAddr() != nil {
+		address = conn.RemoteAddr().String()
+	}
+	if address == "" {
+		return "", nil, inlineErrorf("session upstream address is unavailable")
+	}
+	hello := sess.State().UpstreamHello()
+	if hello == nil {
+		return "", nil, inlineErrorf("session has no stored upstream hello; cannot open an evaluation connection")
+	}
+	if db := p.sessionDatabase(sess); db != "" {
+		hello.Database = db
+	}
+	return address, hello, nil
 }
 
 // inlineInsertBody renders the signed statement text (spec D6): the resolved

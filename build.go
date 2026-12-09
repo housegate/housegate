@@ -1457,6 +1457,7 @@ func buildAgentWithBuilders(
 	var successPlugins []plugin.QuerySuccessPlugin
 	var completePlugins []plugin.QueryCompletePlugin
 	var closePlugins []plugin.ClosePlugin
+	var handshakePlugins []plugin.HandshakeCompletePlugin
 	exceptionPlugins := []plugin.ExceptionPlugin{metrics}
 	var materializerClose func()
 	var evaluatorClose func()
@@ -1603,6 +1604,7 @@ func buildAgentWithBuilders(
 		successPlugins = append(successPlugins, siPlug)
 		completePlugins = append(completePlugins, siPlug)
 		closePlugins = append(closePlugins, siPlug)
+		handshakePlugins = append(handshakePlugins, siPlug)
 		exceptionPlugins = append([]plugin.ExceptionPlugin{siPlug}, exceptionPlugins...)
 		log.Infow("storage_integrity agent statement plugin enabled",
 			"network_id", cfg.StorageIntegrity.Agent.NetworkID,
@@ -1622,7 +1624,7 @@ func buildAgentWithBuilders(
 	chain := &plugin.PluginChain{
 		ConnLifecyclePlugins:            []plugin.ConnLifecyclePlugin{metrics},
 		HelloPlugins:                    helloPlugins,
-		HandshakeCompletePlugins:        []plugin.HandshakeCompletePlugin{metrics},
+		HandshakeCompletePlugins:        append(handshakePlugins, metrics),
 		QueryPlugins:                    queryPlugins,
 		StrictDataPlugins:               strictDataPlugins,
 		QueryInputCompleteStrictPlugins: inputCompleteStrictPlugins,
