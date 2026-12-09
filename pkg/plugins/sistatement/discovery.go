@@ -74,6 +74,21 @@ func (p *Plugin) observeDiscovery(step string) {
 	}
 }
 
+// infoLookup is siInfo's answer. failedStep names a lookup that actually ran
+// and failed; the caller counts it, and remembers a failure with no good
+// answer (rememberInfoFailure), once the statement needs SI info, so a lookup
+// started before the target's status was known leaves no trace for an INSERT
+// that turns out unsigned. gen is the database's info generation when the
+// lookup started.
+type infoLookup struct {
+	info       registry.StorageIntegrityInfo
+	step       string
+	err        error
+	failedStep string
+	failedAt   time.Time
+	gen        uint64
+}
+
 // siInfo returns the hosting indexer's SI info for database (spec 2026-10-09
 // §6.4 step 3). A success is cached for infoSuccessTTL; an older entry
 // triggers one refresh at a time (single-flight; concurrent statements are
@@ -82,36 +97,54 @@ func (p *Plugin) observeDiscovery(step string) {
 // no sooner than infoRefreshRetry later: expiry never turns a good answer into
 // the configured fallback or a refusal. Every successful lookup runs the clock-skew check,
 // which warns once per database. A failure with no good answer, including an
-// answer without a network_id, is remembered for infoFailureTTL and returned
-// with its step; only an actual lookup counts toward the discovery-failure
-// metric.
-func (p *Plugin) siInfo(ctx context.Context, database string) (registry.StorageIntegrityInfo, string, error) {
+// answer without a network_id, is returned with its step; the caller
+// remembers it for infoFailureTTL (rememberInfoFailure) once the statement
+// needs SI info. Only an actual lookup reports failedStep, and not one cut
+// short by ctx ending. An answer is
+// cached only if no newer answer or invalidation landed while it was in
+// flight (infoGen).
+func (p *Plugin) siInfo(ctx context.Context, database string) infoLookup {
 	now := p.now()
 	p.mu.Lock()
 	stale, haveStale := p.infos[database]
 	if haveStale && (now.Sub(stale.at) < infoSuccessTTL || stale.refreshing || now.Before(stale.retryAt)) {
 		p.mu.Unlock()
-		return stale.info, "", nil
+		return infoLookup{info: stale.info}
 	}
 	if f, ok := p.infoFailures[database]; ok && !haveStale && now.Before(f.until) {
 		p.mu.Unlock()
-		return registry.StorageIntegrityInfo{}, f.step, f.err
+		return infoLookup{step: f.step, err: f.err}
 	}
 	if haveStale {
 		stale.refreshing = true
 		p.infos[database] = stale
 	}
+	gen := p.infoGen[database]
 	p.mu.Unlock()
 	info, err := p.discovery.StorageIntegrityInfo(ctx, database)
 	step := "info"
 	if err == nil && strings.TrimSpace(info.NetworkID) == "" {
 		step, err = "network_id", errors.New("the indexer reported no network_id")
 	}
-	if err != nil {
-		p.observeDiscovery(step)
+	if err != nil && ctx.Err() != nil {
+		// Cut short by the caller (a cancelled or expired statement, a closing
+		// plugin): not a discovery failure, so nothing is counted, remembered
+		// or backed off, and the next statement asks again.
 		if haveStale {
 			p.mu.Lock()
-			if e, ok := p.infos[database]; ok {
+			if e, ok := p.infos[database]; ok && p.infoGen[database] == gen {
+				e.refreshing = false
+				p.infos[database] = e
+			}
+			p.mu.Unlock()
+			return infoLookup{info: stale.info}
+		}
+		return infoLookup{step: step, err: err, gen: gen}
+	}
+	if err != nil {
+		if haveStale {
+			p.mu.Lock()
+			if e, ok := p.infos[database]; ok && p.infoGen[database] == gen {
 				e.refreshing = false
 				// Stamp the backoff from the failure, not the lookup start: a slow
 				// failure would otherwise leave a retryAt that has already passed.
@@ -123,19 +156,42 @@ func (p *Plugin) siInfo(ctx context.Context, database string) (registry.StorageI
 			logger.WarnEvery(fmt.Sprintf("sistatement-info-refresh-%d-%s", p.logKey, database), p.discoveryWarnEvery,
 				"sistatement: refreshing the hosting indexer's SI info failed; serving the last good answer",
 				"database", database, "age", now.Sub(stale.at), "step", step, "err", err)
-			return stale.info, "", nil
+			return infoLookup{info: stale.info, failedStep: step}
 		}
-		p.mu.Lock()
-		p.infoFailures[database] = infoFailure{step: step, err: err, until: now.Add(infoFailureTTL)}
-		p.mu.Unlock()
-		return registry.StorageIntegrityInfo{}, step, err
+		return infoLookup{step: step, err: err, failedStep: step, failedAt: now, gen: gen}
 	}
+	p.storeInfo(ctx, database, info, now, gen)
+	return infoLookup{info: info}
+}
+
+// storeInfo caches a successful info answer fetched at `at` by a lookup that
+// started at generation gen, unless a newer answer or an invalidation landed
+// since, and runs the clock-skew check.
+func (p *Plugin) storeInfo(ctx context.Context, database string, info registry.StorageIntegrityInfo, at time.Time, gen uint64) {
 	p.mu.Lock()
-	p.infos[database] = infoEntry{info: info, at: now}
-	delete(p.infoFailures, database)
+	if p.infoGen[database] == gen {
+		p.infoGen[database]++
+		p.infos[database] = infoEntry{info: info, at: at}
+		delete(p.infoFailures, database)
+	}
 	p.mu.Unlock()
 	p.checkSkew(ctx, database, info)
-	return info, "", nil
+}
+
+// rememberInfoFailure remembers lk's failed lookup for infoFailureTTL, so the
+// statements that follow do not each wait for a failing indexer. Nothing is
+// remembered when a good answer exists or anything landed since the lookup
+// started.
+func (p *Plugin) rememberInfoFailure(database string, lk infoLookup) {
+	if lk.failedStep == "" || lk.err == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, ok := p.infos[database]; ok || p.infoGen[database] != lk.gen {
+		return
+	}
+	p.infoFailures[database] = infoFailure{step: lk.step, err: lk.err, until: lk.failedAt.Add(infoFailureTTL)}
 }
 
 // resolveNetworkID is spec 2026-10-09 §6.4 steps 3-4 with plan decision P7:
@@ -149,26 +205,32 @@ func (p *Plugin) siInfo(ctx context.Context, database string) (registry.StorageI
 // indexer's client_lanes_enabled with discovery (false when the lookup failed,
 // which keeps the always-valid legacy lane), and Options.ClientLanesEnabled
 // without it.
-func (p *Plugin) resolveNetworkID(ctx context.Context, database string) (networkID string, lanesEnabled bool, err error) {
+//
+// lk is siInfo's answer for database, looked up while the target's status was
+// still unknown; it is ignored without discovery.
+func (p *Plugin) resolveNetworkID(ctx context.Context, database string, lk infoLookup) (networkID string, lanesEnabled bool, err error) {
 	if p.discovery == nil {
 		return p.networkID, p.clientLanesEnabled != nil && p.clientLanesEnabled(), nil
 	}
-	info, step, err := p.siInfo(ctx, database)
-	if err != nil {
+	if lk.failedStep != "" {
+		p.observeDiscovery(lk.failedStep)
+		p.rememberInfoFailure(database, lk)
+	}
+	if lk.err != nil {
 		if p.networkID != "" {
 			_, logger := log.FromContext(ctx)
 			logger.WarnEvery(fmt.Sprintf("sistatement-discovery-%d-%s", p.logKey, database), p.discoveryWarnEvery,
 				"sistatement: network discovery failed; signing for the configured storage_integrity.agent.network_id",
-				"database", database, "network_id", p.networkID, "step", step, "err", err)
+				"database", database, "network_id", p.networkID, "step", lk.step, "err", lk.err)
 			return p.networkID, false, nil
 		}
-		return "", false, fmt.Errorf("storage_integrity agent: cannot discover network id from the indexer hosting %s: %w", database, err)
+		return "", false, fmt.Errorf("storage_integrity agent: cannot discover network id from the indexer hosting %s: %w", database, lk.err)
 	}
-	discovered := strings.TrimSpace(info.NetworkID)
+	discovered := strings.TrimSpace(lk.info.NetworkID)
 	if p.networkID != "" && discovered != strings.TrimSpace(p.networkID) {
 		return "", false, fmt.Errorf("storage_integrity agent: the indexer hosting %s reports network %s but storage_integrity.agent.network_id is %s; refusing to sign for the wrong network", database, discovered, p.networkID)
 	}
-	return discovered, info.ClientLanesEnabled, nil
+	return discovered, lk.info.ClientLanesEnabled, nil
 }
 
 // expireLanesInfo marks the cached info for database expired and clears its
@@ -180,9 +242,13 @@ func (p *Plugin) expireLanesInfo(database string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if e, ok := p.infos[database]; ok {
+		// A lookup in flight read the old answer: advancing the generation
+		// keeps it from caching it, and the next statement refreshes.
+		p.infoGen[database]++
 		e.info.ClientLanesEnabled = false
 		e.at = time.Time{}
 		e.retryAt = time.Time{}
+		e.refreshing = false
 		p.infos[database] = e
 	}
 }
@@ -219,46 +285,70 @@ func (p *Plugin) checkSkew(ctx context.Context, database string, info registry.S
 	return true
 }
 
-// precheckWriter is the advisory pre-check of spec 2026-10-09 §6.4 through
-// sentio_isDatabaseWriter (plan decision P2). Only a definite "no" from the
-// indexer hosting database refuses, locally and session-preserving. Any
-// error is "unknown" and the server decides: an RPC failure or an indexer
-// without the method (counted), or a database no indexer hosts (not a
-// discovery failure; the bootstrap cannot know its writers). A "yes" is reused
-// for writerSuccessTTL.
-func (p *Plugin) precheckWriter(ctx context.Context, database string) error {
-	if p.discovery == nil || !p.writerPrecheck {
-		return nil
-	}
-	principal := p.account
+// writerAnswer is the writer pre-check's lookup. asked is false when no
+// answer is needed: no discovery, the pre-check is off, or a "yes" is cached.
+type writerAnswer struct {
+	asked bool
+	ok    bool
+	err   error
+}
+
+func (p *Plugin) writerPrincipal() string {
 	if p.owner != "" {
-		principal = strings.ToLower(p.owner)
+		return strings.ToLower(p.owner)
+	}
+	return p.account
+}
+
+// lookupWriter asks sentio_isDatabaseWriter for database (plan decision P2)
+// unless a "yes" is still cached, and caches a new "yes" for
+// writerSuccessTTL. It counts and refuses nothing: precheckWriter does, once
+// the statement is known to be signed.
+func (p *Plugin) lookupWriter(ctx context.Context, database string) writerAnswer {
+	if p.discovery == nil || !p.writerPrecheck {
+		return writerAnswer{}
 	}
 	p.mu.Lock()
 	known := p.now().Before(p.writerUntil[database])
 	p.mu.Unlock()
 	if known {
+		return writerAnswer{}
+	}
+	ok, err := p.discovery.StorageIntegrityWriterCheck(ctx, database, p.writerPrincipal())
+	if err == nil && ok {
+		p.mu.Lock()
+		p.writerUntil[database] = p.now().Add(writerSuccessTTL)
+		p.mu.Unlock()
+	}
+	return writerAnswer{asked: true, ok: ok, err: err}
+}
+
+// precheckWriter is the advisory pre-check of spec 2026-10-09 §6.4 on
+// lookupWriter's answer. Only a definite "no" from the indexer hosting
+// database refuses, locally and session-preserving. Any error is "unknown"
+// and the server decides: an RPC failure or an indexer without the method
+// (counted), or a database no indexer hosts (not a discovery failure; the
+// bootstrap cannot know its writers).
+func (p *Plugin) precheckWriter(ctx context.Context, database string, ans writerAnswer) error {
+	if !ans.asked {
 		return nil
 	}
-	ok, err := p.discovery.StorageIntegrityWriterCheck(ctx, database, principal)
-	if err != nil {
-		if !errors.Is(err, registry.ErrDatabaseNotHosted) {
+	principal := p.writerPrincipal()
+	if ans.err != nil {
+		if !errors.Is(ans.err, registry.ErrDatabaseNotHosted) {
 			p.observeDiscovery("precheck")
 		}
 		_, logger := log.FromContext(ctx)
-		logger.Debugw("sistatement: writer pre-check unavailable; the server decides", "database", database, "principal", principal, "err", err)
+		logger.Debugw("sistatement: writer pre-check unavailable; the server decides", "database", database, "principal", principal, "err", ans.err)
 		return nil
 	}
-	if !ok {
+	if !ans.ok {
 		return &chproto.ClientError{
 			Code:        chproto.CodeAccessDenied,
 			Message:     fmt.Sprintf("storage_integrity agent: %s is not a writer of database %s (it needs Owner or Write on the database); the server would refuse this INSERT", principal, database),
 			KeepSession: true,
 		}
 	}
-	p.mu.Lock()
-	p.writerUntil[database] = p.now().Add(writerSuccessTTL)
-	p.mu.Unlock()
 	return nil
 }
 
@@ -334,6 +424,7 @@ func (p *Plugin) Close() error {
 	if p == nil {
 		return nil
 	}
+	p.stopBackground()
 	p.seqMu.Lock()
 	defer p.seqMu.Unlock()
 	p.seqClosed = true

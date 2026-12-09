@@ -62,8 +62,11 @@ type UpstreamValuesEvaluator struct {
 	mu         sync.Mutex
 	idle       map[evaluatorPoolKey][]*evaluatorConn
 	active     map[*evaluatorConn]struct{}
-	idleCount  int
-	closed     bool
+	// warming holds, per identity, a channel closed when Warm's connection
+	// for that identity is pooled or abandoned.
+	warming   map[evaluatorPoolKey]chan struct{}
+	idleCount int
+	closed    bool
 }
 
 type evaluatorConn struct {
@@ -77,6 +80,7 @@ func NewUpstreamValuesEvaluator(dial func(context.Context, string) (net.Conn, er
 	return &UpstreamValuesEvaluator{
 		dial: dial, signer: signer, maxIdleAge: defaultEvaluatorMaxIdleAge, now: time.Now,
 		idle: make(map[evaluatorPoolKey][]*evaluatorConn), active: make(map[*evaluatorConn]struct{}),
+		warming: make(map[evaluatorPoolKey]chan struct{}),
 	}
 }
 
@@ -415,34 +419,56 @@ func decodeServerDataColumns(raw []byte, revision int, req ValuesEvaluation) ([]
 
 // acquire pops the newest idle connection for req's identity when allowIdle is
 // set, and otherwise dials. Idle connections older than maxIdleAge are closed
-// rather than reused.
+// rather than reused. With allowIdle, a Warm in flight for the identity is
+// waited for rather than raced with a second dial.
 func (e *UpstreamValuesEvaluator) acquire(ctx context.Context, req ValuesEvaluation, allowIdle bool) (*evaluatorConn, bool, error) {
 	key := poolKey(req)
-	e.mu.Lock()
-	if e.closed {
-		e.mu.Unlock()
-		return nil, false, errors.New("values evaluator is closed")
-	}
-	e.pruneIdleLocked()
-	if pool := e.idle[key]; allowIdle && len(pool) > 0 {
-		ec := pool[len(pool)-1]
-		if len(pool) == 1 {
-			delete(e.idle, key)
-		} else {
-			e.idle[key] = pool[:len(pool)-1]
+	for {
+		e.mu.Lock()
+		if e.closed {
+			e.mu.Unlock()
+			return nil, false, errors.New("values evaluator is closed")
 		}
-		e.idleCount--
-		e.active[ec] = struct{}{}
+		e.pruneIdleLocked()
+		if pool := e.idle[key]; allowIdle && len(pool) > 0 {
+			ec := pool[len(pool)-1]
+			if len(pool) == 1 {
+				delete(e.idle, key)
+			} else {
+				e.idle[key] = pool[:len(pool)-1]
+			}
+			e.idleCount--
+			e.active[ec] = struct{}{}
+			e.mu.Unlock()
+			return ec, false, nil
+		}
+		warming := e.warming[key]
 		e.mu.Unlock()
-		return ec, false, nil
+		if !allowIdle || warming == nil {
+			break
+		}
+		select {
+		case <-warming:
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		}
 	}
-	e.mu.Unlock()
-	conn, err := e.dial(ctx, req.UpstreamAddress)
+	ec, err := e.dialConn(ctx, req.UpstreamAddress)
 	if err != nil {
-		return nil, false, fmt.Errorf("dial evaluation upstream: %w", err)
+		return nil, false, err
+	}
+	return ec, true, nil
+}
+
+// dialConn dials address and registers the connection as active, so Close
+// fences it.
+func (e *UpstreamValuesEvaluator) dialConn(ctx context.Context, address string) (*evaluatorConn, error) {
+	conn, err := e.dial(ctx, address)
+	if err != nil {
+		return nil, fmt.Errorf("dial evaluation upstream: %w", err)
 	}
 	if conn == nil {
-		return nil, false, errors.New("evaluation dialer returned a nil connection")
+		return nil, errors.New("evaluation dialer returned a nil connection")
 	}
 	counted := &countingConn{Conn: conn}
 	ec := &evaluatorConn{conn: counted, codec: chproto.NewCodec(counted, chproto.DirToUpstream)}
@@ -451,12 +477,66 @@ func (e *UpstreamValuesEvaluator) acquire(ctx context.Context, req ValuesEvaluat
 	if e.closed || ctx.Err() != nil {
 		ec.close()
 		if ctx.Err() != nil {
-			return nil, false, ctx.Err()
+			return nil, ctx.Err()
 		}
-		return nil, false, errors.New("values evaluator is closed")
+		return nil, errors.New("values evaluator is closed")
 	}
 	e.active[ec] = struct{}{}
-	return ec, true, nil
+	return ec, nil
+}
+
+// Warm dials and handshakes one evaluation connection for req's identity and
+// leaves it idle, so the evaluation that follows skips the dial and the
+// handshake. It does nothing when a connection for the identity is idle or
+// already being warmed. A failure is dropped: the evaluation dials as before.
+// Only req's address and identity are used, bounded by req.Timeout.
+func (e *UpstreamValuesEvaluator) Warm(ctx context.Context, req ValuesEvaluation) {
+	if e == nil || e.dial == nil || req.Hello == nil || req.UpstreamAddress == "" {
+		return
+	}
+	key := poolKey(req)
+	e.mu.Lock()
+	e.pruneIdleLocked()
+	if e.closed || len(e.idle[key]) > 0 || e.warming[key] != nil {
+		e.mu.Unlock()
+		return
+	}
+	done := make(chan struct{})
+	e.warming[key] = done
+	e.mu.Unlock()
+	var (
+		ec       *evaluatorConn
+		reusable bool
+	)
+	// Pool the connection before waking the evaluations waiting for it.
+	defer func() {
+		if ec != nil {
+			e.release(key, ec, reusable)
+		}
+		e.mu.Lock()
+		delete(e.warming, key)
+		e.mu.Unlock()
+		close(done)
+	}()
+	if req.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, req.Timeout)
+		defer cancel()
+	}
+	var err error
+	if ec, err = e.dialConn(ctx, req.UpstreamAddress); err != nil {
+		return
+	}
+	deadline, _ := ctx.Deadline()
+	if err := ec.conn.SetDeadline(deadline); err != nil {
+		return
+	}
+	stop := context.AfterFunc(ctx, ec.close)
+	err = ec.handshake(req.Hello)
+	if !stop() || err != nil {
+		return
+	}
+	reusable = ec.conn.SetDeadline(time.Time{}) == nil
 }
 
 func (e *UpstreamValuesEvaluator) release(key evaluatorPoolKey, ec *evaluatorConn, reusable bool) {

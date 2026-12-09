@@ -32,15 +32,15 @@ type fakeDiscovery struct {
 
 func (f *fakeDiscovery) StorageIntegrityInfo(context.Context, string) (registry.StorageIntegrityInfo, error) {
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.infoCalls++
-	f.mu.Unlock()
 	return f.info, f.infoErr
 }
 
 func (f *fakeDiscovery) StorageIntegrityWriterCheck(_ context.Context, database, account string) (bool, error) {
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.checked = append(f.checked, database+"/"+account)
-	f.mu.Unlock()
 	return f.writer, f.writerErr
 }
 
