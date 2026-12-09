@@ -397,3 +397,135 @@ func TestUpstreamValuesEvaluator_FailedWarmIsHarmless(t *testing.T) {
 		t.Fatalf("Evaluate: %v", err)
 	}
 }
+
+// A speculative info lookup that fails for a target that turns out not
+// Active leaves nothing behind: once discovery recovers, the next Active
+// INSERT asks again instead of reusing the failure.
+func TestPlugin_SpeculativeInfoFailureIsNotRememberedForAnInactiveTarget(t *testing.T) {
+	statuses := &scriptedStatuses{status: registry.TableStatus{Status: registry.TableStatusOrdinary}}
+	d := &fakeDiscovery{infoErr: errors.New("transient"), writer: true}
+	p := lookupPlugin(t, statuses, d, &discoveryMetrics{})
+	if err := p.OnQuery(context.Background(), insertQctx(newSession(1, ""), lateSQL)); err != nil {
+		t.Fatalf("an Ordinary target must pass through: %v", err)
+	}
+	waitFor(t, "the speculative info lookup", func() bool { info, _ := d.counts(); return info == 1 })
+	time.Sleep(50 * time.Millisecond) // let the lookup's answer land
+	d.mu.Lock()
+	d.info, d.infoErr = goodInfo(), nil
+	d.mu.Unlock()
+	statuses.mu.Lock()
+	statuses.status = activeTestStatus(t)
+	statuses.mu.Unlock()
+	q := insertQctx(newSession(2, ""), lateSQL)
+	if err := p.OnQuery(context.Background(), q); err != nil || q.DeferredInsert == nil {
+		t.Fatalf("err = %v deferred = %v, want the recovered discovery to be asked", err, q.DeferredInsert)
+	}
+}
+
+// An INSERT into a target that is not Active does not wait for the
+// speculative lookups.
+func TestPlugin_InactiveInsertDoesNotWaitForSpeculativeLookups(t *testing.T) {
+	d := &ctxBlockingDiscovery{started: make(chan struct{}, 1)}
+	p := lookupPlugin(t, &scriptedStatuses{status: registry.TableStatus{Status: registry.TableStatusOrdinary}}, d, &discoveryMetrics{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- p.OnQuery(ctx, insertQctx(newSession(1, ""), lateSQL)) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("an Ordinary target must pass through: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the Ordinary INSERT waited for the speculative lookups")
+	}
+	_ = p.Close()
+}
+
+// gatedInfoDiscovery holds its first info lookup until released and answers
+// lookup n with infos[n] (the last one past the end).
+type gatedInfoDiscovery struct {
+	mu      sync.Mutex
+	calls   int
+	started chan struct{}
+	release chan struct{}
+	infos   []registry.StorageIntegrityInfo
+}
+
+func (g *gatedInfoDiscovery) StorageIntegrityInfo(context.Context, string) (registry.StorageIntegrityInfo, error) {
+	g.mu.Lock()
+	n := g.calls
+	g.calls++
+	g.mu.Unlock()
+	if n == 0 {
+		close(g.started)
+		<-g.release
+	}
+	return g.infos[min(n, len(g.infos)-1)], nil
+}
+
+func (g *gatedInfoDiscovery) StorageIntegrityWriterCheck(context.Context, string, string) (bool, error) {
+	return true, nil
+}
+
+func lanesInfo(enabled bool) registry.StorageIntegrityInfo {
+	info := goodInfo()
+	info.ClientLanesEnabled = enabled
+	return info
+}
+
+// startGatedPrewarm starts a prewarm of shop whose info lookup is held, runs
+// between, then releases it and waits for the prewarm to finish.
+func startGatedPrewarm(t *testing.T, g *gatedInfoDiscovery, between func(p *Plugin)) *Plugin {
+	t.Helper()
+	g.started, g.release = make(chan struct{}), make(chan struct{})
+	p := lookupPlugin(t, &scriptedStatuses{}, g, &discoveryMetrics{})
+	p.OnHandshakeComplete(context.Background(), newSession(1, "shop"), 0)
+	select {
+	case <-g.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("prewarm never started")
+	}
+	between(p)
+	close(g.release)
+	waitFor(t, "the prewarm", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		_, inFlight := p.warmUntil["shop"]
+		return !inFlight
+	})
+	return p
+}
+
+// A prewarm answer that lands after a newer foreground answer does not
+// replace it.
+func TestPlugin_LatePrewarmDoesNotReplaceANewerAnswer(t *testing.T) {
+	g := &gatedInfoDiscovery{infos: []registry.StorageIntegrityInfo{lanesInfo(true), lanesInfo(false)}}
+	p := startGatedPrewarm(t, g, func(p *Plugin) {
+		if lk := p.siInfo(context.Background(), "shop"); lk.err != nil || lk.info.ClientLanesEnabled {
+			t.Fatalf("foreground lookup = %+v", lk)
+		}
+	})
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.infos["shop"].info.ClientLanesEnabled {
+		t.Fatal("the late prewarm answer replaced the newer one")
+	}
+}
+
+// A prewarm answer that lands after the ingress refused the lane does not
+// restore client_lanes_enabled.
+func TestPlugin_LatePrewarmDoesNotUndoLaneExpiry(t *testing.T) {
+	g := &gatedInfoDiscovery{infos: []registry.StorageIntegrityInfo{lanesInfo(true)}}
+	p := startGatedPrewarm(t, g, func(p *Plugin) {
+		if lk := p.siInfo(context.Background(), "shop"); lk.err != nil {
+			t.Fatalf("foreground lookup: %v", lk.err)
+		}
+		p.expireLanesInfo("shop")
+	})
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if e := p.infos["shop"]; e.info.ClientLanesEnabled || !e.at.IsZero() {
+		t.Fatalf("the late prewarm answer undid the lane expiry: %+v", e)
+	}
+}

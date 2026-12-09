@@ -75,14 +75,18 @@ func (p *Plugin) observeDiscovery(step string) {
 }
 
 // infoLookup is siInfo's answer. failedStep names a lookup that actually ran
-// and failed; the caller counts it once the statement needs SI info, so a
-// lookup started before the target's status was known is not counted for an
-// INSERT that turns out unsigned.
+// and failed; the caller counts it, and remembers a failure with no good
+// answer (rememberInfoFailure), once the statement needs SI info, so a lookup
+// started before the target's status was known leaves no trace for an INSERT
+// that turns out unsigned. gen is the database's info generation when the
+// lookup started.
 type infoLookup struct {
 	info       registry.StorageIntegrityInfo
 	step       string
 	err        error
 	failedStep string
+	failedAt   time.Time
+	gen        uint64
 }
 
 // siInfo returns the hosting indexer's SI info for database (spec 2026-10-09
@@ -93,8 +97,11 @@ type infoLookup struct {
 // no sooner than infoRefreshRetry later: expiry never turns a good answer into
 // the configured fallback or a refusal. Every successful lookup runs the clock-skew check,
 // which warns once per database. A failure with no good answer, including an
-// answer without a network_id, is remembered for infoFailureTTL and returned
-// with its step; only an actual lookup reports failedStep.
+// answer without a network_id, is returned with its step; the caller
+// remembers it for infoFailureTTL (rememberInfoFailure) once the statement
+// needs SI info. Only an actual lookup reports failedStep. An answer is
+// cached only if no newer answer or invalidation landed while it was in
+// flight (infoGen).
 func (p *Plugin) siInfo(ctx context.Context, database string) infoLookup {
 	now := p.now()
 	p.mu.Lock()
@@ -111,6 +118,7 @@ func (p *Plugin) siInfo(ctx context.Context, database string) infoLookup {
 		stale.refreshing = true
 		p.infos[database] = stale
 	}
+	gen := p.infoGen[database]
 	p.mu.Unlock()
 	info, err := p.discovery.StorageIntegrityInfo(ctx, database)
 	step := "info"
@@ -120,7 +128,7 @@ func (p *Plugin) siInfo(ctx context.Context, database string) infoLookup {
 	if err != nil {
 		if haveStale {
 			p.mu.Lock()
-			if e, ok := p.infos[database]; ok {
+			if e, ok := p.infos[database]; ok && p.infoGen[database] == gen {
 				e.refreshing = false
 				// Stamp the backoff from the failure, not the lookup start: a slow
 				// failure would otherwise leave a retryAt that has already passed.
@@ -134,23 +142,40 @@ func (p *Plugin) siInfo(ctx context.Context, database string) infoLookup {
 				"database", database, "age", now.Sub(stale.at), "step", step, "err", err)
 			return infoLookup{info: stale.info, failedStep: step}
 		}
-		p.mu.Lock()
-		p.infoFailures[database] = infoFailure{step: step, err: err, until: now.Add(infoFailureTTL)}
-		p.mu.Unlock()
-		return infoLookup{step: step, err: err, failedStep: step}
+		return infoLookup{step: step, err: err, failedStep: step, failedAt: now, gen: gen}
 	}
-	p.storeInfo(ctx, database, info, now)
+	p.storeInfo(ctx, database, info, now, gen)
 	return infoLookup{info: info}
 }
 
-// storeInfo caches a successful info answer fetched at `at` and runs the
-// clock-skew check.
-func (p *Plugin) storeInfo(ctx context.Context, database string, info registry.StorageIntegrityInfo, at time.Time) {
+// storeInfo caches a successful info answer fetched at `at` by a lookup that
+// started at generation gen, unless a newer answer or an invalidation landed
+// since, and runs the clock-skew check.
+func (p *Plugin) storeInfo(ctx context.Context, database string, info registry.StorageIntegrityInfo, at time.Time, gen uint64) {
 	p.mu.Lock()
-	p.infos[database] = infoEntry{info: info, at: at}
-	delete(p.infoFailures, database)
+	if p.infoGen[database] == gen {
+		p.infoGen[database]++
+		p.infos[database] = infoEntry{info: info, at: at}
+		delete(p.infoFailures, database)
+	}
 	p.mu.Unlock()
 	p.checkSkew(ctx, database, info)
+}
+
+// rememberInfoFailure remembers lk's failed lookup for infoFailureTTL, so the
+// statements that follow do not each wait for a failing indexer. Nothing is
+// remembered when a good answer exists or anything landed since the lookup
+// started.
+func (p *Plugin) rememberInfoFailure(database string, lk infoLookup) {
+	if lk.failedStep == "" || lk.err == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, ok := p.infos[database]; ok || p.infoGen[database] != lk.gen {
+		return
+	}
+	p.infoFailures[database] = infoFailure{step: lk.step, err: lk.err, until: lk.failedAt.Add(infoFailureTTL)}
 }
 
 // resolveNetworkID is spec 2026-10-09 §6.4 steps 3-4 with plan decision P7:
@@ -173,6 +198,7 @@ func (p *Plugin) resolveNetworkID(ctx context.Context, database string, lk infoL
 	}
 	if lk.failedStep != "" {
 		p.observeDiscovery(lk.failedStep)
+		p.rememberInfoFailure(database, lk)
 	}
 	if lk.err != nil {
 		if p.networkID != "" {
@@ -200,9 +226,13 @@ func (p *Plugin) expireLanesInfo(database string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if e, ok := p.infos[database]; ok {
+		// A lookup in flight read the old answer: advancing the generation
+		// keeps it from caching it, and the next statement refreshes.
+		p.infoGen[database]++
 		e.info.ClientLanesEnabled = false
 		e.at = time.Time{}
 		e.retryAt = time.Time{}
+		e.refreshing = false
 		p.infos[database] = e
 	}
 }

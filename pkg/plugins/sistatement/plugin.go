@@ -145,6 +145,11 @@ type Plugin struct {
 	// infoFailures remembers a failed info lookup per database for
 	// infoFailureTTL; discoveryWarnEvery throttles the P7 fallback warning.
 	infoFailures map[string]infoFailure
+	// infoGen advances, per database, whenever an info answer is cached or
+	// the cached one invalidated; a lookup caches its answer only if the
+	// generation it started at is still current, so a slow lookup never
+	// replaces a newer answer or undoes expireLanesInfo.
+	infoGen map[string]uint64
 	// writerUntil is when the writer pre-check's last "yes" expires, by
 	// database; the principal is fixed for the plugin.
 	writerUntil        map[string]time.Time
@@ -313,6 +318,7 @@ func New(opts Options) (*Plugin, error) {
 		selectors:          map[string]*laneSelector{},
 		infos:              map[string]infoEntry{},
 		infoFailures:       map[string]infoFailure{},
+		infoGen:            map[string]uint64{},
 		writerUntil:        map[string]time.Time{},
 		discoveryWarnEvery: discoveryWarnInterval,
 		statusWarnEvery:    statusWarnInterval,
