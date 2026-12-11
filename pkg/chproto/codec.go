@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -316,8 +317,20 @@ func dataLimitDecompressedBudget(maxDataBytes uint64) uint64 {
 	return max(maxDataBytes*expansion, floor)
 }
 
+// ReadExpectedPacket reads the next packet and refuses, before reading its
+// body, any packet whose type is not one of types. Every packet it accepts is
+// decoded. It is for points in the protocol where only one kind of packet is
+// legitimate, such as the ClientHello that opens a client connection, so an
+// unexpected Data or Scalar packet never reaches the Native block decoder.
+func (c *Codec) ReadExpectedPacket(types ...uint64) (*Packet, error) {
+	return c.readPacket(readOpts{expectOnly: true}, types...)
+}
+
 // readOpts selects the limits readPacket applies to one packet.
 type readOpts struct {
+	// expectOnly refuses any packet whose type is not in decodeTypes
+	// before its body is read.
+	expectOnly bool
 	// packetLimit bounds every packet, whatever its type.
 	packetLimit   uint64
 	packetLimited bool
@@ -349,6 +362,10 @@ func (c *Codec) readPacket(opts readOpts, decodeTypes ...uint64) (*Packet, error
 	typeVar, err := c.r.UVarInt()
 	if err != nil {
 		return nil, err // includes io.EOF
+	}
+	if opts.expectOnly && !slices.Contains(decodeTypes, typeVar) {
+		raw := c.cap.snapshot()
+		return &Packet{Type: typeVar, RawLen: len(raw), Raw: raw}, fmt.Errorf("%w: unexpected packet type %d", ErrMalformed, typeVar)
 	}
 	limit, limited := c.packetLimitFor(typeVar, opts)
 	if limited {

@@ -129,6 +129,9 @@ type Relay struct {
 	closing atomic.Bool
 	// handshakeDone is set once Run has completed the client handshake.
 	handshakeDone atomic.Bool
+	// processingQuery is set while clientToUpstream handles a Query packet,
+	// from its read until the loop is ready for the next packet.
+	processingQuery atomic.Bool
 }
 
 // UpstreamDialer dials and returns the codec for this session's upstream.
@@ -754,7 +757,10 @@ func (r *Relay) handshake(ctx context.Context) error {
 	start := time.Now()
 	client := r.sess.Client()
 
-	pkt, err := client.ReadPacket(uint64(chproto.ClientHelloCode))
+	// Only a ClientHello may open the connection; anything else is refused
+	// before its body is read, so unauthenticated Data never reaches the
+	// Native block decoder.
+	pkt, err := client.ReadExpectedPacket(uint64(chproto.ClientHelloCode))
 	if err != nil {
 		return fmt.Errorf("read client hello: %w", err)
 	}
@@ -956,10 +962,13 @@ func (r *Relay) Run(ctx context.Context) error {
 // handshakeComplete reports whether Run finished the client handshake.
 func (r *Relay) handshakeComplete() bool { return r.handshakeDone.Load() }
 
-// queryInFlight reports whether a query is between being forwarded upstream
-// and its terminal reaching the client. Connection idle limits never fire
-// while one is.
+// queryInFlight reports whether a query is being processed: from the moment
+// its Query packet is read, through the query plugins, until its terminal
+// reaches the client. Connection idle limits never fire while one is.
 func (r *Relay) queryInFlight() bool {
+	if r.processingQuery.Load() {
+		return true
+	}
 	_, active := r.currentActiveQuery()
 	return active
 }
@@ -1007,7 +1016,12 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 		curQctxRejected        bool
 		rejectedQctx           *plugin.QueryContext
 	)
+	defer r.processingQuery.Store(false)
 	for {
+		// Whatever the previous iteration did with a Query is settled by
+		// now: it was rejected, completed locally, or forwarded (then the
+		// active-query state covers it).
+		r.processingQuery.Store(false)
 		up := r.sess.Upstream() // atomic: picks up rebinds (future C3)
 		if up == nil {
 			return chsession.ErrNoUpstream
@@ -1107,6 +1121,10 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 		}
 
 		if decErr == nil && pkt.Decoded != nil && pkt.Type == uint64(chproto.ClientQueryCode) {
+			// The query plugins (rewrite, inline VALUES evaluation, a USE
+			// rebind) can run for a while before the query becomes active
+			// upstream; the connection is busy, not idle, meanwhile.
+			r.processingQuery.Store(true)
 			q := pkt.Decoded.(*chproto.Query)
 			if q.ID == "" {
 				q.ID = fmt.Sprintf("__housegate_query_%d_%d", r.sess.ID(), time.Now().UnixNano())

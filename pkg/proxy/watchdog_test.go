@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/ch-go/proto"
+
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/plugin"
@@ -195,4 +197,98 @@ type sessionIDRecorder struct {
 func (r *sessionIDRecorder) OnConnect(_ context.Context, sess chsession.Session) error {
 	r.record(sess.ID())
 	return errors.New("stop after recording")
+}
+
+// blockingQueryHooks holds OnQuery until release is closed.
+type blockingQueryHooks struct {
+	plugin.NoopHooks
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (h *blockingQueryHooks) OnQuery(context.Context, *plugin.QueryContext) error {
+	close(h.entered)
+	<-h.release
+	return errors.New("rejected after a long OnQuery")
+}
+
+// A query is busy for the connection watchdog while its query plugins run,
+// before it is active upstream (AgentConnect review of PR 378).
+func TestRelay_QueryInFlightCoversQueryPlugins(t *testing.T) {
+	clientProxy, proxyClient := net.Pipe()
+	upstreamProxy, proxyUpstream := net.Pipe()
+	defer clientProxy.Close()
+	defer upstreamProxy.Close()
+	const rev = 54453
+	sess := chsession.New(1, proxyClient)
+	sess.Client().SetRevision(rev)
+	up := chproto.NewCodec(proxyUpstream, chproto.DirToUpstream)
+	up.SetRevision(rev)
+	if err := sess.BindUpstream(context.Background(), up); err != nil {
+		t.Fatalf("BindUpstream: %v", err)
+	}
+	hooks := &blockingQueryHooks{entered: make(chan struct{}), release: make(chan struct{})}
+	r := &Relay{sess: sess, hooks: hooks}
+	done := make(chan error, 1)
+	go func() { done <- r.clientToUpstream(context.Background()) }()
+	go func() { // drain whatever the relay writes back
+		buf := make([]byte, 4096)
+		for {
+			if _, err := clientProxy.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+
+	if r.queryInFlight() {
+		t.Fatal("idle relay reported a query in flight")
+	}
+	var qb proto.Buffer
+	(&proto.Query{ID: "q", Body: "SELECT 1", Info: proto.ClientInfo{ProtocolVersion: rev, Major: 24, Minor: 1, Interface: proto.InterfaceTCP, Query: proto.ClientQueryInitial}}).EncodeAware(&qb, rev)
+	go func() { _, _ = clientProxy.Write(qb.Buf) }()
+	select {
+	case <-hooks.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("OnQuery never ran")
+	}
+	if !r.queryInFlight() {
+		t.Fatal("a query in its plugins was reported idle")
+	}
+	close(hooks.release)
+	deadline := time.Now().Add(5 * time.Second)
+	for r.queryInFlight() {
+		if time.Now().After(deadline) {
+			t.Fatal("a rejected query stayed in flight")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	_ = clientProxy.Close()
+	<-done
+}
+
+// The handshake refuses a connection whose first packet is not a ClientHello
+// before decoding it (AgentConnect review of PR 378).
+func TestRelay_HandshakeRefusesNonHelloFirstPacket(t *testing.T) {
+	clientPeer, proxyClient := net.Pipe()
+	defer clientPeer.Close()
+	sess := chsession.New(1, proxyClient)
+	dialed := false
+	r := NewRelay(sess, plugin.NoopHooks{}, nil, func(context.Context, chsession.Session) (*chproto.Codec, error) {
+		dialed = true
+		return nil, errors.New("must not dial")
+	})
+	var b proto.Buffer
+	b.PutUVarInt(uint64(proto.ClientCodeData))
+	b.PutString("")
+	(proto.BlockInfo{BucketNum: -1}).Encode(&b)
+	b.PutUVarInt(1)
+	b.PutUVarInt(1 << 26)
+	go func() { _, _ = clientPeer.Write(b.Buf) }()
+	err := r.handshake(context.Background())
+	if !errors.Is(err, chproto.ErrMalformed) {
+		t.Fatalf("handshake err = %v, want ErrMalformed for a non-hello first packet", err)
+	}
+	if dialed {
+		t.Fatal("dialed upstream for a connection that sent no hello")
+	}
 }

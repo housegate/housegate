@@ -476,3 +476,29 @@ func TestZstdMaxOutput(t *testing.T) {
 		}
 	}
 }
+
+// Where only one packet type is legitimate (the ClientHello that opens a
+// connection), any other type is refused before its body is read, so an
+// unexpected Data block never reaches the Native decoder.
+func TestReadExpectedPacket_RefusesOtherTypesBeforeTheBody(t *testing.T) {
+	var b proto.Buffer
+	b.PutUVarInt(uint64(proto.ClientCodeData))
+	b.PutString("")
+	(proto.BlockInfo{BucketNum: -1}).Encode(&b)
+	b.PutUVarInt(1)       // columns
+	b.PutUVarInt(1 << 26) // rows: a decoder would size buffers from this
+	c := clientCodec(b.Buf)
+	pkt, err := c.ReadExpectedPacket(uint64(proto.ClientCodeHello))
+	if !errors.Is(err, ErrMalformed) {
+		t.Fatalf("err = %v, want ErrMalformed", err)
+	}
+	if pkt == nil || pkt.RawLen != 1 {
+		t.Fatalf("read past the packet type: %+v", pkt)
+	}
+
+	var hello proto.Buffer
+	(&proto.ClientHello{Name: "c", ProtocolVersion: limitsTestRev}).Encode(&hello)
+	if _, err := clientCodec(hello.Buf).ReadExpectedPacket(uint64(proto.ClientCodeHello)); err != nil {
+		t.Fatalf("ClientHello: %v", err)
+	}
+}
