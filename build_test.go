@@ -778,13 +778,17 @@ func TestBuildServer_TwoListenersWhenInternalListenSet(t *testing.T) {
 		t.Errorf("external listener must not preflag")
 	}
 	if internalServer.PreflagSession == nil {
-		t.Fatalf("internal listener must preflag IsPeerTrusted+IsInternalPort")
+		t.Fatalf("internal listener must preflag IsInternalPort")
 	}
 	var st chsession.SessionState
 	internalServer.PreflagSession(&st)
-	if !st.IsPeerTrusted || !st.IsInternalPort {
-		t.Errorf("internal preflag missed flags: peer=%v internal=%v",
-			st.IsPeerTrusted, st.IsInternalPort)
+	if !st.IsInternalPort {
+		t.Errorf("internal preflag missed IsInternalPort")
+	}
+	// Trust comes only from a validated __peer__ login (housegate audit
+	// F-b0baf16c3b): the listener must not pre-grant it.
+	if st.IsPeerTrusted {
+		t.Errorf("internal preflag must not set IsPeerTrusted")
 	}
 }
 

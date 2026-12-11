@@ -35,7 +35,8 @@ type Server struct {
 	// PreflagSession, if non-nil, is invoked on the freshly-created
 	// SessionState immediately after the connection is accepted, before
 	// OnConnect/OnHello run. Intended for listener-level state injection
-	// (e.g. internal-port pre-flagging IsPeerTrusted + IsInternalPort).
+	// (e.g. marking internal-port sessions IsInternalPort). It must not
+	// grant trust: a listener cannot authenticate its peers.
 	PreflagSession func(*chsession.SessionState)
 
 	// ShutdownTimeout bounds how long Serve waits for in-flight sessions to
@@ -55,9 +56,19 @@ type Server struct {
 	// nil dials plaintext, as before endpoint TLS existed.
 	FailoverTLS *endpointtls.Config
 
-	nextID atomic.Int64
-	wg     sync.WaitGroup
+	// Limits bounds how long each client connection may live, stay idle,
+	// or take to complete its handshake. The zero value imposes none.
+	Limits ConnLimits
+
+	wg sync.WaitGroup
 }
+
+// nextSessionID allocates Session.ID() for every Server in the process.
+// Stateful plugins key per-session state by this id, and one PluginChain is
+// shared by several Servers (the external and internal listeners), so a
+// per-Server counter would hand two live sessions the same id and let one
+// session's close or completion clear the other's state.
+var nextSessionID atomic.Int64
 
 // NewServer constructs a Server with the given hooks and upstream-dialer.
 // The dialer is called once per client connection to produce the session's
@@ -140,7 +151,12 @@ func (s *Server) waitForDrain() {
 // logger pre-populated with session and remote_addr fields, so per-session
 // logs are trivially filterable in downstream tooling.
 func (s *Server) handle(ctx context.Context, c net.Conn) {
-	id := s.nextID.Add(1)
+	id := nextSessionID.Add(1)
+	var activity *activityConn
+	if s.Limits.enabled() {
+		activity = newActivityConn(c, time.Now())
+		c = activity
+	}
 	sess := chsession.New(id, c)
 	defer func() { _ = sess.Close() }()
 
@@ -172,6 +188,10 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 	r := NewRelay(sess, s.Hooks, s.Observer, UpstreamDialer(s.UpstreamDialer))
 	r.failover = s.UpstreamFailover
 	r.failoverTLS = s.FailoverTLS
+	if activity != nil {
+		watchdog := startConnWatchdog(s.Limits, activity, time.Now(), r.handshakeComplete, r.queryInFlight)
+		defer watchdog.Stop()
+	}
 	if err := r.Run(ctx); err != nil {
 		logger.Warne(err, "relay run ended")
 	}

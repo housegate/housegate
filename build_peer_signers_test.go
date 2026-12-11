@@ -23,10 +23,11 @@ type registryWithoutSigners struct {
 }
 
 // TestBuildServer_PeerLoginTrust covers who a server accepts as a peer. A
-// peer-relay login skips the receiving proxy's auth and rewrite, so an empty
-// auth.allowed_addresses, which opens the SQL path to every account, must not
-// open the peer path too: there the signer has to be a registered indexer
-// signer, and a registry that cannot name them admits no one.
+// peer-relay login skips the receiving proxy's auth and rewrite, so the signer
+// has to be a registered indexer signer, and a registry that cannot name them
+// admits no one. auth.allowed_addresses is the client query allowlist: it only
+// narrows the indexer signers and never admits a wallet as a peer by itself
+// (housegate audit F-fba3a1f19c).
 func TestBuildServer_PeerLoginTrust(t *testing.T) {
 	const selfIndexerID = "1"
 	indexer, err := auth.NewRelaySigner(peerTrustIndexerKey)
@@ -60,8 +61,14 @@ func TestBuildServer_PeerLoginTrust(t *testing.T) {
 		"empty allowlist and a registry without signers refuses every peer": {
 			reg: withoutSigners(), wantIndexer: false, wantStranger: false,
 		},
-		"a configured allowlist stays the only trust anchor": {
-			allowlist: []string{stranger.Address()}, reg: withIndexer(), wantIndexer: false, wantStranger: true,
+		"an allowlisted client wallet is not a peer": {
+			allowlist: []string{stranger.Address()}, reg: withIndexer(), wantIndexer: false, wantStranger: false,
+		},
+		"an allowlist narrows the indexer signers": {
+			allowlist: []string{indexer.Address(), stranger.Address()}, reg: withIndexer(), wantIndexer: true, wantStranger: false,
+		},
+		"an allowlist and a registry without signers refuses every peer": {
+			allowlist: []string{indexer.Address(), stranger.Address()}, reg: withoutSigners(), wantIndexer: false, wantStranger: false,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

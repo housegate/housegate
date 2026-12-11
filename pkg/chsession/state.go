@@ -98,7 +98,9 @@ type SessionState struct {
 
 	// IsInternalPort is true when the connection arrived on the server's
 	// internal-only listener. Used by Stripper to hard-reject __route__
-	// envelopes that have no business arriving from a peer.
+	// envelopes that have no business arriving from a peer, and by the
+	// credential plugin to refuse any hello that is not a valid __peer__
+	// login. It grants no trust by itself.
 	IsInternalPort bool
 
 	// IsForwarding is set by the forward plugin when the entire session is

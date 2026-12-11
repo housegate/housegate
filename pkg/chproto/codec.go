@@ -61,6 +61,40 @@ type Codec struct {
 	serverRecvChunked string
 	compression       atomic.Int32 // proto.Compression value; 0=Disabled, 1=Enabled
 	dir               Direction
+	// maxClientControlBytes overrides DefaultMaxClientControlPacketBytes
+	// for client control packets; zero uses the default.
+	maxClientControlBytes uint64
+	// input holds the Native-block limits of the client packet being read.
+	input inputLimits
+}
+
+// inputLimits are the limits a client Data or Scalar block is read under.
+type inputLimits struct {
+	decompressed uint64
+	refuseRows   bool
+}
+
+// SetMaxClientControlPacketBytes overrides the on-wire cap on client packets
+// other than Data and Scalar. Zero restores DefaultMaxClientControlPacketBytes.
+func (c *Codec) SetMaxClientControlPacketBytes(n uint64) { c.maxClientControlBytes = n }
+
+// packetLimitFor returns the capture limit for a packet of typeVar under opts.
+// Client control packets are always bounded: they are read before the query
+// they carry is authenticated.
+func (c *Codec) packetLimitFor(typeVar uint64, opts readOpts) (uint64, bool) {
+	if opts.packetLimited {
+		return opts.packetLimit, true
+	}
+	if c.dir != DirFromClient {
+		return 0, false
+	}
+	if isClientDataPacket(typeVar) {
+		return opts.dataLimit, opts.dataLimited
+	}
+	if c.maxClientControlBytes > 0 {
+		return c.maxClientControlBytes, true
+	}
+	return DefaultMaxClientControlPacketBytes, true
 }
 
 const defaultBufSize = 131072 // 128KB, matches legacy proxy.go
@@ -230,24 +264,54 @@ func (c *Codec) WaitForPacketStart(timeout time.Duration) (bool, error) {
 //	                   falls back to Splice(Raw) — this function populates
 //	                   both Raw and the Decode error.
 func (c *Codec) ReadPacket(decodeTypes ...uint64) (*Packet, error) {
-	return c.readPacket(0, false, false, decodeTypes...)
+	return c.readPacket(readOpts{}, decodeTypes...)
 }
 
 // ReadPacketWithLimit bounds every packet (including Query and
 // TablesStatus), before its body is decoded or skipped. It is for control
 // lanes; payload lanes should continue to use ReadPacketWithDataLimit.
 func (c *Codec) ReadPacketWithLimit(maxBytes uint64, decodeTypes ...uint64) (*Packet, error) {
-	return c.readPacket(maxBytes, false, true, decodeTypes...)
+	return c.readPacket(readOpts{packetLimit: maxBytes, packetLimited: true}, decodeTypes...)
 }
 
 // ReadPacketWithDataLimit is ReadPacket with an on-wire byte limit applied to
-// ClientData packets while they are being captured. Other packet types are not
-// limited by this method.
+// client Data and Scalar packets while they are being captured. Other client
+// packets keep the default control-packet limit.
 func (c *Codec) ReadPacketWithDataLimit(maxDataBytes uint64, decodeTypes ...uint64) (*Packet, error) {
-	return c.readPacket(maxDataBytes, true, false, decodeTypes...)
+	return c.readPacket(readOpts{dataLimit: maxDataBytes, dataLimited: true}, decodeTypes...)
 }
 
-func (c *Codec) readPacket(maxBytes uint64, enforceDataLimit, enforcePacketLimit bool, decodeTypes ...uint64) (*Packet, error) {
+// ReadPacketRefusingData is ReadPacket for a client stream that has no
+// admitted query to consume input: a Data or Scalar packet is limited to
+// maxDataBytes on the wire and in decompressed frames, and one that carries
+// rows is refused with ErrClientDataRefused before any column is decoded.
+// Empty blocks (the end-of-input marker) still frame normally, so the stream
+// stays in sync for the next query. Control packets keep the default limit.
+func (c *Codec) ReadPacketRefusingData(maxDataBytes uint64, decodeTypes ...uint64) (*Packet, error) {
+	return c.readPacket(readOpts{
+		dataLimit:         maxDataBytes,
+		dataLimited:       true,
+		decompressedLimit: maxDataBytes,
+		refuseRows:        true,
+	}, decodeTypes...)
+}
+
+// readOpts selects the limits readPacket applies to one packet.
+type readOpts struct {
+	// packetLimit bounds every packet, whatever its type.
+	packetLimit   uint64
+	packetLimited bool
+	// dataLimit bounds client Data and Scalar packets on the wire.
+	dataLimit   uint64
+	dataLimited bool
+	// decompressedLimit bounds the total decompressed size the frames of
+	// one compressed packet may declare. Zero leaves only the per-frame cap.
+	decompressedLimit uint64
+	// refuseRows refuses a client Data or Scalar block that carries rows.
+	refuseRows bool
+}
+
+func (c *Codec) readPacket(opts readOpts, decodeTypes ...uint64) (*Packet, error) {
 	// ClickHouse's server calls finishChunk after each emitted packet. Once the
 	// upstream addendum selects chunking, that transport boundary is stronger
 	// than any value decoder: even opaque AggregateFunction states can be
@@ -260,22 +324,21 @@ func (c *Codec) readPacket(maxBytes uint64, enforceDataLimit, enforcePacketLimit
 	// bufio is empty at a packet boundary, so it's safe to drop the capture
 	// buffer from the previous packet here.
 	c.cap.reset()
+	c.input = inputLimits{}
 
 	typeVar, err := c.r.UVarInt()
 	if err != nil {
 		return nil, err // includes io.EOF
 	}
-	if enforcePacketLimit {
-		if err := c.cap.setLimit(maxBytes); err != nil {
+	limit, limited := c.packetLimitFor(typeVar, opts)
+	if limited {
+		if err := c.cap.setLimit(limit); err != nil {
 			raw := c.cap.snapshot()
 			return &Packet{Type: typeVar, RawLen: len(raw), Raw: raw}, err
 		}
 	}
-	if c.dir == DirFromClient && typeVar == uint64(proto.ClientCodeData) && enforceDataLimit {
-		if err := c.cap.setLimit(maxBytes); err != nil {
-			raw := c.cap.snapshot()
-			return &Packet{Type: typeVar, RawLen: len(raw), Raw: raw}, err
-		}
+	if c.dir == DirFromClient && isClientDataPacket(typeVar) {
+		c.input = inputLimits{decompressed: opts.decompressedLimit, refuseRows: opts.refuseRows}
 	}
 
 	wantDecode := false
@@ -463,10 +526,10 @@ func (c *Codec) skipTablesStatusRequest() error {
 		return fmt.Errorf("tables status req: count: %w", err)
 	}
 	for i := uint64(0); i < n; i++ {
-		if _, err := c.r.Str(); err != nil {
+		if _, err := c.str(); err != nil {
 			return fmt.Errorf("tables status req[%d]: database: %w", i, err)
 		}
-		if _, err := c.r.Str(); err != nil {
+		if _, err := c.str(); err != nil {
 			return fmt.Errorf("tables status req[%d]: table: %w", i, err)
 		}
 	}

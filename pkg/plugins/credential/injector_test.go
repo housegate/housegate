@@ -26,6 +26,7 @@ func TestOnHello_PeerEnvelope_IndexerIDZero(t *testing.T) {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
 	validator := auth.NewEthValidator([]string{signer.Address()}, time.Hour, true, false, "", nil)
+	validator.PeerSigners = testIndexerSigners{strings.ToLower(signer.Address()): true}
 
 	user, password, err := peer.SignPeerHello(signer, time.Minute, 0, nil)
 	if err != nil {
@@ -55,6 +56,7 @@ func TestOnHello_PeerEnvelope_IndexerIDZero(t *testing.T) {
 func TestOnHello_PeerEnvelope_AudienceMismatch(t *testing.T) {
 	signer, _ := auth.NewRelaySigner(signerKeyHex)
 	validator := auth.NewEthValidator([]string{signer.Address()}, time.Hour, true, false, "", nil)
+	validator.PeerSigners = testIndexerSigners{strings.ToLower(signer.Address()): true}
 
 	user, password, _ := peer.SignPeerHello(signer, time.Minute, 7, nil)
 

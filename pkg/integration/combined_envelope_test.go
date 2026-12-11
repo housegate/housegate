@@ -9,6 +9,7 @@ import (
 	clickhouse "github.com/ClickHouse/clickhouse-go/v2"
 
 	"github.com/housegate/housegate/pkg/auth"
+	"github.com/housegate/housegate/pkg/config"
 	"github.com/housegate/housegate/pkg/integration/testenv"
 	peerenv "github.com/housegate/housegate/pkg/peer"
 	"github.com/housegate/housegate/pkg/route"
@@ -59,6 +60,7 @@ func TestCombinedRouteAndPeerEnvelope(t *testing.T) {
 	// validates the peer-relay JWS and swaps in real CH credentials.
 	peerProxy := testenv.StartServerProxy(t, chEnv.Addr,
 		authProxyConfig([]string{peerSigner.Address()}, false),
+		registerPeerSigner(peerSigner.Address()),
 		testenv.WithCredentialReplace(),
 		testenv.WithIndexerID(peerIndexer),
 	)
@@ -67,7 +69,13 @@ func TestCombinedRouteAndPeerEnvelope(t *testing.T) {
 	// is always in the HelloPlugin chain; it will extract the route
 	// envelope and pivot — the peer must be advertised in the router's
 	// network state, or Stripper refuses the route.
-	router := testenv.StartServerProxy(t, chEnv.Addr, testenv.WithPeerAt(peerIndexer, peerProxy))
+	// The router admits a __peer__ login inside a route only when its own
+	// peer signer minted it (housegate audit F-6bbe40d449), as the
+	// rewriter's remote() loopback does, so it runs with that key.
+	router := testenv.StartServerProxy(t, chEnv.Addr,
+		testenv.WithPeerAt(peerIndexer, peerProxy),
+		testenv.WithConfigMutator(func(cfg *config.Config) { cfg.RelayPrivateKeyHex = authTestKey1 }),
+	)
 
 	// Sign a peer-relay JWS with audience = peer's indexer ID so the
 	// peer's credential plugin (PeerValidator) validates it.
@@ -104,5 +112,48 @@ func TestCombinedRouteAndPeerEnvelope(t *testing.T) {
 	}
 	if v != 1 {
 		t.Errorf("SELECT 1 = %d, want 1", v)
+	}
+}
+
+// TestCombinedRouteRefusesForeignPeerLogin pins housegate audit
+// F-6bbe40d449 / F-8a027a4db0: a route is not a relay for logins this proxy
+// did not mint. A peer login signed by another key, even one the target
+// trusts, is refused at the router, so a remote caller cannot borrow the
+// router's relay signature.
+func TestCombinedRouteRefusesForeignPeerLogin(t *testing.T) {
+	foreign, err := auth.NewRelaySigner(authTestKey2)
+	if err != nil {
+		t.Fatalf("NewRelaySigner: %v", err)
+	}
+	const peerIndexer uint64 = 42
+	peerProxy := testenv.StartServerProxy(t, chEnv.Addr,
+		authProxyConfig(nil, false),
+		registerPeerSigner(foreign.Address()),
+		testenv.WithCredentialReplace(),
+		testenv.WithIndexerID(peerIndexer),
+	)
+	router := testenv.StartServerProxy(t, chEnv.Addr,
+		testenv.WithPeerAt(peerIndexer, peerProxy),
+		testenv.WithConfigMutator(func(cfg *config.Config) { cfg.RelayPrivateKeyHex = authTestKey1 }),
+	)
+	token, err := foreign.SignPeerLogin(strconv.FormatUint(peerIndexer, 10), 30*time.Second)
+	if err != nil {
+		t.Fatalf("SignPeerLogin: %v", err)
+	}
+	conn, err := clickhouse.Open(&clickhouse.Options{
+		Addr: []string{router.Addr},
+		Auth: clickhouse.Auth{
+			Database: chEnv.Database,
+			Username: route.FormatRouteUser(peerProxy.Addr, peerenv.FormatUser(foreign.Address())),
+			Password: token,
+		},
+		Protocol: clickhouse.Native,
+	})
+	if err != nil {
+		t.Fatalf("clickhouse.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := conn.QueryRow(context.Background(), "SELECT 1").Scan(new(uint8)); err == nil {
+		t.Fatal("router relayed a peer login it did not mint")
 	}
 }

@@ -90,3 +90,47 @@ func TestSigner_OnQuery_FiresOnRoutedSession(t *testing.T) {
 		t.Errorf("Signer must inject %q on routed session", auth.AuthTokenSettingKey)
 	}
 }
+
+// TestSigner_OnQuery_StripsClientPrivilegeSettings pins housegate audit
+// F-8a027a4db0: the relay signature must not carry a client-supplied auth
+// token or privilege marker to the target.
+func TestSigner_OnQuery_StripsClientPrivilegeSettings(t *testing.T) {
+	signer := &stubSigner{}
+	p := &Signer{Signer: signer}
+
+	sess := newTestSession(t)
+	sess.State().SetRouteTarget("peer.internal:9001")
+
+	q := &chproto.Query{Body: "SELECT 1", Settings: []chproto.Setting{
+		{Key: auth.AuthTokenSettingKey, Value: "'client-jws'", Custom: true},
+		{Key: auth.MaintenanceSettingKey, Value: "1", Custom: true},
+		{Key: "sql_sentio_driver", Value: "1", Custom: true},
+		{Key: auth.PlatformOperatorSettingKey, Value: "true", Custom: true},
+		{Key: "max_threads", Value: "4"},
+	}}
+	original := q.Settings
+	qctx := &plugin.QueryContext{Session: sess, OriginalSQL: q.Body, Query: q}
+	if err := p.OnQuery(context.Background(), qctx); err != nil {
+		t.Fatalf("OnQuery: %v", err)
+	}
+
+	var tokens []string
+	var others []string
+	for _, s := range qctx.Query.Settings {
+		switch s.Key {
+		case auth.AuthTokenSettingKey:
+			tokens = append(tokens, s.Value)
+		default:
+			others = append(others, s.Key)
+		}
+	}
+	if len(tokens) != 1 || tokens[0] != "'stub-jws'" {
+		t.Fatalf("auth tokens = %v, want only the relay token", tokens)
+	}
+	if len(others) != 1 || others[0] != "max_threads" {
+		t.Fatalf("remaining settings = %v, want only max_threads", others)
+	}
+	if original[0].Key != auth.AuthTokenSettingKey {
+		t.Fatal("stripping must not rewrite the caller's settings slice in place")
+	}
+}

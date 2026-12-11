@@ -6,24 +6,28 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
 	clickhouse "github.com/ClickHouse/clickhouse-go/v2"
 
 	"github.com/housegate/housegate"
+	"github.com/housegate/housegate/pkg/auth"
 	"github.com/housegate/housegate/pkg/cfgtypes"
 	"github.com/housegate/housegate/pkg/config"
 	"github.com/housegate/housegate/pkg/integration/testenv"
 	"github.com/housegate/housegate/pkg/network"
+	"github.com/housegate/housegate/pkg/peer"
 	authplugin "github.com/housegate/housegate/pkg/plugins/auth"
 	"github.com/housegate/housegate/pkg/route"
 )
 
 // startServerWithInternal starts a server-mode proxy configured with
 // both an external listener (ephemeral port) and an internal listener
-// (specific port). The internal listener pre-flags IsPeerTrusted=true
-// and IsInternalPort=true on every session via PreflagSession.
+// (specific port). The internal listener marks every session
+// IsInternalPort via PreflagSession; trust comes only from a validated
+// __peer__ login.
 //
 // Returns the external address (via proxy.Addr()) and the internal
 // address. The proxy is registered for cleanup via t.Cleanup.
@@ -119,64 +123,64 @@ shards:
 	return proxy.Addr().String(), intAddr
 }
 
-// TestInternalPort_PreflagsPeerTrust verifies that the internal port
-// pre-flags IsPeerTrusted=true on every session, causing auth and
-// commitgate to be skipped.
+// TestInternalPort_RequiresPeerLogin pins housegate audit F-b0baf16c3b:
+// reaching the internal port grants nothing by itself.
 //
-// Topology:
+//	client ──→ internal port, plain credentials       → refused
+//	client ──→ internal port, unregistered peer login → refused
+//	client ──→ internal port, registered peer login   → auth + commitgate skipped
 //
-//	client ──→ external port (auth on, unsigned query → rejected)
-//	client ──→ internal port (pre-flagged IsPeerTrusted → unsigned query succeeds)
-//
-// A client connecting to the external port without a JWS token is
-// rejected by the auth plugin. The same client connecting to the
-// internal port succeeds because the pre-flagged IsPeerTrusted skips
-// the auth plugin (RunOnPeerTrust=false) and commitgate (also
-// RunOnPeerTrust=false).
-func TestInternalPort_PreflagsPeerTrust(t *testing.T) {
-	extAddr, intAddr := startServerWithInternal(t, chEnv.Addr)
-
-	// External port: unsigned query must be rejected.
-	extConn, err := clickhouse.Open(&clickhouse.Options{
-		Addr: []string{extAddr},
-		Auth: clickhouse.Auth{
-			Database: chEnv.Database,
-			Username: chEnv.User,
-			Password: chEnv.Password,
-		},
-		Protocol: clickhouse.Native,
-	})
+// The proxy runs with auth on and no rewriter, so a session that is not
+// peer-trusted cannot run even SELECT 1; success therefore proves the
+// validated peer login, and only it, made the session trusted.
+func TestInternalPort_RequiresPeerLogin(t *testing.T) {
+	const (
+		serverIndexer uint64 = 42
+		peerIndexer   uint64 = 7
+	)
+	indexerSigner, err := auth.NewRelaySigner(authTestKey1)
 	if err != nil {
-		t.Fatalf("external clickhouse.Open: %v", err)
+		t.Fatalf("NewRelaySigner: %v", err)
 	}
-	t.Cleanup(func() { _ = extConn.Close() })
-
-	if err := extConn.QueryRow(context.Background(), "SELECT 1").Scan(new(uint8)); err == nil {
-		t.Error("unsigned query on external port succeeded; expected auth rejection")
-	}
-
-	// Internal port: unsigned query must succeed (auth + commitgate
-	// skipped due to pre-flagged IsPeerTrusted).
-	intConn, err := clickhouse.Open(&clickhouse.Options{
-		Addr: []string{intAddr},
-		Auth: clickhouse.Auth{
-			Database: chEnv.Database,
-			Username: chEnv.User,
-			Password: chEnv.Password,
-		},
-		Protocol: clickhouse.Native,
-	})
+	stranger, err := auth.NewRelaySigner(authTestKey2)
 	if err != nil {
-		t.Fatalf("internal clickhouse.Open: %v", err)
+		t.Fatalf("NewRelaySigner: %v", err)
 	}
-	t.Cleanup(func() { _ = intConn.Close() })
+	_, intAddr := startServerWithInternal(t, chEnv.Addr, func(cfg *config.Config, opts *housegate.Options) {
+		cfg.IndexerID = serverIndexer
+		ns := opts.NetworkState.(*network.InMemoryNetworkState)
+		ns.IndexerInfos[peerIndexer] = network.IndexerInfo{IndexerId: peerIndexer, Signer: indexerSigner.Address()}
+	})
 
-	var v uint8
-	if err := intConn.QueryRow(context.Background(), "SELECT 1").Scan(&v); err != nil {
-		t.Fatalf("unsigned query on internal port failed (expected success): %v", err)
+	selectOnInternal := func(user, password string) error {
+		conn, err := clickhouse.Open(&clickhouse.Options{
+			Addr:     []string{intAddr},
+			Auth:     clickhouse.Auth{Database: chEnv.Database, Username: user, Password: password},
+			Protocol: clickhouse.Native,
+		})
+		if err != nil {
+			return err
+		}
+		defer func() { _ = conn.Close() }()
+		var v uint8
+		return conn.QueryRow(context.Background(), "SELECT 1").Scan(&v)
 	}
-	if v != 1 {
-		t.Errorf("SELECT 1 = %d, want 1", v)
+	peerLogin := func(signer *auth.RelaySigner) (string, string) {
+		token, err := signer.SignPeerLogin(strconv.FormatUint(serverIndexer, 10), 30*time.Second)
+		if err != nil {
+			t.Fatalf("SignPeerLogin: %v", err)
+		}
+		return peer.FormatUser(signer.Address()), token
+	}
+
+	if err := selectOnInternal(chEnv.User, chEnv.Password); err == nil {
+		t.Fatal("plain credentials on the internal port ran a statement")
+	}
+	if err := selectOnInternal(peerLogin(stranger)); err == nil {
+		t.Fatal("unregistered peer login on the internal port ran a statement")
+	}
+	if err := selectOnInternal(peerLogin(indexerSigner)); err != nil {
+		t.Fatalf("registered peer login on the internal port: %v", err)
 	}
 }
 

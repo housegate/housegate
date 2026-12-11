@@ -379,8 +379,17 @@ type AddendumResult struct {
 func (c *Codec) NegotiateAddendum(opts AddendumOpts) (AddendumResult, error) {
 	rev := c.Revision()
 
+	// The addendum is read before any authentication and has no packet
+	// framing of its own, so it gets its own small byte budget. Nothing
+	// reads its capture: the result is returned, never spliced.
+	c.cap.reset()
+	defer c.cap.reset()
+	if err := c.cap.setLimit(maxAddendumBytes); err != nil {
+		return AddendumResult{}, fmt.Errorf("addendum: %w", err)
+	}
+
 	// 1. quota_key — present for all addendum-capable revisions.
-	quotaKey, err := c.r.Str()
+	quotaKey, err := c.str()
 	if err != nil {
 		return AddendumResult{}, fmt.Errorf("addendum: read quota_key: %w", err)
 	}
@@ -388,11 +397,11 @@ func (c *Codec) NegotiateAddendum(opts AddendumOpts) (AddendumResult, error) {
 	// 2+3. proto_send_chunked / proto_recv_chunked
 	var clientSendChunked, clientRecvChunked string
 	if SupportsChunkedPackets(rev) {
-		clientSendChunked, err = c.r.Str()
+		clientSendChunked, err = c.str()
 		if err != nil {
 			return AddendumResult{}, fmt.Errorf("addendum: read proto_send_chunked: %w", err)
 		}
-		clientRecvChunked, err = c.r.Str()
+		clientRecvChunked, err = c.str()
 		if err != nil {
 			return AddendumResult{}, fmt.Errorf("addendum: read proto_recv_chunked: %w", err)
 		}

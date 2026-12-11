@@ -127,6 +127,8 @@ type Relay struct {
 	// runPostHandshake closes the session: an upstream read error after it is
 	// the session's own teardown, never a reason to fail over.
 	closing atomic.Bool
+	// handshakeDone is set once Run has completed the client handshake.
+	handshakeDone atomic.Bool
 }
 
 // UpstreamDialer dials and returns the codec for this session's upstream.
@@ -947,7 +949,19 @@ func (r *Relay) Run(ctx context.Context) error {
 		r.hooks.OnClose(r.sess)
 		return err
 	}
+	r.handshakeDone.Store(true)
 	return r.runPostHandshake(ctx)
+}
+
+// handshakeComplete reports whether Run finished the client handshake.
+func (r *Relay) handshakeComplete() bool { return r.handshakeDone.Load() }
+
+// queryInFlight reports whether a query is between being forwarded upstream
+// and its terminal reaching the client. Connection idle limits never fire
+// while one is.
+func (r *Relay) queryInFlight() bool {
+	_, active := r.currentActiveQuery()
+	return active
 }
 
 // runPostHandshake owns the lifetime of an already-bound session. Keeping the
@@ -975,6 +989,11 @@ func (r *Relay) runPostHandshake(ctx context.Context) error {
 
 // clientToUpstream reads client packets, decoding Query for the OnQuery
 // plugin chain; everything else is spliced through unchanged.
+// refusedClientInputMaxBytes bounds a client Data or Scalar packet read while
+// no admitted query consumes input (see ReadPacketRefusingData). Only an
+// empty end-of-input block is legitimate there, which is a few bytes.
+const refusedClientInputMaxBytes = 1 << 20
+
 func (r *Relay) clientToUpstream(ctx context.Context) error {
 	client := r.sess.Client()
 	// curQctx is the QueryContext of the most recent successfully
@@ -1006,21 +1025,44 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 		if prefetched := r.prefetchedClient; prefetched != nil {
 			r.prefetchedClient = nil
 			pkt, decErr = prefetched.pkt, prefetched.err
+		} else if curQctx == nil {
+			// No admitted query is consuming input: this is the stream
+			// before any query, after a rejected one, or between queries.
+			// Only an empty end-of-input block is legitimate here, so a
+			// block with rows is refused before its columns are decoded
+			// and compressed frames are held to a small budget. The
+			// sender may not have authenticated anything yet.
+			pkt, decErr = client.ReadPacketRefusingData(refusedClientInputMaxBytes, uint64(chproto.ClientQueryCode))
 		} else if enforceLimit {
 			pkt, decErr = client.ReadPacketWithDataLimit(limit, uint64(chproto.ClientQueryCode))
 		} else {
 			pkt, decErr = client.ReadPacket(uint64(chproto.ClientQueryCode))
 		}
+		if errors.Is(decErr, chproto.ErrClientDataRefused) {
+			// Same outcome as a Data packet with no query to own it: the
+			// session ends. Any rejected query already got its Exception.
+			return fmt.Errorf("client Data packet has no active query: %w", decErr)
+		}
 		if errors.Is(decErr, chproto.ErrPacketTooLarge) {
-			err := fmt.Errorf("client Data packet exceeds remaining payload limit %d: %w", limit, decErr)
+			var err error
+			switch {
+			case pkt != nil && pkt.Type != uint64(chproto.ClientDataCode) && pkt.Type != uint64(chproto.ClientScalar):
+				err = fmt.Errorf("client packet type %d exceeds its size limit: %w", pkt.Type, decErr)
+			case curQctx == nil:
+				err = fmt.Errorf("client Data packet exceeds the %d-byte limit for input outside an admitted query: %w", refusedClientInputMaxBytes, decErr)
+			default:
+				err = fmt.Errorf("client Data packet exceeds remaining payload limit %d: %w", limit, decErr)
+			}
 			if limitQctx != nil {
 				// limitQctx has not reached OnQueryInputCompleteStrict: curQctx
 				// is cleared at its terminator and rejectedQctx never runs it.
 				err = markUnspentIfSigned(limitQctx.Query, err)
 			}
 			r.writeExceptionToClient(ctx, err)
-			if limitQctx != nil {
-				r.hooks.OnQueryAbort(ctx, limitQctx)
+			// A rejected query already ran its abort and completion hooks
+			// when it was rejected; only an admitted one still owes them.
+			if curQctx != nil {
+				r.hooks.OnQueryAbort(ctx, curQctx)
 				r.hooks.OnQueryComplete(ctx, r.sess)
 			}
 			return err

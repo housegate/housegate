@@ -39,8 +39,10 @@ const testRelayKeyHex = "ccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 
 // minimalServerCfgWithRelayKey returns a server-mode Config with:
 //   - RelayPrivateKeyHex set so buildServer wires a RelaySigner + PeerSigner
-//   - Auth.Enabled = true, Auth.AllowedAddresses = [signerAddr] so the
-//     EthValidator used as PeerValidator accepts the test signer
+//   - Auth.Enabled = true, Auth.AllowedAddresses = [signerAddr]; the
+//     EthValidator used as PeerValidator accepts the test signer only when
+//     the network state also registers it as an indexer signer (see
+//     networkStateWithIndexerSigner)
 //   - Both Listen and InternalListen as 127.0.0.1:0 (port assigned by OS)
 //   - Upstream pointing at a caller-controlled fake upstream address
 func minimalServerCfgWithRelayKey(t *testing.T, fakeUpstreamAddr string) (*config.Config, string) {
@@ -69,6 +71,14 @@ func minimalServerCfgWithRelayKey(t *testing.T, fakeUpstreamAddr string) (*confi
 	}
 
 	return cfg, signer.Address()
+}
+
+// networkStateWithIndexerSigner registers signerAddr as the signer of a peer
+// indexer, which is what admits it to a peer-relay login.
+func networkStateWithIndexerSigner(signerAddr string) *network.InMemoryNetworkState {
+	ns := network.NewInMemoryNetworkState()
+	ns.IndexerInfos[7] = network.IndexerInfo{IndexerId: 7, Signer: signerAddr}
+	return ns
 }
 
 // startFakeUpstream starts a TCP listener that accepts connections in a loop.
@@ -129,11 +139,11 @@ func startFakeUpstream(t *testing.T) string {
 func TestInternalPort_AcceptsPeerTrustedHandshake(t *testing.T) {
 	fakeUpstream := startFakeUpstream(t)
 
-	cfg, _ := minimalServerCfgWithRelayKey(t, fakeUpstream)
+	cfg, signerAddr := minimalServerCfgWithRelayKey(t, fakeUpstream)
 
 	bs, err := buildServer(Options{
 		Config:       cfg,
-		NetworkState: network.NewInMemoryNetworkState(),
+		NetworkState: networkStateWithIndexerSigner(signerAddr),
 		GetIndexerId: func() uint64 { return cfg.IndexerID },
 	}, nil)
 	if err != nil {
@@ -221,5 +231,68 @@ func TestInternalPort_AcceptsPeerTrustedHandshake(t *testing.T) {
 	}
 	if sink[0] != byte(proto.ServerCodeHello) {
 		t.Fatalf("first byte=%d, want ServerCodeHello (0) — proxy may have rejected the peer hello", sink[0])
+	}
+}
+
+// TestInternalPort_RefusesPlainHello pins housegate audit F-b0baf16c3b: the
+// internal listener grants nothing by itself. A plain ClientHello without a
+// __peer__ login must not reach the upstream with the proxy's credentials;
+// the proxy answers with an Exception instead of a ServerHello.
+func TestInternalPort_RefusesPlainHello(t *testing.T) {
+	fakeUpstream := startFakeUpstream(t)
+	cfg, signerAddr := minimalServerCfgWithRelayKey(t, fakeUpstream)
+	bs, err := buildServer(Options{
+		Config:       cfg,
+		NetworkState: networkStateWithIndexerSigner(signerAddr),
+		GetIndexerId: func() uint64 { return cfg.IndexerID },
+	}, nil)
+	if err != nil {
+		t.Fatalf("buildServer: %v", err)
+	}
+	defer bs.teardown()
+
+	var internalSL *serverListener
+	for i := range bs.listeners {
+		if bs.listeners[i].Label == "internal" {
+			internalSL = &bs.listeners[i]
+		}
+	}
+	if internalSL == nil {
+		t.Fatal("buildServer returned no internal listener")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := bs.preServe(ctx); err != nil {
+		t.Fatalf("preServe: %v", err)
+	}
+	internalServer := requireProxyServer(t, *internalSL)
+	go func() { _ = internalServer.Serve(ctx, ln) }()
+
+	clientConn, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial internal port: %v", err)
+	}
+	defer clientConn.Close()
+	var hb proto.Buffer
+	(&proto.ClientHello{
+		Name:            "plain-client",
+		Major:           1,
+		ProtocolVersion: 54453,
+		Database:        "default",
+		User:            "default",
+	}).Encode(&hb)
+	if _, err := clientConn.Write(hb.Buf); err != nil {
+		t.Fatalf("write ClientHello: %v", err)
+	}
+	_ = clientConn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	sink := make([]byte, 512)
+	n, _ := clientConn.Read(sink)
+	if n > 0 && sink[0] == byte(proto.ServerCodeHello) {
+		t.Fatal("internal port completed a handshake for a plain hello without a peer login")
 	}
 }

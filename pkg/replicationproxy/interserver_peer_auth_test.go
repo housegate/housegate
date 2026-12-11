@@ -133,6 +133,7 @@ func newInterserverPeerAuthCarrier(t *testing.T, ttl time.Duration) (*Interserve
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
 	validator := auth.NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
+	validator.PeerSigners = testIndexerSigners{strings.ToLower(signer.Address()): true}
 	carrier, err := NewInterserverPeerAuth(InterserverPeerAuthOptions{
 		Signer:    signer,
 		Validator: validator,

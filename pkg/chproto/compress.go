@@ -158,7 +158,7 @@ func (c *Codec) walkDataBlock() error {
 
 func (c *Codec) walkDataBlockWithCompression(compression proto.Compression) error {
 	// block_name is always a short uncompressed string in the plaintext stream.
-	if _, err := c.r.Str(); err != nil {
+	if _, err := c.str(); err != nil {
 		return fmt.Errorf("data block name: %w", err)
 	}
 
@@ -191,6 +191,7 @@ func (c *Codec) walkCompressedDataBlock() error {
 
 func (c *Codec) discardBlockResult() discardBlockResult {
 	return discardBlockResult{
+		refuseRows: c.input.refuseRows,
 		serverContext: &chcolumn.ServerContext{
 			Revision:     uint64(c.Revision()),
 			VersionMajor: uint64(c.serverMajor.Load()),
@@ -214,7 +215,7 @@ func (c *Codec) walkCompressedTableColumns() error {
 }
 
 func (c *Codec) newCompressedCaptureReader() *compressedPacketReader {
-	raw := &compressedCaptureReader{codec: c}
+	raw := &compressedCaptureReader{codec: c, maxDecompressed: c.input.decompressed}
 	frames := &compressedFrameBoundaryReader{
 		source:       compress.NewReader(raw),
 		raw:          raw,
@@ -337,13 +338,35 @@ func compressedFrameDataSizes(raw []byte) ([]int, error) {
 // normal-sized chunks while preserving the exact on-wire bytes in Packet.Raw.
 // compress.Reader uses io.ReadFull for frame headers and payloads, so this
 // reader never consumes beyond the current compressed frame.
+//
+// It also checks every frame header before the decoder sees it: ch-go
+// allocates the decompressed size a header declares before decompressing, so
+// a tiny frame declaring a large size is refused here, in the read that
+// completes its header, instead of after the allocation.
 type compressedCaptureReader struct {
 	codec *Codec
+	// maxDecompressed bounds the decompressed bytes all frames of this
+	// packet may declare together; zero leaves only the per-frame cap.
+	maxDecompressed uint64
+	declared        uint64
+	header          [compressedFrameHeaderBytes]byte
+	headerN         int
+	payloadLeft     int
 }
 
 func (r *compressedCaptureReader) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
+	}
+	// Never let one read straddle a frame header and its payload, so the
+	// header is complete, and checked, before any payload byte is handed
+	// out.
+	if r.payloadLeft > 0 {
+		if len(p) > r.payloadLeft {
+			p = p[:r.payloadLeft]
+		}
+	} else if want := compressedFrameHeaderBytes - r.headerN; len(p) > want {
+		p = p[:want]
 	}
 	if r.codec.cap.wouldExceed(len(p)) {
 		return 0, ErrPacketTooLarge
@@ -352,7 +375,43 @@ func (r *compressedCaptureReader) Read(p []byte) (int, error) {
 	if n > 0 {
 		r.codec.cap.appendRaw(p[:n])
 	}
+	if r.payloadLeft > 0 {
+		r.payloadLeft -= n
+		return n, err
+	}
+	r.headerN += copy(r.header[r.headerN:], p[:n])
+	if r.headerN < compressedFrameHeaderBytes {
+		return n, err
+	}
+	r.headerN = 0
+	if herr := r.admitFrameHeader(); herr != nil {
+		// Report no bytes so io.ReadFull surfaces the error instead of
+		// treating the header as complete.
+		return 0, herr
+	}
 	return n, err
+}
+
+// admitFrameHeader validates the frame header just read and arms the payload
+// countdown.
+func (r *compressedCaptureReader) admitFrameHeader() error {
+	compressedSize := uint64(binary.LittleEndian.Uint32(r.header[17:21]))
+	dataSize := uint64(binary.LittleEndian.Uint32(r.header[21:25]))
+	if compressedSize < compressedFrameMethodBytes {
+		return fmt.Errorf("%w: compressed frame size %d is smaller than its header", ErrMalformed, compressedSize)
+	}
+	if compressedSize-compressedFrameMethodBytes > maxCompressedFrameDataBytes {
+		return fmt.Errorf("%w: compressed frame payload %d exceeds %d bytes", ErrPacketTooLarge, compressedSize-compressedFrameMethodBytes, maxCompressedFrameDataBytes)
+	}
+	if dataSize > maxCompressedFrameDataBytes {
+		return fmt.Errorf("%w: compressed frame declares %d decompressed bytes, at most %d allowed", ErrPacketTooLarge, dataSize, maxCompressedFrameDataBytes)
+	}
+	if r.maxDecompressed > 0 && r.declared+dataSize > r.maxDecompressed {
+		return fmt.Errorf("%w: compressed frames declare %d decompressed bytes, at most %d allowed", ErrPacketTooLarge, r.declared+dataSize, r.maxDecompressed)
+	}
+	r.declared += dataSize
+	r.payloadLeft = int(compressedSize - compressedFrameMethodBytes)
+	return nil
 }
 
 // discardBlockResult decodes one column at a time with clickhouse-go's Native
@@ -365,15 +424,24 @@ func (r *compressedCaptureReader) Read(p []byte) (int, error) {
 // authoritative transport boundary and never decode Native result values.
 type discardBlockResult struct {
 	serverContext *chcolumn.ServerContext
+	// refuseRows refuses a block that carries rows before any column value
+	// is decoded: column decoders size their buffers from the row count and
+	// value lengths the block declares.
+	refuseRows bool
 }
 
 func (d discardBlockResult) DecodeResult(r *proto.Reader, version int, block proto.Block) error {
+	if d.refuseRows && block.Rows > 0 {
+		return fmt.Errorf("%w: block declares %d rows", ErrClientDataRefused, block.Rows)
+	}
 	for i := 0; i < block.Columns; i++ {
-		name, err := r.Str()
+		// Column names and types are short; the bound only stops a
+		// declared length from allocating before the read can fail.
+		name, err := readStrBounded(r, DefaultMaxClientControlPacketBytes)
 		if err != nil {
 			return fmt.Errorf("column [%d] name: %w", i, err)
 		}
-		typeName, err := r.Str()
+		typeName, err := readStrBounded(r, DefaultMaxClientControlPacketBytes)
 		if err != nil {
 			return fmt.Errorf("column [%d] type: %w", i, err)
 		}

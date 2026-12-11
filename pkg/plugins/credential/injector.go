@@ -22,6 +22,7 @@ package credential
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -66,6 +67,10 @@ type Plugin struct {
 	GetSelfIndexerID func() uint64
 }
 
+// ErrInternalPortRequiresPeer is returned for a hello on the internal
+// listener that is not a __peer__ login.
+var ErrInternalPortRequiresPeer = errors.New("internal port accepts only peer-relay (__peer__) logins")
+
 func (p *Plugin) OnHello(ctx context.Context, sess chsession.Session, hello *chproto.ClientHello) error {
 	// Never log a password: the client's may be a ClickHouse credential or a
 	// peer-relay JWS (a bearer token), and the provider's is the upstream
@@ -76,7 +81,15 @@ func (p *Plugin) OnHello(ctx context.Context, sess chsession.Session, hello *chp
 	// the JWS in the password is not lost. After validation the
 	// regular provider path runs as usual so the local CH dial uses
 	// the proxy's upstream account.
-	if claimedAddr, forwarded, isPeer := peer.ParseUser(hello.User); isPeer {
+	claimedAddr, forwarded, isPeer := peer.ParseUser(hello.User)
+	if !isPeer && sess.State().IsInternalPort {
+		// The internal listener serves peer housegates only. Its sessions
+		// skip auth and rewrite once peer-trusted, so a connection that
+		// does not present a peer-relay login is refused rather than
+		// served with the upstream credentials.
+		return ErrInternalPortRequiresPeer
+	}
+	if isPeer {
 		if err := p.validatePeer(ctx, sess, claimedAddr, hello.Password, forwarded); err != nil {
 			return err
 		}

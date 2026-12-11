@@ -245,6 +245,18 @@ func (o *PermissionCommitGateObserver) BeforeStatement(ctx context.Context, ev *
 			return err
 		}
 	}
+	// A GRANT/REVOKE applies every delta, so every delta's database is
+	// gated here too, independent of how AccessedTables was filled.
+	if ev.Type == sqlmeta.StatementTypeGrant || ev.Type == sqlmeta.StatementTypeRevoke {
+		for _, d := range ev.PrivilegesDeltas {
+			if d.LogicalDatabase == "" {
+				return fmt.Errorf("permission: %s has a privilege change with an unresolved logical database (original %q)", ev.Type, d.OriginalDatabase)
+			}
+			if err := o.checkAccess(account, Database(d.LogicalDatabase), d.OriginalTable, required, ev.Type); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 

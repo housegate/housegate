@@ -23,6 +23,7 @@ package chproto
 // favour of this canonical version).
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/ClickHouse/ch-go/proto"
@@ -88,12 +89,23 @@ type OldSetting struct {
 }
 
 // DecodeQuery reads a Query body at the given negotiated revision. The
-// caller must have already consumed the leading type VarUInt.
+// caller must have already consumed the leading type VarUInt. Every string is
+// bounded by DefaultMaxClientControlPacketBytes and the settings and
+// parameter lists by MaxQuerySettings / MaxQueryParameters.
 func DecodeQuery(r *proto.Reader, revision int) (*Query, error) {
+	return decodeQueryBounded(r, revision, fixedStrLimit(DefaultMaxClientControlPacketBytes))
+}
+
+// decodeQueryBounded is DecodeQuery with strLimit giving the most bytes the
+// next string may declare. A Query arrives before its JWS is checked, so no
+// declared length or entry count may make it allocate beyond what the packet
+// can hold.
+func decodeQueryBounded(r *proto.Reader, revision int, strLimit func() int) (*Query, error) {
 	q := &Query{}
+	str := func() (string, error) { return readStrBounded(r, strLimit()) }
 
 	// 1. QueryID
-	qid, err := r.Str()
+	qid, err := str()
 	if err != nil {
 		return nil, decodeFieldErr("QueryID", err)
 	}
@@ -101,7 +113,7 @@ func DecodeQuery(r *proto.Reader, revision int) (*Query, error) {
 
 	// 2. ClientInfo
 	if proto.FeatureClientWriteInfo.In(revision) {
-		if err := decodeClientInfo(r, &q.Info, revision, q); err != nil {
+		if err := decodeClientInfo(r, &q.Info, revision, q, str); err != nil {
 			return nil, decodeFieldErr("ClientInfo", err)
 		}
 	}
@@ -110,12 +122,15 @@ func DecodeQuery(r *proto.Reader, revision int) (*Query, error) {
 	if proto.FeatureSettingsSerializedAsStrings.In(revision) {
 		// New format: [Key: String][Flags: UVarInt][Value: String], terminated by empty Key.
 		for {
-			var s proto.Setting
-			if err := s.Decode(r); err != nil {
+			s, err := decodeSetting(r, str)
+			if err != nil {
 				return nil, decodeFieldErr("Setting", err)
 			}
 			if s.Key == "" {
 				break
+			}
+			if len(q.Settings) >= MaxQuerySettings {
+				return nil, fmt.Errorf("%w: query carries more than %d settings", ErrPacketTooLarge, MaxQuerySettings)
 			}
 			q.Settings = append(q.Settings, s)
 		}
@@ -123,12 +138,15 @@ func DecodeQuery(r *proto.Reader, revision int) (*Query, error) {
 		// Old format: [Key: String][Value: UInt64], terminated by empty Key.
 		// Server side reads UInt64 (8 bytes LE unsigned), not Int64.
 		for {
-			key, err := r.Str()
+			key, err := str()
 			if err != nil {
 				return nil, decodeFieldErr("OldSetting.Key", err)
 			}
 			if key == "" {
 				break
+			}
+			if len(q.OldSettings) >= MaxQuerySettings {
+				return nil, fmt.Errorf("%w: query carries more than %d settings", ErrPacketTooLarge, MaxQuerySettings)
 			}
 			val, err := r.UInt64()
 			if err != nil {
@@ -140,7 +158,7 @@ func DecodeQuery(r *proto.Reader, revision int) (*Query, error) {
 
 	// 4. ExternalRoles
 	if SupportsInterserverExternallyGrantedRoles(revision) {
-		roles, err := r.Str()
+		roles, err := str()
 		if err != nil {
 			return nil, decodeFieldErr("ExternalRoles", err)
 		}
@@ -149,7 +167,7 @@ func DecodeQuery(r *proto.Reader, revision int) (*Query, error) {
 
 	// 5. InterServerSecret
 	if proto.FeatureInterServerSecret.In(revision) {
-		secret, err := r.Str()
+		secret, err := str()
 		if err != nil {
 			return nil, decodeFieldErr("InterServerSecret", err)
 		}
@@ -171,7 +189,7 @@ func DecodeQuery(r *proto.Reader, revision int) (*Query, error) {
 	q.Compression = proto.Compression(compVal)
 
 	// 8. Body (SQL)
-	body, err := r.Str()
+	body, err := str()
 	if err != nil {
 		return nil, decodeFieldErr("Body", err)
 	}
@@ -180,18 +198,57 @@ func DecodeQuery(r *proto.Reader, revision int) (*Query, error) {
 	// 9. Parameters
 	if proto.FeatureParameters.In(revision) {
 		for {
-			var p proto.Parameter
-			if err := p.Decode(r); err != nil {
+			s, err := decodeSetting(r, str)
+			if err != nil {
 				return nil, decodeFieldErr("Parameter", err)
 			}
-			if p.Key == "" {
+			if s.Key == "" {
 				break
 			}
-			q.Parameters = append(q.Parameters, p)
+			if len(q.Parameters) >= MaxQueryParameters {
+				return nil, fmt.Errorf("%w: query carries more than %d parameters", ErrPacketTooLarge, MaxQueryParameters)
+			}
+			q.Parameters = append(q.Parameters, proto.Parameter{Key: s.Key, Value: s.Value})
 		}
 	}
 
 	return q, nil
+}
+
+// Setting flag bits, mirroring ch-go's proto.Setting (ClickHouse
+// BaseSettingsHelpers::Flags).
+const (
+	settingFlagImportant = 0x01
+	settingFlagCustom    = 0x02
+	settingFlagObsolete  = 0x04
+)
+
+// decodeSetting is ch-go's proto.Setting.Decode with bounded strings. Query
+// parameters share the wire format. An empty key ends the list and has no
+// flags or value.
+func decodeSetting(r *proto.Reader, str func() (string, error)) (proto.Setting, error) {
+	key, err := str()
+	if err != nil {
+		return proto.Setting{}, fmt.Errorf("key: %w", err)
+	}
+	if key == "" {
+		return proto.Setting{}, nil
+	}
+	flags, err := r.UVarInt()
+	if err != nil {
+		return proto.Setting{}, fmt.Errorf("flags: %w", err)
+	}
+	value, err := str()
+	if err != nil {
+		return proto.Setting{}, fmt.Errorf("value (%s): %w", key, err)
+	}
+	return proto.Setting{
+		Key:       key,
+		Value:     value,
+		Important: flags&settingFlagImportant != 0,
+		Custom:    flags&settingFlagCustom != 0,
+		Obsolete:  flags&settingFlagObsolete != 0,
+	}, nil
 }
 
 // EncodeQuery writes the Query packet (including its leading type byte)
@@ -254,20 +311,20 @@ func EncodeQuery(b *proto.Buffer, q *Query, revision int) {
 // decodeClientInfo is the strict field-by-field ClientInfo decoder.
 // Fields not present on the proto.ClientInfo struct (script line/query
 // numbers, JWT, raw hasTrace flag) are stored on the surrounding Query.
-func decodeClientInfo(r *proto.Reader, info *ClientInfo, revision int, q *Query) error {
+func decodeClientInfo(r *proto.Reader, info *ClientInfo, revision int, q *Query, str func() (string, error)) error {
 	v, err := r.UInt8()
 	if err != nil {
 		return decodeFieldErr("query kind", err)
 	}
 	info.Query = proto.ClientQueryKind(v)
 
-	if info.InitialUser, err = r.Str(); err != nil {
+	if info.InitialUser, err = str(); err != nil {
 		return decodeFieldErr("initial user", err)
 	}
-	if info.InitialQueryID, err = r.Str(); err != nil {
+	if info.InitialQueryID, err = str(); err != nil {
 		return decodeFieldErr("initial query id", err)
 	}
-	if info.InitialAddress, err = r.Str(); err != nil {
+	if info.InitialAddress, err = str(); err != nil {
 		return decodeFieldErr("initial address", err)
 	}
 
@@ -283,13 +340,13 @@ func decodeClientInfo(r *proto.Reader, info *ClientInfo, revision int, q *Query)
 	}
 	info.Interface = proto.Interface(ifByte)
 
-	if info.OSUser, err = r.Str(); err != nil {
+	if info.OSUser, err = str(); err != nil {
 		return decodeFieldErr("os user", err)
 	}
-	if info.ClientHostname, err = r.Str(); err != nil {
+	if info.ClientHostname, err = str(); err != nil {
 		return decodeFieldErr("client hostname", err)
 	}
-	if info.ClientName, err = r.Str(); err != nil {
+	if info.ClientName, err = str(); err != nil {
 		return decodeFieldErr("client name", err)
 	}
 
@@ -304,7 +361,7 @@ func decodeClientInfo(r *proto.Reader, info *ClientInfo, revision int, q *Query)
 	}
 
 	if proto.FeatureQuotaKeyInClientInfo.In(revision) {
-		if info.QuotaKey, err = r.Str(); err != nil {
+		if info.QuotaKey, err = str(); err != nil {
 			return decodeFieldErr("quota key", err)
 		}
 	}
@@ -343,7 +400,7 @@ func decodeClientInfo(r *proto.Reader, info *ClientInfo, revision int, q *Query)
 			bswap.Swap64(spanIDBytes)
 			copy(cfg.SpanID[:], spanIDBytes)
 
-			tsStr, err := r.Str()
+			tsStr, err := str()
 			if err != nil {
 				return decodeFieldErr("trace state", err)
 			}
@@ -394,7 +451,7 @@ func decodeClientInfo(r *proto.Reader, info *ClientInfo, revision int, q *Query)
 			return decodeFieldErr("jwt flag", err)
 		}
 		if q.HasJWT {
-			if q.JWT, err = r.Str(); err != nil {
+			if q.JWT, err = str(); err != nil {
 				return decodeFieldErr("jwt", err)
 			}
 		}
@@ -503,8 +560,13 @@ func (c *Codec) decodeQuery() (*Query, error) {
 	if rev == 0 {
 		return nil, fmt.Errorf("%w: Query decode requires SetRevision first", ErrMalformed)
 	}
-	q, err := DecodeQuery(c.r, rev)
+	q, err := decodeQueryBounded(c.r, rev, c.strLimit)
 	if err != nil {
+		// A packet over its limit is not a decode failure the relay may
+		// splice around: the packet was not read in full.
+		if errors.Is(err, ErrPacketTooLarge) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("%w: query: %v", ErrDecode, err)
 	}
 	return q, nil

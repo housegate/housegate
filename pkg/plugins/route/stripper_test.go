@@ -6,7 +6,9 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/housegate/housegate/pkg/auth"
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/credentials"
@@ -74,18 +76,58 @@ func (c fakeCreds) GetCredentialForIndexer(uint64) (string, string, error) {
 
 var _ credentials.CredentialProvider = fakeCreds{}
 
-func testStripper() Stripper {
+const (
+	routeSelfKey    = "1111111111111111111111111111111111111111111111111111111111111111"
+	routeForeignKey = "2222222222222222222222222222222222222222222222222222222222222222"
+)
+
+func mustRelaySigner(t *testing.T, key string) *auth.RelaySigner {
+	t.Helper()
+	s, err := auth.NewRelaySigner(key)
+	if err != nil {
+		t.Fatalf("NewRelaySigner: %v", err)
+	}
+	return s
+}
+
+func mustPeerLogin(t *testing.T, s *auth.RelaySigner, aud string) string {
+	t.Helper()
+	token, err := s.SignPeerLogin(aud, time.Minute)
+	if err != nil {
+		t.Fatalf("SignPeerLogin: %v", err)
+	}
+	return token
+}
+
+// testStripperFor is this proxy (indexer 1, peer key routeSelfKey) with two
+// advertised peers, 7 and 8, and its own endpoint self.example:9000.
+func testStripperFor(t *testing.T) Stripper {
 	return Stripper{
 		Topology: fakeTopology{
+			1: {Url: "self.example", HousegatePort: 9000},
 			7: {Url: "peer-b.example", HousegatePort: 9001, StorageRPCPort: 8545, ComputeRPCPort: 8546},
 			8: {Url: "https://peer-c.example", HousegatePort: 9002},
 		},
-		Credentials: fakeCreds{user: "si_gateway", password: "gw-secret"},
+		Credentials:     fakeCreds{user: "si_gateway", password: "gw-secret"},
+		SelfPeerAddress: mustRelaySigner(t, routeSelfKey).Address(),
+		SelfIndexerID:   func() uint64 { return 1 },
 	}
 }
 
 func TestStripper_OnHello_RouteAdmission(t *testing.T) {
-	peerUser := peer.FormatUser("0x00000000000000000000000000000000000000aa")
+	self := mustRelaySigner(t, routeSelfKey)
+	foreign := mustRelaySigner(t, routeForeignKey)
+	peerUser := peer.FormatUser(self.Address())
+	forwardedUser := peer.FormatUserForwarded(self.Address())
+	jwsFor7 := mustPeerLogin(t, self, "7")
+	jwsFor8 := mustPeerLogin(t, self, "8")
+	jwsFor1 := mustPeerLogin(t, self, "1")
+	foreignFor7 := mustPeerLogin(t, foreign, "7")
+	testStripper := func() Stripper { return testStripperFor(t) }
+	noSelfID := testStripper()
+	noSelfID.SelfIndexerID = nil
+	noPeerSigner := testStripper()
+	noPeerSigner.SelfPeerAddress = ""
 	cases := []struct {
 		name     string
 		s        Stripper
@@ -94,21 +136,33 @@ func TestStripper_OnHello_RouteAdmission(t *testing.T) {
 		password string
 		admit    bool
 	}{
-		{"advertised peer with peer envelope", testStripper(), "peer-b.example:9001", peerUser, "jws", true},
-		{"advertised peer, url with scheme, raw Addr form", testStripper(), "https://peer-c.example:9002", peerUser, "jws", true},
-		{"advertised peer, url with scheme, host form", testStripper(), "peer-c.example:9002", peerUser, "jws", true},
+		{"advertised peer with peer envelope", testStripper(), "peer-b.example:9001", peerUser, jwsFor7, true},
+		{"advertised peer, url with scheme, raw Addr form", testStripper(), "https://peer-c.example:9002", peerUser, jwsFor8, true},
+		{"advertised peer, url with scheme, host form", testStripper(), "peer-c.example:9002", peerUser, jwsFor8, true},
 		{"advertised peer with static gateway credential", testStripper(), "peer-b.example:9001", "si_gateway", "gw-secret", true},
 
-		{"in-cluster clickhouse ip", testStripper(), "10.0.0.5:9000", peerUser, "jws", false},
-		{"in-cluster clickhouse service", testStripper(), "clickhouse-0.clickhouse:9000", peerUser, "jws", false},
-		{"in-cluster postgres", testStripper(), "postgres.db:5432", peerUser, "jws", false},
-		{"advertised host on its storage rpc port", testStripper(), "peer-b.example:8545", peerUser, "jws", false},
-		{"advertised host on a foreign port", testStripper(), "peer-b.example:9000", peerUser, "jws", false},
-		{"empty-host target", testStripper(), ":9001", peerUser, "jws", false},
+		{"in-cluster clickhouse ip", testStripper(), "10.0.0.5:9000", peerUser, jwsFor7, false},
+		{"in-cluster clickhouse service", testStripper(), "clickhouse-0.clickhouse:9000", peerUser, jwsFor7, false},
+		{"in-cluster postgres", testStripper(), "postgres.db:5432", peerUser, jwsFor7, false},
+		{"advertised host on its storage rpc port", testStripper(), "peer-b.example:8545", peerUser, jwsFor7, false},
+		{"advertised host on a foreign port", testStripper(), "peer-b.example:9000", peerUser, jwsFor7, false},
+		{"empty-host target", testStripper(), ":9001", peerUser, jwsFor7, false},
 		{"client-supplied admin credential", testStripper(), "peer-b.example:9001", "admin", "admin-password", false},
 		{"gateway user with wrong password", testStripper(), "peer-b.example:9001", "si_gateway", "guess", false},
 		{"no credential provider: static user refused", Stripper{Topology: testStripper().Topology}, "peer-b.example:9001", "si_gateway", "gw-secret", false},
-		{"zero stripper refuses every route", Stripper{}, "peer-b.example:9001", peerUser, "jws", false},
+		{"zero stripper refuses every route", Stripper{}, "peer-b.example:9001", peerUser, jwsFor7, false},
+
+		// housegate audit F-6bbe40d449 / F-8a027a4db0: the route is not a
+		// signing oracle for callers other than this proxy.
+		{"self-route to this proxy's own endpoint", testStripper(), "self.example:9000", peerUser, jwsFor1, false},
+		{"self-route with the static credential", testStripper(), "self.example:9000", "si_gateway", "gw-secret", false},
+		{"forward-pivot envelope inside a route", testStripper(), "peer-b.example:9001", forwardedUser, jwsFor7, false},
+		{"peer envelope signed by another key", testStripper(), "peer-b.example:9001", peer.FormatUser(foreign.Address()), foreignFor7, false},
+		{"peer envelope claiming this proxy but signed by another key", testStripper(), "peer-b.example:9001", peerUser, foreignFor7, false},
+		{"peer login minted for another indexer", testStripper(), "peer-b.example:9001", peerUser, jwsFor8, false},
+		{"peer envelope with a non-JWS password", testStripper(), "peer-b.example:9001", peerUser, "jws", false},
+		{"no local peer signer refuses peer envelopes", noPeerSigner, "peer-b.example:9001", peerUser, jwsFor7, false},
+		{"without a self id the signer pin still applies", noSelfID, "peer-b.example:9001", peerUser, foreignFor7, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

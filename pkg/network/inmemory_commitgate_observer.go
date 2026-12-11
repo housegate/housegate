@@ -94,12 +94,11 @@ func (o *InMemoryCommitGateObserver) BeforeStatement(ctx context.Context, ev *co
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
-	// All subscribed types (CREATE/DROP DATABASE, CREATE/DROP TABLE,
-	// CREATE/DROP VIEW, CREATE MATERIALIZED VIEW, GRANT, REVOKE) are
-	// single-target by ClickHouse parser semantics, so AccessedTables[0]
-	// is exhaustive. commitgate.buildEvent
-	// mirrors the GRANT/REVOKE first-delta target onto AccessedTables
-	// for symmetry, so this branch is uniform across DDL and DCL.
+	// The DDL types (CREATE/DROP DATABASE, CREATE/DROP TABLE,
+	// CREATE/DROP VIEW, CREATE MATERIALIZED VIEW) are single-target by
+	// ClickHouse parser semantics, so AccessedTables[0] is exhaustive for
+	// them. GRANT/REVOKE may name several targets; their branch below
+	// checks every PrivilegesDeltas entry, not only AccessedTables[0].
 	if len(ev.AccessedTables) == 0 {
 		return fmt.Errorf("inmemory: %s requires a target (rewriter surfaced no AccessedTables)", ev.Type)
 	}
@@ -361,16 +360,25 @@ func (o *InMemoryCommitGateObserver) BeforeStatement(ctx context.Context, ev *co
 		log.Infow("dropped view", "database", db, "view", tableID, "by", account)
 
 	case sqlmeta.StatementTypeGrant, sqlmeta.StatementTypeRevoke:
-		// Validate target DB exists and the executing account may
-		// administer it. CH parser limits a GRANT/REVOKE to one
-		// target so AccessedTables[0] (mirrored by buildEvent from
-		// the first PrivilegeDelta) is the authoritative target.
-		_, ok := o.DatabaseInfos[db]
-		if !ok {
-			return fmt.Errorf("database %q does not exist", db)
+		// Validate that every database the statement changes exists and
+		// that the executing account may administer it. One GRANT/REVOKE
+		// may name several targets (`GRANT SELECT ON a.*, ALL ON b.*`)
+		// and applyPrivilegesLocked applies every delta, so each delta's
+		// database is checked, not only the first target.
+		targets := []Database{db}
+		for _, d := range ev.PrivilegesDeltas {
+			if d.LogicalDatabase == "" {
+				return fmt.Errorf("inmemory: %s has a privilege change with an unresolved logical database (original %q)", ev.Type, d.OriginalDatabase)
+			}
+			targets = append(targets, Database(d.LogicalDatabase))
 		}
-		if !accountCanAdminLocked(o.DatabasePermissions, account, db) {
-			return fmt.Errorf("account %s lacks admin permission on database %q", account, db)
+		for _, target := range targets {
+			if _, ok := o.DatabaseInfos[target]; !ok {
+				return fmt.Errorf("database %q does not exist", target)
+			}
+			if !accountCanAdminLocked(o.DatabasePermissions, account, target) {
+				return fmt.Errorf("account %s lacks admin permission on database %q", account, target)
+			}
 		}
 		applied := o.applyPrivilegesLocked(ev, account)
 		log.Infow("applied privilege delta",
