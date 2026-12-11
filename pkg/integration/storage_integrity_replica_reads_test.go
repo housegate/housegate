@@ -284,6 +284,9 @@ func startQuarantinedOwnerHost(t *testing.T) *testenv.TestProxy {
 	})
 	return testenv.StartServerProxy(t, chEnv.Addr,
 		authProxyConfig([]string{signer.Address()}, false),
+		// The member pivots writes here with a peer login signed by this
+		// key; a peer must be a registered indexer signer.
+		registerPeerSigner(signer.Address()),
 		testenv.WithDatabasePermission(signer.Address(), replicaReadsDB, registry.DbAuthWrite),
 		testenv.WithCredentialReplace(),
 		testenv.WithIndexerID(replicaReadsOwner),

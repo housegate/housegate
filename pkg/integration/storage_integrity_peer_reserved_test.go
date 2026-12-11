@@ -22,8 +22,9 @@ import (
 // The peer reserved-name guard tests (spec 2026-10-14 §14) run each remote()
 // leg shape the rewriter emits directly on ClickHouse, capture from
 // system.query_log the secondary queries ClickHouse sends for it, and replay
-// each one on HouseGate's internal listener, which pre-flags every session
-// peer-trusted and non-forwarded exactly like a rewriter remote() loopback.
+// each one on HouseGate's internal listener through a peer login, which makes
+// the session peer-trusted and non-forwarded exactly like a rewriter remote()
+// loopback.
 const (
 	peerReservedPhys = "phys_pr"
 	peerReservedDB   = "prdb"
@@ -75,8 +76,9 @@ func startPeerReservedInternal(t *testing.T) clickhouse.Conn {
 			cfg.StorageIntegrity.Enabled = &enabled
 		}),
 		func(_ *config.Config, opts *housegate.Options) { opts.StorageIntegrityTableState = state },
+		asPeerTestServer(t),
 	)
-	return openConnDB(t, internal, peerReservedPhys)
+	return openPeerConnDB(t, internal, peerReservedPhys)
 }
 
 // peerLegQueryID returns a query id unique to this run for one shape.
