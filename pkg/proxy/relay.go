@@ -1422,6 +1422,13 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 			continue
 		}
 
+		// A Scalar only belongs to an admitted query; one arriving without
+		// such a query (for example handed over as a prefetched packet) is
+		// never spliced upstream.
+		if pkt.Type == uint64(chproto.ClientScalar) && curQctx == nil {
+			return fmt.Errorf("client Scalar packet has no active query")
+		}
+
 		// Data packets belong to the most recent forwarded query. Strict
 		// capture hooks run before splice and may fail closed; legacy
 		// DataPlugins remain fail-open observers.

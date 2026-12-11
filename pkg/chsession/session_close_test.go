@@ -63,3 +63,17 @@ func TestSession_RebindToPeerHonoursContext(t *testing.T) {
 		t.Fatal("RebindToPeer ignored its context")
 	}
 }
+
+func TestSession_RebindUpstreamAfterCloseIsRefused(t *testing.T) {
+	client, clientPeer := net.Pipe()
+	defer clientPeer.Close()
+	sess := New(1, client)
+	_ = sess.Close()
+
+	up, upPeer := net.Pipe()
+	defer upPeer.Close()
+	defer up.Close()
+	if err := sess.RebindUpstream(context.Background(), chproto.NewCodec(up, chproto.DirToUpstream), false); !errors.Is(err, ErrRebindDenied) {
+		t.Fatalf("RebindUpstream on a closed session: err = %v, want ErrRebindDenied", err)
+	}
+}

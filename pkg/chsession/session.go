@@ -150,11 +150,12 @@ func (s *sessionImpl) RebindUpstream(ctx context.Context, newUp *chproto.Codec, 
 	if newUp == nil {
 		return fmt.Errorf("%w: nil upstream", ErrRebindDenied)
 	}
-	old := s.up.Swap(newUp)
-	if old != nil {
-		if closer, ok := old.Conn().(interface{ Close() error }); ok {
-			go func() { _ = closer.Close() }()
-		}
+	if s.closed.Load() {
+		return fmt.Errorf("%w: session closed", ErrRebindDenied)
+	}
+	s.swapAndCloseOld(newUp)
+	if s.closed.Load() {
+		return fmt.Errorf("%w: session closed", ErrRebindDenied)
 	}
 	if replayState {
 		return s.state.Replay(ctx, newUp)

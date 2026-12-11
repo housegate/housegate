@@ -137,6 +137,17 @@ func (r *clientFrameReader) next() error {
 			return fmt.Errorf("%w: LZ4 frame decoded %d bytes, header declares %d", ErrMalformed, n, dataSize)
 		}
 	case compressionMethodZSTD:
+		// Validate the ZSTD frame header before sizing anything from the
+		// ClickHouse header: a payload that is not a ZSTD frame, or whose
+		// own content size disagrees with the declared size, allocates
+		// nothing.
+		var zh zstd.Header
+		if err := zh.Decode(payload); err != nil {
+			return fmt.Errorf("%w: ZSTD frame header: %v", ErrMalformed, err)
+		}
+		if zh.HasFCS && zh.FrameContentSize != dataSize {
+			return fmt.Errorf("%w: ZSTD frame content size %d, header declares %d", ErrMalformed, zh.FrameContentSize, dataSize)
+		}
 		dec, err := clientZstdDecoder()
 		if err != nil {
 			return fmt.Errorf("zstd decoder: %w", err)

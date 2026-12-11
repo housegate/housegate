@@ -364,3 +364,50 @@ func TestReadPacketRefusingData_RefusesScalarAndColumnOnlyBlocks(t *testing.T) {
 		t.Fatalf("zero-row block with columns: err = %v, want ErrClientDataRefused", err)
 	}
 }
+
+// A ZSTD frame whose payload is not a ZSTD frame, or whose own content size
+// disagrees with the declared size, is refused before anything is sized from
+// the declared size (agy review round 2).
+func TestReadPacket_ZstdFrameHeaderIsValidatedFirst(t *testing.T) {
+	garbage := []byte{compressionMethodZSTD, 0, 0, 0, 0, 0, 0, 0, 0, 0x42}
+	binary.LittleEndian.PutUint32(garbage[1:5], 10)
+	binary.LittleEndian.PutUint32(garbage[5:9], maxCompressedFrameDataBytes)
+	sum := city.CH128(garbage)
+	frame := make([]byte, 16, 16+len(garbage))
+	binary.LittleEndian.PutUint64(frame[0:8], sum.Low)
+	binary.LittleEndian.PutUint64(frame[8:16], sum.High)
+	frame = append(frame, garbage...)
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	c := clientCodec(append(buildCompressedDataPrefix(), frame...))
+	c.SetCompression(proto.CompressionEnabled)
+	if _, err := c.ReadPacket(); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("garbage ZSTD payload: err = %v, want ErrMalformed", err)
+	}
+	runtime.ReadMemStats(&after)
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 4<<20 {
+		t.Fatalf("a 10-byte ZSTD frame declaring 128 MiB allocated %d bytes", grew)
+	}
+
+	payload := buildNativeBlockPayload(t, limitsTestRev, make(proto.ColUInt8, 300))
+	mismatch := zstdFrame(t, payload, uint32(len(payload))+1)
+	c = clientCodec(append(buildCompressedDataPrefix(), mismatch...))
+	c.SetCompression(proto.CompressionEnabled)
+	if _, err := c.ReadPacket(); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("content size mismatch: err = %v, want ErrMalformed", err)
+	}
+}
+
+func TestDataLimitDecompressedBudget(t *testing.T) {
+	if got := dataLimitDecompressedBudget(1 << 20); got != 1<<30 {
+		t.Fatalf("1 MiB wire limit: budget %d, want the 1 GiB floor", got)
+	}
+	if got := dataLimitDecompressedBudget(64 << 20); got != 4<<30 {
+		t.Fatalf("64 MiB wire limit: budget %d, want 4 GiB", got)
+	}
+	if got := dataLimitDecompressedBudget(1 << 62); got != 16<<30 {
+		t.Fatalf("huge wire limit: budget %d, want the 16 GiB ceiling", got)
+	}
+}

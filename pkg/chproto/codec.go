@@ -281,7 +281,7 @@ func (c *Codec) ReadPacketWithLimit(maxBytes uint64, decodeTypes ...uint64) (*Pa
 // client Data and Scalar packets while they are being captured. Other client
 // packets keep the default control-packet limit.
 func (c *Codec) ReadPacketWithDataLimit(maxDataBytes uint64, decodeTypes ...uint64) (*Packet, error) {
-	return c.readPacket(readOpts{dataLimit: maxDataBytes, dataLimited: true}, decodeTypes...)
+	return c.readPacket(readOpts{dataLimit: maxDataBytes, dataLimited: true, decompressedLimit: dataLimitDecompressedBudget(maxDataBytes)}, decodeTypes...)
 }
 
 // ReadPacketRefusingData is ReadPacket for a client stream that has no
@@ -298,6 +298,22 @@ func (c *Codec) ReadPacketRefusingData(maxDataBytes uint64, decodeTypes ...uint6
 		decompressedLimit: maxDataBytes,
 		refuseRows:        true,
 	}, decodeTypes...)
+}
+
+// dataLimitDecompressedBudget bounds the total decompressed size of one
+// packet read under a wire data limit. Compressed input legitimately expands
+// many times over, so the budget is a generous multiple of the wire limit,
+// never below ClickHouse's own 1 GiB block bound, and never unbounded.
+func dataLimitDecompressedBudget(maxDataBytes uint64) uint64 {
+	const (
+		floor     = 1 << 30
+		expansion = 64
+		ceiling   = 16 << 30
+	)
+	if maxDataBytes > ceiling/expansion {
+		return ceiling
+	}
+	return max(maxDataBytes*expansion, floor)
 }
 
 // readOpts selects the limits readPacket applies to one packet.

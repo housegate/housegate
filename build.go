@@ -86,6 +86,23 @@ func peerSignersFor(reg registry.Registry) auth.IndexerSignerSet {
 	return signers
 }
 
+// routeRelaySigner picks the key routeplugin.Signer signs routed queries
+// with. Only routes authenticated by a static credential are signed (a
+// __peer__ route needs no token), and those exist only without a peer signer.
+// A host-injected Options.Signer is the co-located indexer's key, which also
+// unlocks SQL_sentio_maintenance / SQL_sentio_driver on this proxy, so it never
+// signs routed queries: anyone who can open such a route (whoever knows the
+// target's static credential) could otherwise have it sign SQL of their choice
+// and replay the token here with a privilege marker. Such a host should inject
+// a Signer that also implements auth.PeerSigner.
+func routeRelaySigner(injected auth.Signer, relaySigner auth.Signer, peerSigner auth.PeerSigner) auth.Signer {
+	if injected != nil && peerSigner == nil {
+		log.Warnw("routed queries are not relay-signed: the injected Options.Signer carries the indexer's maintenance privilege and does not implement auth.PeerSigner")
+		return nil
+	}
+	return relaySigner
+}
+
 // clientHandshakeGrace is how long a client gets to finish its hello and
 // addendum on top of the upstream dial the handshake waits for.
 const clientHandshakeGrace = 30 * time.Second
@@ -983,6 +1000,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		LocalDialer:      localDialer,
 		PhysicalDatabase: cfg.Rewriter.PhysicalDatabase,
 		EndpointTLS:      peerTLS,
+		DialTimeout:      cfg.DialTimeout.Duration,
 	}
 	if siOptions.Enabled {
 		// Spec 2026-10-14 §11: a hello or USE of a database this host serves
@@ -1170,7 +1188,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 	}
 
 	queryPlugins = append(queryPlugins,
-		&routeplugin.Signer{Signer: relaySigner, Observer: obs},
+		&routeplugin.Signer{Signer: routeRelaySigner(opts.Signer, relaySigner, peerSigner), Observer: obs},
 		metrics,
 	)
 
