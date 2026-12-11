@@ -25,6 +25,9 @@ const (
 	// of a given size can produce.
 	zstdMinBlockBytes  = 4
 	zstdMaxBlockOutput = 128 << 10
+	// zstdMinFrameHeader is magic (4) + frame header descriptor (1) + at
+	// least one window/content-size byte.
+	zstdMinFrameHeader = 6
 
 	// lz4MaxExpansion bounds how far one LZ4 block can expand: a match
 	// token encodes at most 255 bytes per input byte. A frame declaring a
@@ -160,7 +163,7 @@ func (r *clientFrameReader) next() error {
 		// The output buffer below is sized from dataSize, so dataSize must
 		// be one the payload can actually produce: every ZSTD block costs at
 		// least zstdMinBlockBytes and yields at most zstdMaxBlockOutput.
-		if dataSize > payloadSize*(zstdMaxBlockOutput/zstdMinBlockBytes) {
+		if dataSize > zstdMaxOutput(payloadSize) {
 			return fmt.Errorf("%w: ZSTD frame declares %d bytes from a %d-byte payload", ErrMalformed, dataSize, payloadSize)
 		}
 		dec, err := clientZstdDecoder()
@@ -184,4 +187,13 @@ func (r *clientFrameReader) next() error {
 	}
 	r.data, r.pos = out, 0
 	return nil
+}
+
+// zstdMaxOutput is the most a ZSTD payload of payloadSize bytes can decode to:
+// whatever follows the frame header is at best a run of minimal RLE blocks.
+func zstdMaxOutput(payloadSize uint64) uint64 {
+	if payloadSize < zstdMinFrameHeader+zstdMinBlockBytes {
+		return 0
+	}
+	return (payloadSize - zstdMinFrameHeader) / zstdMinBlockBytes * zstdMaxBlockOutput
 }

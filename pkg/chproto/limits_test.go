@@ -463,3 +463,16 @@ func TestReadPacket_HighlyCompressibleZstdDecodes(t *testing.T) {
 		t.Fatalf("ReadPacket: %v", err)
 	}
 }
+
+func TestZstdMaxOutput(t *testing.T) {
+	for _, tc := range []struct{ payload, want uint64 }{
+		{6, 0},            // header only: no block, no output
+		{9, 0},            // header and a truncated block
+		{10, 128 << 10},   // header and one RLE block
+		{4102, 128 << 20}, // header and 1024 RLE blocks
+	} {
+		if got := zstdMaxOutput(tc.payload); got != tc.want {
+			t.Errorf("zstdMaxOutput(%d) = %d, want %d", tc.payload, got, tc.want)
+		}
+	}
+}
