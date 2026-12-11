@@ -139,7 +139,8 @@ func TestStripper_OnHello_RouteAdmission(t *testing.T) {
 		{"advertised peer with peer envelope", testStripper(), "peer-b.example:9001", peerUser, jwsFor7, true},
 		{"advertised peer, url with scheme, raw Addr form", testStripper(), "https://peer-c.example:9002", peerUser, jwsFor8, true},
 		{"advertised peer, url with scheme, host form", testStripper(), "peer-c.example:9002", peerUser, jwsFor8, true},
-		{"advertised peer with static gateway credential", testStripper(), "peer-b.example:9001", "si_gateway", "gw-secret", true},
+		{"no peer signer: static gateway credential", noPeerSigner, "peer-b.example:9001", "si_gateway", "gw-secret", true},
+		{"peer signer wired: static gateway credential refused", testStripper(), "peer-b.example:9001", "si_gateway", "gw-secret", false},
 
 		{"in-cluster clickhouse ip", testStripper(), "10.0.0.5:9000", peerUser, jwsFor7, false},
 		{"in-cluster clickhouse service", testStripper(), "clickhouse-0.clickhouse:9000", peerUser, jwsFor7, false},
@@ -148,7 +149,7 @@ func TestStripper_OnHello_RouteAdmission(t *testing.T) {
 		{"advertised host on a foreign port", testStripper(), "peer-b.example:9000", peerUser, jwsFor7, false},
 		{"empty-host target", testStripper(), ":9001", peerUser, jwsFor7, false},
 		{"client-supplied admin credential", testStripper(), "peer-b.example:9001", "admin", "admin-password", false},
-		{"gateway user with wrong password", testStripper(), "peer-b.example:9001", "si_gateway", "guess", false},
+		{"gateway user with wrong password", noPeerSigner, "peer-b.example:9001", "si_gateway", "guess", false},
 		{"no credential provider: static user refused", Stripper{Topology: testStripper().Topology}, "peer-b.example:9001", "si_gateway", "gw-secret", false},
 		{"zero stripper refuses every route", Stripper{}, "peer-b.example:9001", peerUser, jwsFor7, false},
 
@@ -178,6 +179,10 @@ func TestStripper_OnHello_RouteAdmission(t *testing.T) {
 				}
 				if hello.User != tc.user {
 					t.Fatalf("hello.User = %q, want stripped %q", hello.User, tc.user)
+				}
+				_, _, innerPeer := peer.ParseUser(tc.user)
+				if got := sess.State().RouteInnerPeer(); got != innerPeer {
+					t.Fatalf("RouteInnerPeer = %v, want %v", got, innerPeer)
 				}
 				return
 			}

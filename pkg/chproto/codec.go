@@ -91,6 +91,9 @@ func (c *Codec) packetLimitFor(typeVar uint64, opts readOpts) (uint64, bool) {
 	if isClientDataPacket(typeVar) {
 		return opts.dataLimit, opts.dataLimited
 	}
+	if typeVar == uint64(proto.ClientCodeHello) {
+		return maxClientHelloBytes, true
+	}
 	if c.maxClientControlBytes > 0 {
 		return c.maxClientControlBytes, true
 	}
@@ -271,7 +274,7 @@ func (c *Codec) ReadPacket(decodeTypes ...uint64) (*Packet, error) {
 // TablesStatus), before its body is decoded or skipped. It is for control
 // lanes; payload lanes should continue to use ReadPacketWithDataLimit.
 func (c *Codec) ReadPacketWithLimit(maxBytes uint64, decodeTypes ...uint64) (*Packet, error) {
-	return c.readPacket(readOpts{packetLimit: maxBytes, packetLimited: true}, decodeTypes...)
+	return c.readPacket(readOpts{packetLimit: maxBytes, packetLimited: true, decompressedLimit: maxBytes}, decodeTypes...)
 }
 
 // ReadPacketWithDataLimit is ReadPacket with an on-wire byte limit applied to
@@ -282,11 +285,12 @@ func (c *Codec) ReadPacketWithDataLimit(maxDataBytes uint64, decodeTypes ...uint
 }
 
 // ReadPacketRefusingData is ReadPacket for a client stream that has no
-// admitted query to consume input: a Data or Scalar packet is limited to
-// maxDataBytes on the wire and in decompressed frames, and one that carries
-// rows is refused with ErrClientDataRefused before any column is decoded.
-// Empty blocks (the end-of-input marker) still frame normally, so the stream
-// stays in sync for the next query. Control packets keep the default limit.
+// admitted query to consume input: a Data packet is limited to maxDataBytes
+// on the wire and in decompressed frames, and anything but the empty
+// end-of-input marker (zero columns, zero rows) is refused with
+// ErrClientDataRefused before any column is decoded, as is every Scalar. The
+// empty marker still frames normally, so the stream stays in sync for the
+// next query. Control packets keep their default limits.
 func (c *Codec) ReadPacketRefusingData(maxDataBytes uint64, decodeTypes ...uint64) (*Packet, error) {
 	return c.readPacket(readOpts{
 		dataLimit:         maxDataBytes,
@@ -338,6 +342,12 @@ func (c *Codec) readPacket(opts readOpts, decodeTypes ...uint64) (*Packet, error
 		}
 	}
 	if c.dir == DirFromClient && isClientDataPacket(typeVar) {
+		// A Scalar only ever follows an admitted query's Query packet; with
+		// no query to consume it there is nothing legitimate to frame.
+		if opts.refuseRows && typeVar == uint64(ClientScalar) {
+			raw := c.cap.snapshot()
+			return &Packet{Type: typeVar, RawLen: len(raw), Raw: raw}, fmt.Errorf("%w: Scalar packet", ErrClientDataRefused)
+		}
 		c.input = inputLimits{decompressed: opts.decompressedLimit, refuseRows: opts.refuseRows}
 	}
 

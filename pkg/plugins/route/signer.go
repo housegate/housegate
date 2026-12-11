@@ -51,10 +51,18 @@ func (p *Signer) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error {
 		return nil
 	}
 
-	// The relay key vouches for whatever settings travel with the query.
-	// A client-supplied auth token or privilege marker must not ride along
-	// under that signature, so they are dropped before signing.
+	// A client-supplied auth token or privilege marker never rides along
+	// a routed query: the relay key must not vouch for it.
 	qctx.Query.Settings = stripRelayPrivilegeSettings(qctx.Query.Settings)
+
+	// A route whose inner user is a __peer__ login needs no query token:
+	// the target trusts the login and skips its own auth. Signing anyway
+	// would hand whoever receives the routed query a token for SQL of its
+	// choosing under this proxy's relay (indexer) key, which it could
+	// replay to this proxy with a privilege marker.
+	if qctx.Session.State().RouteInnerPeer() {
+		return nil
+	}
 
 	token, err := p.Signer.SignToken(qctx.OriginalSQL)
 	if err != nil {

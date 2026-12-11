@@ -48,10 +48,11 @@ var ErrRouteRefused = errors.New("route envelope refused")
 //   - the inner user must be one this proxy itself emits for a route:
 //     a non-forwarded peer-relay envelope (__peer__|...) whose JWS this
 //     proxy's own peer signer (SelfPeerAddress) signed for the target
-//     indexer, or exactly the static credential Credentials hands out for
-//     the target indexer. Any other user — a peer envelope another key
-//     signed, a forward-pivot (|forwarded) envelope, and any
-//     client-supplied ClickHouse credential — is refused.
+//     indexer, or — only on a proxy without a peer signer — exactly the
+//     static credential Credentials hands out for the target indexer.
+//     Any other user — a peer envelope another key signed, a
+//     forward-pivot (|forwarded) envelope, and any client-supplied
+//     ClickHouse credential — is refused.
 //
 // A zero Stripper (no Topology) refuses every route envelope.
 type Stripper struct {
@@ -99,8 +100,10 @@ func (s Stripper) OnHello(ctx context.Context, sess chsession.Session, hello *ch
 		"target_addr", targetAddr,
 		"real_user", realUser,
 	)
+	_, _, innerPeer := peer.ParseUser(realUser)
 	hello.User = realUser
 	sess.State().SetRouteTarget(targetAddr)
+	sess.State().SetRouteInnerPeer(innerPeer)
 	return nil
 }
 
@@ -140,6 +143,15 @@ func (s Stripper) admit(targetAddr, realUser, password string) error {
 			return fmt.Errorf("%w: peer envelope: %v", ErrRouteRefused, err)
 		}
 		return nil
+	}
+	// With a peer signer wired the rewriter authenticates every remote()
+	// route with a peer login, so a static credential is not one this
+	// proxy emits. Refusing it keeps the relay signer (which signs the
+	// queries of statically authenticated routes) out of reach of anyone
+	// who learns that credential.
+	if s.SelfPeerAddress != "" {
+		return fmt.Errorf("%w: user %q is not a peer-relay envelope and this proxy authenticates routes with its peer signer",
+			ErrRouteRefused, realUser)
 	}
 	if s.Credentials != nil {
 		for _, id := range ids {

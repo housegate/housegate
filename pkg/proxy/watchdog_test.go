@@ -51,14 +51,25 @@ func TestConnWatchdog_Expired(t *testing.T) {
 	if got := w.expired(start.Add(30 * time.Minute)); got != "" {
 		t.Fatalf("busy connection expired: %s", got)
 	}
+	// Once it ends, the connection gets a full idle period from the last
+	// check that saw it busy, not from its last byte.
+	busy.Store(false)
+	if got := w.expired(start.Add(30*time.Minute + 59*time.Second)); got != "" {
+		t.Fatalf("connection expired right after a long query: %s", got)
+	}
+	if got := w.expired(start.Add(31*time.Minute + time.Second)); got != "idle timeout" {
+		t.Fatalf("idle after a long query: got %q", got)
+	}
 	// The lifetime cap applies regardless.
+	busy.Store(true)
 	if got := w.expired(start.Add(time.Hour)); got != "max connection lifetime reached" {
 		t.Fatalf("lifetime: got %q", got)
 	}
 
 	// Activity resets the idle clock.
 	busy.Store(false)
-	conn.last.Store(start.Add(50 * time.Second).UnixNano())
+	conn.touch(start)
+	conn.touch(start.Add(50 * time.Second))
 	if got := w.expired(start.Add(61 * time.Second)); got != "" {
 		t.Fatalf("recently active connection expired: %s", got)
 	}

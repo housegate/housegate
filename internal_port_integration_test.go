@@ -237,7 +237,7 @@ func TestInternalPort_AcceptsPeerTrustedHandshake(t *testing.T) {
 // TestInternalPort_RefusesPlainHello pins housegate audit F-b0baf16c3b: the
 // internal listener grants nothing by itself. A plain ClientHello without a
 // __peer__ login must not reach the upstream with the proxy's credentials;
-// the proxy answers with an Exception instead of a ServerHello.
+// the proxy closes the connection without completing the handshake.
 func TestInternalPort_RefusesPlainHello(t *testing.T) {
 	fakeUpstream := startFakeUpstream(t)
 	cfg, signerAddr := minimalServerCfgWithRelayKey(t, fakeUpstream)

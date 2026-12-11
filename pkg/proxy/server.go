@@ -189,7 +189,17 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 	r.failover = s.UpstreamFailover
 	r.failoverTLS = s.FailoverTLS
 	if activity != nil {
-		watchdog := startConnWatchdog(s.Limits, activity, time.Now(), r.handshakeComplete, r.queryInFlight)
+		// Expiry cancels the session's context (aborting upstream dials and
+		// peer handshakes that honour it) and closes the session, which
+		// closes the bound upstream too, so nothing the relay waits on
+		// outlives the limit.
+		connCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		ctx = connCtx
+		watchdog := startConnWatchdog(s.Limits, activity, time.Now(), r.handshakeComplete, r.queryInFlight, func() {
+			cancel()
+			_ = sess.Close()
+		})
 		defer watchdog.Stop()
 	}
 	if err := r.Run(ctx); err != nil {

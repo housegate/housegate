@@ -3,6 +3,7 @@ package chproto
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/ClickHouse/ch-go/proto"
 )
@@ -25,6 +26,14 @@ const (
 	MaxQuerySettings   = 1 << 16
 	MaxQueryParameters = 1 << 16
 
+	// maxClientHelloBytes caps a ClientHello: client name, database, user
+	// and password (a peer-relay JWS at most).
+	maxClientHelloBytes = 64 << 10
+
+	// strReadChunk is how far a string buffer grows ahead of the bytes
+	// actually received.
+	strReadChunk = 64 << 10
+
 	// maxAddendumBytes caps the client's addendum (quota key and two short
 	// chunked-mode strings).
 	maxAddendumBytes = 64 << 10
@@ -40,14 +49,17 @@ const (
 	compressedFrameMethodBytes = 9
 )
 
-// ErrClientDataRefused is returned when a client Data or Scalar packet that
-// carries rows arrives while no admitted query can consume it.
+// ErrClientDataRefused is returned when a client Data or Scalar packet other
+// than the empty end-of-input marker arrives while no admitted query can
+// consume it.
 var ErrClientDataRefused = errors.New("chproto: client data refused outside an admitted query")
 
 // readStrBounded reads a length-prefixed string, refusing a declared length
-// above max before allocating anything for it. proto.Reader.Str allocates the
-// declared length up front, so a few bytes claiming a multi-gigabyte string
-// would otherwise allocate it before any byte limit could stop the read.
+// above max. proto.Reader.Str allocates the declared length up front, so a
+// few bytes claiming a huge string would allocate it before any byte limit
+// could stop the read. Here the buffer also grows only as the string's bytes
+// actually arrive, so even an in-limit declaration costs memory in proportion
+// to what the peer sends.
 func readStrBounded(r *proto.Reader, max int) (string, error) {
 	n, err := r.StrLen()
 	if err != nil {
@@ -59,9 +71,14 @@ func readStrBounded(r *proto.Reader, max int) (string, error) {
 	if n == 0 {
 		return "", nil
 	}
-	buf := make([]byte, n)
-	if err := r.ReadFull(buf); err != nil {
-		return "", err
+	buf := make([]byte, 0, min(n, strReadChunk))
+	for len(buf) < n {
+		chunk := min(n-len(buf), strReadChunk)
+		start := len(buf)
+		buf = slices.Grow(buf, chunk)[:start+chunk]
+		if err := r.ReadFull(buf[start:]); err != nil {
+			return "", err
+		}
 	}
 	return string(buf), nil
 }

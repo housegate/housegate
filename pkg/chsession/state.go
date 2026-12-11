@@ -72,6 +72,10 @@ type SessionState struct {
 	Settings        map[string]chproto.Setting
 
 	RouteTarget string
+	// routeInnerPeer is set with RouteTarget when the route's inner user is
+	// a __peer__ login. The target then trusts that login and skips its own
+	// auth, so the relay must not sign the session's queries.
+	routeInnerPeer bool
 
 	// IsPeerTrusted is set by the credential plugin during OnHello when
 	// the inbound ClientHello.User carries the peer.Prefix marker and
@@ -344,6 +348,22 @@ func (s *SessionState) SetRouteTarget(addr string) {
 	s.mu.Lock()
 	s.RouteTarget = addr
 	s.mu.Unlock()
+}
+
+// SetRouteInnerPeer records whether the routed session's inner user is a
+// __peer__ login. Set by routeplugin.Stripper with the route target.
+func (s *SessionState) SetRouteInnerPeer(innerPeer bool) {
+	s.mu.Lock()
+	s.routeInnerPeer = innerPeer
+	s.mu.Unlock()
+}
+
+// RouteInnerPeer reports whether the routed session's inner user is a
+// __peer__ login.
+func (s *SessionState) RouteInnerPeer() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.routeInnerPeer
 }
 
 // GetRouteTarget returns the routed-session target address, or empty

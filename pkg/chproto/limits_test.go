@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"runtime"
 	"testing"
 
 	chcompress "github.com/ClickHouse/ch-go/compress"
 	"github.com/ClickHouse/ch-go/proto"
+	"github.com/go-faster/city"
 )
 
 // The tests in this file pin the client-side read limits that keep an
@@ -232,5 +234,133 @@ func TestReadPacketWithDataLimit_CoversScalar(t *testing.T) {
 	c.SetCompression(proto.CompressionDisabled)
 	if _, err := c.ReadPacketWithDataLimit(16); !errors.Is(err, ErrPacketTooLarge) {
 		t.Fatalf("err = %v, want ErrPacketTooLarge", err)
+	}
+}
+
+// zstdFrame builds a ClickHouse ZSTD frame whose header declares dataSize,
+// whatever the payload really decodes to.
+func zstdFrame(t *testing.T, plain []byte, dataSize uint32) []byte {
+	t.Helper()
+	frame := buildCompressedFrame(t, plain, chcompress.ZSTD)
+	binary.LittleEndian.PutUint32(frame[21:25], dataSize)
+	sum := city.CH128(frame[16:])
+	binary.LittleEndian.PutUint64(frame[0:8], sum.Low)
+	binary.LittleEndian.PutUint64(frame[8:16], sum.High)
+	return frame
+}
+
+// A ZSTD frame that understates its decompressed size must not decode past
+// the size it declares (agy review of F-57e7d522cc).
+func TestReadPacket_ZstdFrameUnderstatingItsSizeIsRefused(t *testing.T) {
+	values := make(proto.ColUInt8, 8<<20)
+	payload := buildNativeBlockPayload(t, limitsTestRev, values)
+	raw := append(buildCompressedDataPrefix(), zstdFrame(t, payload, 16)...)
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	c := clientCodec(raw)
+	c.SetCompression(proto.CompressionEnabled)
+	if _, err := c.ReadPacket(); err == nil {
+		t.Fatal("frame decoding past its declared size was accepted")
+	}
+	runtime.ReadMemStats(&after)
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 4<<20 {
+		t.Fatalf("decoding a lying frame allocated %d bytes", grew)
+	}
+}
+
+func TestReadPacket_ZstdFrameDecodes(t *testing.T) {
+	values := make(proto.ColUInt8, 300)
+	payload := buildNativeBlockPayload(t, limitsTestRev, values)
+	raw := append(buildCompressedDataPrefix(), buildCompressedFrame(t, payload, chcompress.ZSTD)...)
+	c := clientCodec(raw)
+	c.SetCompression(proto.CompressionEnabled)
+	pkt, err := c.ReadPacket()
+	if err != nil {
+		t.Fatalf("ReadPacket: %v", err)
+	}
+	if !bytes.Equal(pkt.Raw, raw) {
+		t.Fatal("Raw differs from the wire bytes")
+	}
+}
+
+func TestReadPacket_Lz4FrameOverstatingItsSizeIsRefused(t *testing.T) {
+	payload := buildNativeBlockPayload(t, limitsTestRev, make(proto.ColUInt8, 16))
+	frame := buildCompressedFrame(t, payload, chcompress.LZ4)
+	binary.LittleEndian.PutUint32(frame[21:25], 100<<20)
+	sum := city.CH128(frame[16:])
+	binary.LittleEndian.PutUint64(frame[0:8], sum.Low)
+	binary.LittleEndian.PutUint64(frame[8:16], sum.High)
+	c := clientCodec(append(buildCompressedDataPrefix(), frame...))
+	c.SetCompression(proto.CompressionEnabled)
+	if _, err := c.ReadPacket(); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("err = %v, want ErrMalformed", err)
+	}
+}
+
+func TestReadPacket_CompressedFrameChecksumIsVerified(t *testing.T) {
+	payload := buildNativeBlockPayload(t, limitsTestRev, make(proto.ColUInt8, 16))
+	frame := buildCompressedFrame(t, payload, chcompress.LZ4)
+	frame[0] ^= 0xff
+	c := clientCodec(append(buildCompressedDataPrefix(), frame...))
+	c.SetCompression(proto.CompressionEnabled)
+	if _, err := c.ReadPacket(); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("err = %v, want ErrMalformed", err)
+	}
+}
+
+// A frame whose payload does not fit the packet limit is refused from its
+// header, before its payload is buffered.
+func TestReadPacketRefusingData_FramePayloadOverLimitIsRefused(t *testing.T) {
+	frame := make([]byte, compressedFrameHeaderBytes)
+	frame[16] = compressionMethodLZ4
+	binary.LittleEndian.PutUint32(frame[17:21], 64<<20+compressedFrameMethodBytes)
+	binary.LittleEndian.PutUint32(frame[21:25], 16)
+	c := clientCodec(append(buildCompressedDataPrefix(), frame...))
+	c.SetCompression(proto.CompressionEnabled)
+	if _, err := c.ReadPacketRefusingData(1 << 20); !errors.Is(err, ErrPacketTooLarge) {
+		t.Fatalf("err = %v, want ErrPacketTooLarge", err)
+	}
+}
+
+// A declared string length within the limit costs memory only as its bytes
+// arrive.
+func TestReadPacket_DeclaredStringGrowsWithReceivedBytes(t *testing.T) {
+	var b proto.Buffer
+	b.PutUVarInt(uint64(proto.ClientCodeQuery))
+	b.PutUVarInt(60 << 20) // query id declared 60 MiB, then the stream ends
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	if _, err := clientCodec(b.Buf).ReadPacket(uint64(proto.ClientCodeQuery)); err == nil {
+		t.Fatal("truncated query decoded")
+	}
+	runtime.ReadMemStats(&after)
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 1<<20 {
+		t.Fatalf("a 60 MiB declaration with no data allocated %d bytes", grew)
+	}
+}
+
+func TestReadPacket_HelloOverItsLimitIsRefused(t *testing.T) {
+	var b proto.Buffer
+	(&proto.ClientHello{Name: "client", ProtocolVersion: limitsTestRev, Password: string(bytes.Repeat([]byte("p"), maxClientHelloBytes))}).Encode(&b)
+	if _, err := clientCodec(b.Buf).ReadPacket(uint64(proto.ClientCodeHello)); !errors.Is(err, ErrPacketTooLarge) {
+		t.Fatalf("err = %v, want ErrPacketTooLarge", err)
+	}
+}
+
+func TestReadPacketRefusingData_RefusesScalarAndColumnOnlyBlocks(t *testing.T) {
+	scalar := buildEmptyUncompressedDataPacket(t)
+	scalar[0] = byte(ClientScalar)
+	c := clientCodec(scalar)
+	if _, err := c.ReadPacketRefusingData(1 << 20); !errors.Is(err, ErrClientDataRefused) {
+		t.Fatalf("Scalar: err = %v, want ErrClientDataRefused", err)
+	}
+
+	c = clientCodec(buildNamedClientDataPacket(t, "", 0))
+	if _, err := c.ReadPacketRefusingData(1 << 20); !errors.Is(err, ErrClientDataRefused) {
+		t.Fatalf("zero-row block with columns: err = %v, want ErrClientDataRefused", err)
 	}
 }

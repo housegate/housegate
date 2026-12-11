@@ -18,7 +18,10 @@ go_library(
 
 go_test(
     name = "chsession_test",
-    srcs = ["state_test.go"],
+    srcs = [
+        "session_close_test.go",
+        "state_test.go",
+    ],
     embed = [":chsession"],
     deps = [
         "//pkg/chproto",

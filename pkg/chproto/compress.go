@@ -47,7 +47,7 @@ func InspectClientDataPacket(raw []byte, compression proto.Compression) (ClientD
 
 	var body io.Reader = r
 	if compression == proto.CompressionEnabled {
-		body = compress.NewReader(r)
+		body = newClientFrameReader(r)
 	}
 	pr := proto.NewReader(body)
 	if _, _, err := decodeBlockInfoCompat(pr); err != nil {
@@ -216,8 +216,16 @@ func (c *Codec) walkCompressedTableColumns() error {
 
 func (c *Codec) newCompressedCaptureReader() *compressedPacketReader {
 	raw := &compressedCaptureReader{codec: c, maxDecompressed: c.input.decompressed}
+	// Client frames are untrusted and go through the bounded decoder;
+	// upstream frames keep ch-go's.
+	var source io.Reader
+	if c.dir == DirFromClient {
+		source = newClientFrameReader(raw)
+	} else {
+		source = compress.NewReader(raw)
+	}
 	frames := &compressedFrameBoundaryReader{
-		source:       compress.NewReader(raw),
+		source:       source,
 		raw:          raw,
 		captureStart: len(c.cap.cap),
 		frameIndex:   -1,
@@ -406,6 +414,9 @@ func (r *compressedCaptureReader) admitFrameHeader() error {
 	if dataSize > maxCompressedFrameDataBytes {
 		return fmt.Errorf("%w: compressed frame declares %d decompressed bytes, at most %d allowed", ErrPacketTooLarge, dataSize, maxCompressedFrameDataBytes)
 	}
+	if r.codec.cap.wouldExceed(int(compressedSize - compressedFrameMethodBytes)) {
+		return fmt.Errorf("%w: compressed frame payload %d exceeds the bytes left in the packet", ErrPacketTooLarge, compressedSize-compressedFrameMethodBytes)
+	}
 	if r.maxDecompressed > 0 && r.declared+dataSize > r.maxDecompressed {
 		return fmt.Errorf("%w: compressed frames declare %d decompressed bytes, at most %d allowed", ErrPacketTooLarge, r.declared+dataSize, r.maxDecompressed)
 	}
@@ -424,15 +435,17 @@ func (r *compressedCaptureReader) admitFrameHeader() error {
 // authoritative transport boundary and never decode Native result values.
 type discardBlockResult struct {
 	serverContext *chcolumn.ServerContext
-	// refuseRows refuses a block that carries rows before any column value
-	// is decoded: column decoders size their buffers from the row count and
-	// value lengths the block declares.
+	// refuseRows refuses every block but the empty end-of-input marker
+	// before any column is decoded: column decoders size their buffers from
+	// the row count and value lengths the block declares.
 	refuseRows bool
 }
 
 func (d discardBlockResult) DecodeResult(r *proto.Reader, version int, block proto.Block) error {
-	if d.refuseRows && block.Rows > 0 {
-		return fmt.Errorf("%w: block declares %d rows", ErrClientDataRefused, block.Rows)
+	// DecodeRawBlock only calls this for a block that is not the empty
+	// end-of-input marker (zero columns and zero rows).
+	if d.refuseRows {
+		return fmt.Errorf("%w: block declares %d columns and %d rows", ErrClientDataRefused, block.Columns, block.Rows)
 	}
 	for i := 0; i < block.Columns; i++ {
 		// Column names and types are short; the bound only stops a

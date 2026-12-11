@@ -495,7 +495,8 @@ func (p *Plugin) OnClientDataStrict(ctx context.Context, qctx *plugin.QueryConte
 	defer p.mu.Unlock()
 	id := qctx.Session.ID()
 	state := p.active[id]
-	if state == nil {
+	// Payload belongs only to the admission of this very statement.
+	if state == nil || (qctx.Query != nil && state.admission.StatementID != strings.TrimSpace(qctx.Query.ID)) {
 		return p.missingAdmission(qctx)
 	}
 	if state.admission.Kind != KindInsert {

@@ -1,0 +1,65 @@
+package chsession
+
+import (
+	"context"
+	"errors"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/housegate/housegate/pkg/chproto"
+)
+
+// A session closed before its upstream is bound (for example by a
+// connection limit firing mid-handshake) closes that upstream as soon as it
+// is bound, instead of leaking it.
+func TestSession_BindAfterCloseClosesUpstream(t *testing.T) {
+	client, clientPeer := net.Pipe()
+	defer clientPeer.Close()
+	sess := New(1, client)
+	_ = sess.Close()
+
+	up, upPeer := net.Pipe()
+	defer upPeer.Close()
+	if err := sess.BindUpstream(context.Background(), chproto.NewCodec(up, chproto.DirToUpstream)); err == nil {
+		t.Fatal("BindUpstream on a closed session succeeded")
+	}
+	_ = upPeer.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := upPeer.Read(make([]byte, 1)); err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("upstream still open after binding to a closed session: %v", err)
+	}
+}
+
+// A peer handshake gives up when its context ends, even if the peer
+// accepted the connection and never answers.
+func TestSession_RebindToPeerHonoursContext(t *testing.T) {
+	client, clientPeer := net.Pipe()
+	defer clientPeer.Close()
+	sess := New(1, client)
+	defer sess.Close()
+
+	up, upPeer := net.Pipe()
+	defer upPeer.Close()
+	go func() { // a silent peer: read the hello, never answer
+		buf := make([]byte, 4096)
+		for {
+			if _, err := upPeer.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- sess.RebindToPeer(ctx, chproto.NewCodec(up, chproto.DirToUpstream), &chproto.ClientHello{Name: "c", ProtocolVersion: 54453})
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("RebindToPeer err = %v, want deadline exceeded", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("RebindToPeer ignored its context")
+	}
+}

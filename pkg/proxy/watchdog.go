@@ -31,22 +31,23 @@ func (l ConnLimits) enabled() bool {
 	return l.HandshakeTimeout > 0 || l.IdleTimeout > 0 || l.MaxLifetime > 0
 }
 
-// activityConn records the time of the last successful client read or write.
+// activityConn records when the client side last read or wrote a byte, as a
+// monotonic offset from the connection's start so wall-clock steps cannot
+// fire or postpone the idle limit.
 type activityConn struct {
 	net.Conn
-	last atomic.Int64 // UnixNano
+	base time.Time    // carries a monotonic reading
+	last atomic.Int64 // time.Duration since base
 }
 
 func newActivityConn(c net.Conn, now time.Time) *activityConn {
-	a := &activityConn{Conn: c}
-	a.last.Store(now.UnixNano())
-	return a
+	return &activityConn{Conn: c, base: now}
 }
 
 func (a *activityConn) Read(p []byte) (int, error) {
 	n, err := a.Conn.Read(p)
 	if n > 0 {
-		a.last.Store(time.Now().UnixNano())
+		a.touch(time.Now())
 	}
 	return n, err
 }
@@ -54,12 +55,17 @@ func (a *activityConn) Read(p []byte) (int, error) {
 func (a *activityConn) Write(p []byte) (int, error) {
 	n, err := a.Conn.Write(p)
 	if n > 0 {
-		a.last.Store(time.Now().UnixNano())
+		a.touch(time.Now())
 	}
 	return n, err
 }
 
-func (a *activityConn) lastActivity() time.Time { return time.Unix(0, a.last.Load()) }
+func (a *activityConn) touch(now time.Time) { a.last.Store(int64(now.Sub(a.base))) }
+
+// idleFor returns how long the connection has been idle at now.
+func (a *activityConn) idleFor(now time.Time) time.Duration {
+	return now.Sub(a.base) - time.Duration(a.last.Load())
+}
 
 // connWatchdog enforces ConnLimits for one connection.
 type connWatchdog struct {
@@ -68,9 +74,12 @@ type connWatchdog struct {
 	start     time.Time
 	handshake func() bool // reports whether the handshake has completed
 	busy      func() bool // reports whether a query is in flight
-	stopOnce  sync.Once
-	stop      chan struct{}
-	done      chan struct{}
+	// expire tears the connection down: it must unblock everything the
+	// session waits on, the upstream side included.
+	expire   func()
+	stopOnce sync.Once
+	stop     chan struct{}
+	done     chan struct{}
 }
 
 // watchdogTick returns how often the watchdog checks its limits: often
@@ -93,13 +102,14 @@ func watchdogTick(l ConnLimits) time.Duration {
 	return tick
 }
 
-func startConnWatchdog(limits ConnLimits, conn *activityConn, start time.Time, handshake, busy func() bool) *connWatchdog {
+func startConnWatchdog(limits ConnLimits, conn *activityConn, start time.Time, handshake, busy func() bool, expire func()) *connWatchdog {
 	w := &connWatchdog{
 		limits:    limits,
 		conn:      conn,
 		start:     start,
 		handshake: handshake,
 		busy:      busy,
+		expire:    expire,
 		stop:      make(chan struct{}),
 		done:      make(chan struct{}),
 	}
@@ -125,6 +135,9 @@ func (w *connWatchdog) run() {
 			if reason := w.expired(now); reason != "" {
 				log.Infow("closing client connection", "reason", reason, "remote_addr", w.conn.RemoteAddr().String())
 				_ = w.conn.Close()
+				if w.expire != nil {
+					w.expire()
+				}
 				return
 			}
 		}
@@ -142,8 +155,16 @@ func (w *connWatchdog) expired(now time.Time) string {
 		}
 		// Idle also covers a client that stalls mid-handshake.
 	}
-	if w.limits.IdleTimeout > 0 && now.Sub(w.conn.lastActivity()) >= w.limits.IdleTimeout && !w.busy() {
-		return "idle timeout"
+	if w.limits.IdleTimeout > 0 {
+		// A query in flight is never idle, and it restarts the idle clock:
+		// once it ends the connection gets a full idle period, so the
+		// terminal packet is never raced by a close decided on the time the
+		// query spent running.
+		if w.busy() {
+			w.conn.touch(now)
+		} else if w.conn.idleFor(now) >= w.limits.IdleTimeout {
+			return "idle timeout"
+		}
 	}
 	return ""
 }

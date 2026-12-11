@@ -134,3 +134,31 @@ func TestSigner_OnQuery_StripsClientPrivilegeSettings(t *testing.T) {
 		t.Fatal("stripping must not rewrite the caller's settings slice in place")
 	}
 }
+
+// TestSigner_OnQuery_DoesNotSignPeerInnerRoute pins housegate audit
+// F-6bbe40d449: a route whose inner user is a __peer__ login carries no relay
+// token, since the target trusts the login and would skip auth anyway. A
+// token there would be a signature on caller-chosen SQL under the relay key.
+func TestSigner_OnQuery_DoesNotSignPeerInnerRoute(t *testing.T) {
+	signer := &stubSigner{}
+	p := &Signer{Signer: signer}
+
+	sess := newTestSession(t)
+	sess.State().SetRouteTarget("peer.internal:9001")
+	sess.State().SetRouteInnerPeer(true)
+
+	q := &chproto.Query{Body: "SELECT 1", Settings: []chproto.Setting{
+		{Key: auth.AuthTokenSettingKey, Value: "'client-jws'", Custom: true},
+		{Key: auth.MaintenanceSettingKey, Value: "1", Custom: true},
+	}}
+	qctx := &plugin.QueryContext{Session: sess, OriginalSQL: q.Body, Query: q}
+	if err := p.OnQuery(context.Background(), qctx); err != nil {
+		t.Fatalf("OnQuery: %v", err)
+	}
+	if signer.signCalls != 0 {
+		t.Fatalf("SignToken called %d times on a peer-inner route", signer.signCalls)
+	}
+	if len(qctx.Query.Settings) != 0 {
+		t.Fatalf("settings = %+v, want client token and marker stripped", qctx.Query.Settings)
+	}
+}
