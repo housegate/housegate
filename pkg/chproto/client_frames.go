@@ -20,6 +20,12 @@ const (
 	compressionMethodLZ4  = 0x82
 	compressionMethodZSTD = 0x90
 
+	// A ZSTD block needs a 3-byte header and at least one content byte (an
+	// RLE block) and decodes to at most 128 KiB, which bounds what a payload
+	// of a given size can produce.
+	zstdMinBlockBytes  = 4
+	zstdMaxBlockOutput = 128 << 10
+
 	// lz4MaxExpansion bounds how far one LZ4 block can expand: a match
 	// token encodes at most 255 bytes per input byte. A frame declaring a
 	// larger decompressed size than its payload can produce is malformed.
@@ -145,8 +151,17 @@ func (r *clientFrameReader) next() error {
 		if err := zh.Decode(payload); err != nil {
 			return fmt.Errorf("%w: ZSTD frame header: %v", ErrMalformed, err)
 		}
+		if zh.Skippable {
+			return fmt.Errorf("%w: ZSTD skippable frame", ErrMalformed)
+		}
 		if zh.HasFCS && zh.FrameContentSize != dataSize {
 			return fmt.Errorf("%w: ZSTD frame content size %d, header declares %d", ErrMalformed, zh.FrameContentSize, dataSize)
+		}
+		// The output buffer below is sized from dataSize, so dataSize must
+		// be one the payload can actually produce: every ZSTD block costs at
+		// least zstdMinBlockBytes and yields at most zstdMaxBlockOutput.
+		if dataSize > payloadSize*(zstdMaxBlockOutput/zstdMinBlockBytes) {
+			return fmt.Errorf("%w: ZSTD frame declares %d bytes from a %d-byte payload", ErrMalformed, dataSize, payloadSize)
 		}
 		dec, err := clientZstdDecoder()
 		if err != nil {

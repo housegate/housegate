@@ -411,3 +411,55 @@ func TestDataLimitDecompressedBudget(t *testing.T) {
 		t.Fatalf("huge wire limit: budget %d, want the 16 GiB ceiling", got)
 	}
 }
+
+// zstdHeaderOnlyFrame wraps a bare ZSTD payload in a ClickHouse ZSTD frame
+// declaring dataSize, with a valid checksum.
+func zstdHeaderOnlyFrame(payload []byte, dataSize uint32) []byte {
+	block := []byte{compressionMethodZSTD, 0, 0, 0, 0, 0, 0, 0, 0}
+	binary.LittleEndian.PutUint32(block[1:5], uint32(compressedFrameMethodBytes+len(payload)))
+	binary.LittleEndian.PutUint32(block[5:9], dataSize)
+	block = append(block, payload...)
+	sum := city.CH128(block)
+	frame := make([]byte, 16, 16+len(block))
+	binary.LittleEndian.PutUint64(frame[0:8], sum.Low)
+	binary.LittleEndian.PutUint64(frame[8:16], sum.High)
+	return append(frame, block...)
+}
+
+// A valid but tiny ZSTD header cannot claim more output than its payload
+// could produce, so it allocates nothing sized from the claim (agy review
+// round 3).
+func TestReadPacket_TinyZstdHeaderCannotClaimLargeOutput(t *testing.T) {
+	for name, payload := range map[string][]byte{
+		"no content size":       {0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x00},
+		"matching content size": {0x28, 0xB5, 0x2F, 0xFD, 0x80, 0x00, 0x00, 0x00, 0x00, 0x08},
+		"skippable frame":       {0x50, 0x2A, 0x4D, 0x18, 0x00, 0x00, 0x00, 0x00},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := append(buildCompressedDataPrefix(), zstdHeaderOnlyFrame(payload, 128<<20)...)
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			c := clientCodec(raw)
+			c.SetCompression(proto.CompressionEnabled)
+			if _, err := c.ReadPacket(); !errors.Is(err, ErrMalformed) {
+				t.Fatalf("err = %v, want ErrMalformed", err)
+			}
+			runtime.ReadMemStats(&after)
+			if grew := after.TotalAlloc - before.TotalAlloc; grew > 1<<20 {
+				t.Fatalf("a %d-byte ZSTD payload claiming 128 MiB allocated %d bytes", len(payload), grew)
+			}
+		})
+	}
+}
+
+// Highly compressible legitimate data stays within the ZSTD expansion bound.
+func TestReadPacket_HighlyCompressibleZstdDecodes(t *testing.T) {
+	payload := buildNativeBlockPayload(t, limitsTestRev, make(proto.ColUInt8, 16<<20))
+	raw := append(buildCompressedDataPrefix(), buildCompressedFrame(t, payload, chcompress.ZSTD)...)
+	c := clientCodec(raw)
+	c.SetCompression(proto.CompressionEnabled)
+	if _, err := c.ReadPacket(); err != nil {
+		t.Fatalf("ReadPacket: %v", err)
+	}
+}
