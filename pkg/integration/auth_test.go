@@ -8,10 +8,12 @@ import (
 
 	clickhouse "github.com/ClickHouse/clickhouse-go/v2"
 
+	"github.com/housegate/housegate"
 	"github.com/housegate/housegate/pkg/auth"
 	"github.com/housegate/housegate/pkg/cfgtypes"
 	"github.com/housegate/housegate/pkg/config"
 	"github.com/housegate/housegate/pkg/integration/testenv"
+	"github.com/housegate/housegate/pkg/network"
 	authplugin "github.com/housegate/housegate/pkg/plugins/auth"
 )
 
@@ -56,6 +58,20 @@ func authProxyConfig(addresses []string, allowNoAuth bool) testenv.ProxyOption {
 			AllowNoAuth:      allowNoAuth,
 		}
 	})
+}
+
+// peerSignerIndexerID is the indexer id registerPeerSigner files a signer
+// under. It is not bound to any endpoint, so it only affects peer trust.
+const peerSignerIndexerID uint64 = 9_000_001
+
+// registerPeerSigner registers addr as an indexer signer in the proxy's
+// in-memory network state. A __peer__ login is accepted only from a
+// registered indexer signer; auth.allowed_addresses alone never admits one.
+func registerPeerSigner(addr string) testenv.ProxyOption {
+	return func(_ *config.Config, opts *housegate.Options) {
+		ns := opts.NetworkState.(*network.InMemoryNetworkState)
+		ns.IndexerInfos[peerSignerIndexerID] = network.IndexerInfo{IndexerId: peerSignerIndexerID, Signer: addr}
+	}
 }
 
 // openSignedConn opens a clickhouse-go connection whose every query is

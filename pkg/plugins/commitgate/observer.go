@@ -211,10 +211,11 @@ type Event struct {
 	// only when Type is StatementTypeGrant or StatementTypeRevoke. One
 	// entry per AccessRightsElement (i.e. typically one per privilege —
 	// `GRANT SELECT, INSERT ON db.t TO u` produces two deltas with the
-	// same target and grantees). All deltas in a single statement share
-	// the same target — the dispatcher mirrors that target onto
-	// AccessedTables[0] for symmetry with the DDL types. Empty / nil
-	// for every other statement kind.
+	// same target and grantees). A statement naming several targets
+	// (`GRANT SELECT ON a.*, ALL ON b.* TO u`) carries deltas for each;
+	// the dispatcher mirrors every distinct target onto AccessedTables,
+	// so an observer gating on AccessedTables checks all of them. Empty
+	// / nil for every other statement kind.
 	//
 	// Observers MUST NOT mutate the slice or its entries. Lifetime is
 	// bounded by the Query.

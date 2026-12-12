@@ -99,12 +99,12 @@ HOUSEGATE_AGE_IDENTITY_FILE=~/.housegate.age \
 | Key | Type | Required | Default | Description |
 |-----|------|----------|---------|-------------|
 | `listen` | string | Yes | `:9001` | TCP listen address for the native ClickHouse protocol (the **external port** — agents and local CH `remote()` loopbacks land here) |
-| `internal_listen` | string | No | `` (empty) | Optional second TCP listener restricted to peer housegates. Sessions accepted here are pre-flagged `IsPeerTrusted=true` + `IsInternalPort=true`; auth and rewrite are skipped, `__route__` envelopes are rejected. Bind to a peer-only subnet via firewall/SG. See [Part 3](#part-3--how-multi-proxy-routing-works). |
+| `internal_listen` | string | No | `` (empty) | Optional second TCP listener restricted to peer housegates. Sessions accepted here are marked `IsInternalPort=true` and must log in with a valid `__peer__` envelope (a plain hello is refused); once that login validates, auth and rewrite are skipped. `__route__` envelopes are rejected. Bind to a peer-only subnet via firewall/SG. See [Part 3](#part-3--how-multi-proxy-routing-works). |
 | `upstream` | string | No | `` (empty) | Single-upstream address. Ignored when `shard` is set. Empty + no `shard` + not agent ⇒ router-only server (every session is forwarded to a peer via NetworkState — see [§1.3](#13-router-only-server)). |
 | `metrics_listen` | string | No | `:9091` | Prometheus metrics HTTP address. Serves `/metrics` (the proxy's own counters merged with the [`observability`](#observability) collector series) and, when enabled, an authenticated `/debug/pprof`. |
 | `dial_timeout` | duration | No | `5s` | Upstream dial timeout |
-| `idle_timeout` | duration | No | `5m` | Idle client connection timeout |
-| `max_connection_lifetime` | duration | No | `24h` | Hard cap on a client connection's lifetime |
+| `idle_timeout` | duration | No | `5m` | Closes a client connection that has sent and received nothing for this long while no query is running (a running query is never idle). Each connection also gets `dial_timeout` + 30s to finish its hello and addendum |
+| `max_connection_lifetime` | duration | No | `24h` | Hard cap on a client connection's lifetime; the connection is closed when it is reached, even mid-query |
 | `shutdown_timeout` | duration | No | `30s` | Graceful-drain budget on SIGINT/SIGTERM |
 | `stats_interval` | duration | No | `10s` | Periodic packet-stat log interval |
 | `streaming_buf_size` | int | No | `131072` | Streaming protocol parser bufio size (bytes) |
@@ -148,7 +148,7 @@ replication_proxy:
 
 | Key | Type | Required | Default | Description |
 |-----|------|----------|---------|-------------|
-| `relay_private_key_hex` | string | No | `` | Ethereum private key used to sign proxy-to-proxy (`__route__`) JWS tokens. All relays in a cluster should share this key. Its peers must trust its address: listed in their `auth.allowed_addresses`, or, where that list is empty, registered as an indexer signer. |
+| `relay_private_key_hex` | string | No | `` | Ethereum private key used to sign proxy-to-proxy (`__route__`) JWS tokens. All relays in a cluster should share this key. Its peers must trust its address: it must be registered as an indexer signer in their network state (and, where a peer configures `auth.allowed_addresses`, also listed there). |
 | `ckh_manager_config_path` | string | Yes (relay) | `` | Legacy ClickHouseManager config path; the SQL rewriter needs it to resolve table mappings |
 | `credential_replace_enabled` | bool | No | `true` | Replace client-supplied ClickHouse credentials with operator-managed ones before forwarding upstream |
 | `redis_default_addr` | string | No | `` | Fallback Redis address used whenever a feature section leaves its own `redis_addr` blank |
@@ -158,7 +158,7 @@ replication_proxy:
 | Key | Type | Required | Default | Description |
 |-----|------|----------|---------|-------------|
 | `auth.enabled` | bool | No | `false` | Enable JWS verification on every query |
-| `auth.allowed_addresses` | []string | No | `[]` | Lowercase `0x…` addresses whose signatures are accepted, for queries and for proxy-to-proxy (`__peer__`) logins alike. Empty = any authenticated signer may query; a proxy-to-proxy login is then accepted only from a registered indexer signer, and refused when the network state cannot name them |
+| `auth.allowed_addresses` | []string | No | `[]` | Lowercase `0x…` addresses whose query signatures are accepted. Empty = any authenticated signer may query. A proxy-to-proxy (`__peer__`) login is accepted only from a registered indexer signer, and refused when the network state cannot name them; a non-empty list additionally restricts which indexer signers may log in as peers but never admits a non-indexer wallet as a peer |
 | `auth.max_token_age` | duration | No | `1m` | Maximum age of the JWS `iat` claim |
 | `auth.allow_no_auth` | bool | No | `false` | Let unsigned queries through (for soft rollouts) |
 | `auth.writer_predicate` | string | No | `contract` | How INSERT/CREATE/DROP and the other Write-bit statements are authorized: `contract` uses the host's `isDatabaseWriter` (no address(0) Write wildcard; the indexer signer counts); `bitmap` checks the account's stored bitmap; an address(0) grant adds only the Read it implies, in either mode (housegate/housegate#346). Startup refuses `contract` on a registry without `WriterAccess`. |
@@ -701,8 +701,8 @@ A production deployment runs many server-mode housegates side by side, one per i
    │                        │           │         │                            │
    │  internal port  :9101  │           │         │                            │
    │   (peer-only,          │           │         │                            │
-   │    pre-flagged peer-   │           │         │                            │
-   │    trusted)            │           │         │                            │
+   │    __peer__ login      │           │         │                            │
+   │    required)           │           │         │                            │
    │                        │           │         │                            │
    │   ClickHouse A ◄───────┘           │         │   ClickHouse B             │
    └─────────────────┬──────────────────┘         └────────────────────────────┘
@@ -713,29 +713,29 @@ A production deployment runs many server-mode housegates side by side, one per i
                 ── re-handshake with __peer__ envelope + relay JWS ──►
                                                               │
                                                               ▼
-                                            B's internal port pre-flags
-                                            IsPeerTrusted; auth + rewrite
-                                            skip; rest of chain runs.
+                                            B's internal port validates the
+                                            __peer__ login → IsPeerTrusted;
+                                            auth + rewrite skip; rest runs.
 ```
 
 The architectural invariant: **a ClickHouse instance only ever opens TCP to its co-located housegate.** Cross-shard `remote()` clauses always loop through the local housegate first; the network-layer ACL (firewall / SG) hard-blocks CH from reaching any other housegate or any peer's internal port.
 
 ## Two listeners per server (external / internal)
 
-When `internal_listen` is set, [`buildServer`](build.go) binds a second `*proxy.Server` on that address. The second listener installs a `PreflagSession` callback that stamps every accepted session with `IsPeerTrusted=true` + `IsInternalPort=true` *before* OnHello fires, so peer-trust-aware plugins (auth, rewrite, commitgate) skip themselves automatically. Both listeners share the same plugin set; only the pre-flag changes.
+When `internal_listen` is set, [`buildServer`](build.go) binds a second `*proxy.Server` on that address. The second listener installs a `PreflagSession` callback that stamps every accepted session with `IsInternalPort=true` *before* OnHello fires. That mark grants nothing: `credential.Plugin` refuses any hello on the internal port that is not a valid `__peer__` login, and only that validated login sets `IsPeerTrusted`, after which peer-trust-aware plugins (auth, rewrite, commitgate) skip themselves. Both listeners share the same plugin set; only the pre-flag changes.
 
 | Aspect | external port (`listen`) | internal port (`internal_listen`) |
 |---|---|---|
 | Accepted dialers | agents, local CH `remote()` loopbacks | peer housegates only (firewall-enforced) |
-| Pre-flagged session state | none | `IsPeerTrusted = true`, `IsInternalPort = true` |
+| Pre-flagged session state | none | `IsInternalPort = true` (no trust until the `__peer__` login validates) |
 | `__route__` envelope | accepted (loopback path) | **rejected** by `routeplugin.Stripper` to prevent forwarding loops |
-| `__peer__` envelope | accepted when present | accepted (validates the dialing peer's JWS) |
+| `__peer__` envelope | accepted when present | **required** (validates the dialing peer's JWS; a plain hello is refused) |
 | `auth` plugin | runs (validates agent JWS) | skipped (`PeerTrustAware.RunOnPeerTrust=false`) |
 | `forward-decision` | runs | does not apply (internal port never forwards onward) |
 | `rewrite`, `commitgate` | run | skipped (peer-trust opt-out) |
 | `metrics`, `usage`, `concurrency`, `sessionstate` | run | run |
 
-The internal port still validates the `__peer__` JWS even though the network layer already isolates it — the JWS gives cryptographic proof of which peer is calling, used for audit and metrics tagging.
+The internal port requires and validates the `__peer__` JWS even though the network layer should already isolate it: reaching the port proves nothing, and the JWS is the only proof that the caller is a registered indexer. It also names the peer for audit and metrics tagging.
 
 ## Forward-decision plugin
 

@@ -1157,3 +1157,38 @@ func TestOnQuery_FromlessSelect_DispatchesToObserver(t *testing.T) {
 		t.Errorf("AccessedTables=%+v, want empty (FROM-less SELECT)", got)
 	}
 }
+
+// TestOnQuery_GrantMirrorsEveryDeltaTarget pins housegate audit X-444fd98967:
+// a GRANT naming several databases mirrors each distinct target onto
+// AccessedTables, so observers that gate AccessedTables check all of them.
+func TestOnQuery_GrantMirrorsEveryDeltaTarget(t *testing.T) {
+	obs := &fakeObserver{types: []sqlmeta.StatementType{sqlmeta.StatementTypeGrant}}
+	p := NewPlugin([]Observer{obs})
+	delta := func(db string, privilege string) sqlmeta.PrivilegeDelta {
+		return sqlmeta.PrivilegeDelta{
+			Action:           sqlmeta.PrivilegeActionGrant,
+			Scope:            sqlmeta.PrivilegeScopeDatabase,
+			OriginalDatabase: db,
+			LogicalDatabase:  db,
+			PhysicalDatabase: "testnet",
+			Privileges:       []string{privilege},
+			Grantees:         []sqlmeta.PrivilegeGrantee{{Name: "0xabc"}},
+		}
+	}
+	qctx := newPrivQctx(sqlmeta.StatementTypeGrant, []sqlmeta.PrivilegeDelta{
+		delta("owned", "SELECT"), delta("owned", "INSERT"), delta("victim", "ALL"), {Action: sqlmeta.PrivilegeActionGrant, Privileges: []string{"SELECT"}},
+	})
+	if err := p.OnQuery(context.Background(), qctx); err != nil {
+		t.Fatalf("OnQuery: %v", err)
+	}
+	if len(obs.calls) != 1 {
+		t.Fatalf("observer fired %d times, want 1", len(obs.calls))
+	}
+	got := obs.calls[0].AccessedTables
+	if len(got) != 3 {
+		t.Fatalf("AccessedTables = %+v, want owned, victim and the unresolved target", got)
+	}
+	if got[0].LogicalDatabase != "owned" || got[1].LogicalDatabase != "victim" || got[2].LogicalDatabase != "" {
+		t.Fatalf("AccessedTables = %+v, want owned, victim, unresolved in first-seen order", got)
+	}
+}

@@ -155,7 +155,7 @@ func (r *Relay) forwardSignedInsert(ctx context.Context, qctx *plugin.QueryConte
 		if !available {
 			continue
 		}
-		pkt, decErr := client.ReadPacket(uint64(chproto.ClientQueryCode))
+		pkt, decErr := client.ReadPacketRefusingData(refusedClientInputMaxBytes, uint64(chproto.ClientQueryCode))
 		switch {
 		case decErr != nil && pkt == nil:
 			return abortFromClient(decErr)
@@ -324,7 +324,7 @@ awaitTerminal:
 		if !available {
 			continue
 		}
-		pkt, decErr := client.ReadPacket(uint64(chproto.ClientQueryCode))
+		pkt, decErr := client.ReadPacketRefusingData(refusedClientInputMaxBytes, uint64(chproto.ClientQueryCode))
 		if handled, exposureErr := awaitTerminalExposure(&clientPacketResult{pkt: pkt, err: decErr}); handled {
 			return exposureErr
 		}

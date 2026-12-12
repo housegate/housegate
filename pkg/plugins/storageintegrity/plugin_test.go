@@ -972,6 +972,45 @@ func TestIngressConsumerFailureIsFailClosed(t *testing.T) {
 	}
 }
 
+// TestIngressClaimedQueryWithoutAdmissionFailsClosed pins that a query this
+// plugin claimed cannot finish once its admission is gone (for example
+// cleared by another session's close): the strict input hooks refuse it
+// instead of letting Relay acknowledge rows that were withheld from
+// ClickHouse and never submitted.
+func TestIngressClaimedQueryWithoutAdmissionFailsClosed(t *testing.T) {
+	consumer := &recordingConsumer{}
+	p, signer := newSignedIngressWithConfig(t, Config{AdmissionConsumer: consumer})
+	sql := "INSERT INTO tenant.events FORMAT Native"
+	qctx := signedQueryContext(t, 62, signer, sql, sql, sqlmeta.StatementTypeInsert)
+	qctx.AccessedTables = []sqlmeta.AccessedTable{{IsStorageIntegrity: true, OriginalDatabase: "tenant", OriginalTable: "events"}}
+	if err := p.OnQuery(context.Background(), qctx); err != nil {
+		t.Fatalf("OnQuery: %v", err)
+	}
+	if !qctx.SuppressUpstreamExecution {
+		t.Fatal("OnQuery did not claim the INSERT")
+	}
+	p.OnClose(qctx.Session)
+
+	if err := p.OnClientDataStrict(context.Background(), qctx, []byte{byte(chproto.ClientDataCode), 1}); err == nil {
+		t.Fatal("OnClientDataStrict accepted payload for a claimed query without admission")
+	}
+	if err := p.OnQueryInputCompleteStrict(context.Background(), qctx); err == nil {
+		t.Fatal("OnQueryInputCompleteStrict acknowledged a claimed query without admission")
+	}
+	if got := len(consumer.admissions); got != 0 {
+		t.Fatalf("consumer received %d admissions, want 0", got)
+	}
+
+	// A query the plugin never claimed still passes the strict hooks.
+	plain := signedQueryContext(t, 63, signer, "INSERT INTO tenant.plain FORMAT Native", "INSERT INTO tenant.plain FORMAT Native", sqlmeta.StatementTypeInsert)
+	if err := p.OnClientDataStrict(context.Background(), plain, []byte{byte(chproto.ClientDataCode), 1}); err != nil {
+		t.Fatalf("OnClientDataStrict on an unclaimed query: %v", err)
+	}
+	if err := p.OnQueryInputCompleteStrict(context.Background(), plain); err != nil {
+		t.Fatalf("OnQueryInputCompleteStrict on an unclaimed query: %v", err)
+	}
+}
+
 type recordingConsumer struct {
 	mu         sync.Mutex
 	err        error

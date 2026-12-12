@@ -2,6 +2,7 @@ package housegate
 
 import (
 	"context"
+	"github.com/housegate/housegate/pkg/auth"
 	"net"
 	"strings"
 	"testing"
@@ -62,5 +63,24 @@ func TestUpstreamDialerRefusesUnadvertisedRouteTarget(t *testing.T) {
 	case <-accepted:
 		t.Fatal("the unadvertised host received a connection")
 	default:
+	}
+}
+
+// TestRouteRelaySigner pins that a host-injected indexer key without a peer
+// signer never signs routed queries (agy review round 2 of F-8a027a4db0).
+func TestRouteRelaySigner(t *testing.T) {
+	rs, err := auth.NewRelaySigner("3333333333333333333333333333333333333333333333333333333333333333")
+	if err != nil {
+		t.Fatalf("NewRelaySigner: %v", err)
+	}
+	plain := struct{ auth.Signer }{rs} // an auth.Signer that is not an auth.PeerSigner
+	if got := routeRelaySigner(plain, plain, nil); got != nil {
+		t.Fatal("injected signer without a peer signer was wired as the route signer")
+	}
+	if got := routeRelaySigner(rs, rs, rs); got != rs {
+		t.Fatal("injected peer-capable signer was not wired")
+	}
+	if got := routeRelaySigner(nil, nil, nil); got != nil {
+		t.Fatal("route signer wired without any key")
 	}
 }

@@ -614,3 +614,64 @@ func TestGrant_UnknownCategorySkipped(t *testing.T) {
 		t.Errorf("unknown-category delta must not mutate; bob got entries")
 	}
 }
+
+// TestGrant_MultiTargetChecksEveryDatabase pins housegate audit X-444fd98967:
+// one GRANT naming several targets (`GRANT SELECT ON owned.*, ALL ON victim.*`)
+// must be gated on every target. Alice administers owned and may only read
+// victim, so the statement is refused and victim's grants are untouched.
+func TestGrant_MultiTargetChecksEveryDatabase(t *testing.T) {
+	o, st := newObserver()
+	st.DatabaseInfos["owned"] = DatabaseInfo{DatabaseId: "owned"}
+	st.DatabaseInfos["victim"] = DatabaseInfo{DatabaseId: "victim"}
+	st.DatabasePermissions["alice"] = DatabasePermissions{"owned": registry.DbAuthOwner, "victim": registry.DbAuthRead}
+
+	deltas := []sqlmeta.PrivilegeDelta{{
+		Action:          sqlmeta.PrivilegeActionGrant,
+		Scope:           sqlmeta.PrivilegeScopeDatabase,
+		LogicalDatabase: "owned",
+		Privileges:      []string{"SELECT"},
+		Category:        sqlmeta.PrivilegeCategoryRead,
+		Grantees:        []sqlmeta.PrivilegeGrantee{grantee("alice")},
+	}, {
+		Action:          sqlmeta.PrivilegeActionGrant,
+		Scope:           sqlmeta.PrivilegeScopeDatabase,
+		LogicalDatabase: "victim",
+		Privileges:      []string{"ALL"},
+		Category:        sqlmeta.PrivilegeCategoryRead | sqlmeta.PrivilegeCategoryWrite | sqlmeta.PrivilegeCategoryAdmin,
+		Grantees:        []sqlmeta.PrivilegeGrantee{grantee("alice")},
+	}}
+	ev := newPrivEvent(sqlmeta.PrivilegeActionGrant, "alice", "owned", deltas)
+	if err := o.BeforeStatement(context.Background(), ev); err == nil {
+		t.Fatal("multi-target GRANT reaching a database alice cannot administer was accepted")
+	}
+	if got := st.DatabasePermissions["alice"]["victim"]; got != registry.DbAuthRead {
+		t.Fatalf("victim permission = %x, want unchanged Read", got)
+	}
+
+	// The same statement passes once alice administers both databases.
+	st.DatabasePermissions["alice"]["victim"] = registry.DbAuthAdmin
+	if err := o.BeforeStatement(context.Background(), newPrivEvent(sqlmeta.PrivilegeActionGrant, "alice", "owned", deltas)); err != nil {
+		t.Fatalf("multi-target GRANT by an admin of both databases: %v", err)
+	}
+}
+
+// TestGrant_RejectsUnresolvedDeltaDatabase verifies a delta whose logical
+// database did not resolve is refused rather than silently skipped.
+func TestGrant_RejectsUnresolvedDeltaDatabase(t *testing.T) {
+	o, st := newObserver()
+	st.DatabaseInfos["foo"] = DatabaseInfo{DatabaseId: "foo"}
+	st.DatabasePermissions["alice"] = DatabasePermissions{"foo": registry.DbAuthOwner}
+	deltas := []sqlmeta.PrivilegeDelta{{
+		Action: sqlmeta.PrivilegeActionGrant, Scope: sqlmeta.PrivilegeScopeDatabase, LogicalDatabase: "foo",
+		Privileges: []string{"SELECT"}, Category: sqlmeta.PrivilegeCategoryRead, Grantees: []sqlmeta.PrivilegeGrantee{grantee("bob")},
+	}, {
+		Action: sqlmeta.PrivilegeActionGrant, Scope: sqlmeta.PrivilegeScopeDatabase, OriginalDatabase: "elsewhere",
+		Privileges: []string{"SELECT"}, Category: sqlmeta.PrivilegeCategoryRead, Grantees: []sqlmeta.PrivilegeGrantee{grantee("bob")},
+	}}
+	if err := o.BeforeStatement(context.Background(), newPrivEvent(sqlmeta.PrivilegeActionGrant, "alice", "foo", deltas)); err == nil {
+		t.Fatal("GRANT with an unresolved delta database was accepted")
+	}
+	if _, ok := st.DatabasePermissions["bob"]; ok {
+		t.Fatal("refused GRANT mutated bob's permissions")
+	}
+}

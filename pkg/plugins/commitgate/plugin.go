@@ -259,11 +259,12 @@ var (
 // Per-StatementType shape (see Event.AccessedTables godoc for the
 // authoritative contract):
 //
-//   - GRANT / REVOKE: PrivilegesDeltas pass through verbatim. The
-//     first delta's target is mirrored onto AccessedTables[0] for
-//     symmetry with the DDL path; observers that need finer-grained
-//     info iterate PrivilegesDeltas. PrivilegesCategory is the OR of
-//     every delta's Category.
+//   - GRANT / REVOKE: PrivilegesDeltas pass through verbatim. Every
+//     distinct delta target is mirrored onto AccessedTables, so an
+//     observer that gates AccessedTables gates each database the
+//     statement changes; observers that need finer-grained info
+//     iterate PrivilegesDeltas. PrivilegesCategory is the OR of every
+//     delta's Category.
 //   - USE / SHOW TABLES: rewriter populates DatabaseRewrites instead
 //     of AccessedTables (see pkg/rewriter/sentio.go:386). buildEvent
 //     synthesises a single AccessedTable from the (sole) entry; the
@@ -336,18 +337,15 @@ func buildEvent(qctx *plugin.QueryContext) *Event {
 
 	switch qctx.StatementType {
 	case sqlmeta.StatementTypeGrant, sqlmeta.StatementTypeRevoke:
-		// Mirror first delta's target onto AccessedTables for
-		// observer symmetry. CH parser limits a GRANT/REVOKE to one
-		// target so AccessedTables stays single-entry.
-		if len(qctx.PrivilegesDeltas) > 0 {
-			d := qctx.PrivilegesDeltas[0]
-			ev.AccessedTables = []sqlmeta.AccessedTable{{
-				OriginalDatabase: d.OriginalDatabase,
-				OriginalTable:    d.OriginalTable,
-				LogicalDatabase:  d.LogicalDatabase,
-				PhysicalDatabase: d.PhysicalDatabase,
-			}}
-		}
+		// Mirror every delta's target onto AccessedTables so observers
+		// check the executing account against each database the
+		// statement changes. One GRANT/REVOKE may name several targets
+		// (`GRANT SELECT ON a.*, ALL ON b.* TO ...`), and the rewriter
+		// emits one delta per target: gating only the first would let
+		// an admin of a change privileges on b. A delta whose logical
+		// database is unresolved is mirrored too, so observers refuse
+		// it instead of skipping it.
+		ev.AccessedTables = privilegeTargets(qctx.PrivilegesDeltas)
 		for _, d := range qctx.PrivilegesDeltas {
 			ev.PrivilegesCategory |= d.Category
 		}
@@ -360,6 +358,32 @@ func buildEvent(qctx *plugin.QueryContext) *Event {
 		}
 	}
 	return ev
+}
+
+// privilegeTargets returns one AccessedTable per distinct target of deltas,
+// in first-seen order. Entries differing only in their table stay distinct so
+// observers see every table-scoped target.
+func privilegeTargets(deltas []sqlmeta.PrivilegeDelta) []sqlmeta.AccessedTable {
+	if len(deltas) == 0 {
+		return nil
+	}
+	type key struct{ originalDB, originalTable, logicalDB, physicalDB string }
+	seen := make(map[key]bool, len(deltas))
+	out := make([]sqlmeta.AccessedTable, 0, len(deltas))
+	for _, d := range deltas {
+		k := key{d.OriginalDatabase, d.OriginalTable, d.LogicalDatabase, d.PhysicalDatabase}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, sqlmeta.AccessedTable{
+			OriginalDatabase: d.OriginalDatabase,
+			OriginalTable:    d.OriginalTable,
+			LogicalDatabase:  d.LogicalDatabase,
+			PhysicalDatabase: d.PhysicalDatabase,
+		})
+	}
+	return out
 }
 
 type upstreamAddressProvider interface {

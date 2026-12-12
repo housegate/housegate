@@ -14,6 +14,7 @@ func TestPeerLogin_RoundTrip(t *testing.T) {
 		t.Fatalf("signer: %v", err)
 	}
 	v := NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
+	v.PeerSigners = indexerSigners{strings.ToLower(signer.Address()): true}
 
 	const aud = "42"
 	token, err := signer.SignPeerLogin(aud, time.Minute)
@@ -32,6 +33,7 @@ func TestPeerLogin_RoundTrip(t *testing.T) {
 func TestPeerLogin_AudienceMismatch(t *testing.T) {
 	signer, _ := NewRelaySigner(peerTestKey)
 	v := NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
+	v.PeerSigners = indexerSigners{strings.ToLower(signer.Address()): true}
 
 	token, _ := signer.SignPeerLogin("42", time.Minute)
 	if _, err := v.ValidatePeerLogin(token, "99"); err == nil {
@@ -42,6 +44,7 @@ func TestPeerLogin_AudienceMismatch(t *testing.T) {
 func TestPeerLogin_Expired(t *testing.T) {
 	signer, _ := NewRelaySigner(peerTestKey)
 	v := NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
+	v.PeerSigners = indexerSigners{strings.ToLower(signer.Address()): true}
 
 	// Negative TTL produces a token whose exp is in the past.
 	token, _ := signer.SignPeerLogin("42", -time.Minute)
@@ -104,8 +107,8 @@ func TestPeerLogin_EmptyAllowlistFollowsIndexerSigners(t *testing.T) {
 	}
 }
 
-// A configured allowlist stays the only trust anchor for peers: a registered
-// indexer signer that the operator did not list is still refused.
+// A configured allowlist narrows the indexer signers: a registered indexer
+// signer that the operator did not list is still refused.
 func TestPeerLogin_AllowlistOutranksIndexerSigners(t *testing.T) {
 	signer, _ := NewRelaySigner(peerTestKey)
 	v := NewEthValidator([]string{"0x000000000000000000000000000000000000dead"}, time.Minute, true, false, "", nil)
@@ -117,11 +120,31 @@ func TestPeerLogin_AllowlistOutranksIndexerSigners(t *testing.T) {
 	}
 }
 
+// The client query allowlist never admits a peer by itself (housegate audit
+// F-1395399b22): a wallet on auth.allowed_addresses that is not a registered
+// indexer signer cannot log in as a peer, with or without a registry.
+func TestPeerLogin_AllowlistAloneDoesNotAdmitPeer(t *testing.T) {
+	signer, _ := NewRelaySigner(peerTestKey)
+	token, _ := signer.SignPeerLogin("42", time.Minute)
+
+	noRegistry := NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
+	if got, err := noRegistry.ValidatePeerLogin(token, "42"); err == nil {
+		t.Fatalf("allowlisted wallet %s was accepted as a peer without an indexer registry", got)
+	}
+
+	notIndexer := NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
+	notIndexer.PeerSigners = indexerSigners{"0x000000000000000000000000000000000000dead": true}
+	if got, err := notIndexer.ValidatePeerLogin(token, "42"); err == nil {
+		t.Fatalf("allowlisted wallet %s is not a registered indexer signer but was accepted as a peer", got)
+	}
+}
+
 func TestPeerLogin_QueryTokenRejectedAsPeer(t *testing.T) {
 	// A SQL-binding token must not validate as a peer login (purpose
 	// claim differs).
 	signer, _ := NewRelaySigner(peerTestKey)
 	v := NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
+	v.PeerSigners = indexerSigners{strings.ToLower(signer.Address()): true}
 
 	queryToken, _ := signer.SignToken("SELECT 1")
 	if _, err := v.ValidatePeerLogin(queryToken, "42"); err == nil {

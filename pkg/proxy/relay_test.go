@@ -2547,3 +2547,69 @@ func runStreamingInsertDataLifecycle(t *testing.T, sql string) {
 		t.Fatalf("OnQueryInputComplete fired %d times, want 1 after payload terminator", hooks.inputCompletes)
 	}
 }
+
+// TestRelay_ClientToUpstream_RefusesRowsAfterQueryRejection pins housegate
+// audit F-57e7d522cc: input sent for a rejected (so possibly unauthenticated)
+// query is not decoded beyond its framing. A block carrying rows ends the
+// session before any column is decoded, and nothing reaches upstream.
+func TestRelay_ClientToUpstream_RefusesRowsAfterQueryRejection(t *testing.T) {
+	clientProxy, proxyClient := net.Pipe()
+	upstreamProxy, proxyUpstream := net.Pipe()
+	defer clientProxy.Close()
+	defer upstreamProxy.Close()
+
+	const rev = 54453
+	upstreamBytes := make(chan int, 1)
+	go func() {
+		_ = upstreamProxy.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+		buf := make([]byte, 1024)
+		n, _ := upstreamProxy.Read(buf)
+		upstreamBytes <- n
+	}()
+	go func() {
+		var qb proto.Buffer
+		(&proto.Query{
+			ID: "query-a", Body: "SELECT 1",
+			Info: proto.ClientInfo{
+				ProtocolVersion: rev, Major: 24, Minor: 1,
+				Interface: proto.InterfaceTCP,
+				Query:     proto.ClientQueryInitial,
+			},
+		}).EncodeAware(&qb, rev)
+		_, _ = clientProxy.Write(qb.Buf)
+		buf := make([]byte, 1024)
+		_ = clientProxy.SetReadDeadline(time.Now().Add(time.Second))
+		_, _ = clientProxy.Read(buf)
+
+		var data proto.Buffer
+		data.PutUVarInt(uint64(proto.ClientCodeData))
+		data.PutString("")
+		values := proto.ColUInt8{1, 2, 3}
+		block := proto.Block{Info: proto.BlockInfo{BucketNum: -1}, Columns: 1, Rows: len(values)}
+		_ = block.EncodeBlock(&data, rev, []proto.InputColumn{{Name: "v", Data: &values}})
+		_, _ = clientProxy.Write(data.Buf)
+		_ = clientProxy.Close()
+	}()
+
+	sess := chsession.New(1, proxyClient)
+	sess.Client().SetRevision(rev)
+	up := chproto.NewCodec(proxyUpstream, chproto.DirToUpstream)
+	up.SetRevision(rev)
+	if err := sess.BindUpstream(context.Background(), up); err != nil {
+		t.Fatalf("BindUpstream: %v", err)
+	}
+	hooks := &rejectedPipelineHooks{}
+	r := &Relay{sess: sess, hooks: hooks}
+	err := r.clientToUpstream(context.Background())
+	if !errors.Is(err, chproto.ErrClientDataRefused) {
+		t.Fatalf("clientToUpstream err = %v, want ErrClientDataRefused", err)
+	}
+	if n := <-upstreamBytes; n != 0 {
+		t.Fatalf("upstream received %d bytes, want none", n)
+	}
+	hooks.mu.Lock()
+	defer hooks.mu.Unlock()
+	if len(hooks.abortIDs) != 1 {
+		t.Fatalf("abort IDs = %v, want the rejected query aborted exactly once", hooks.abortIDs)
+	}
+}

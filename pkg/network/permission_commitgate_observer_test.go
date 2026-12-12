@@ -891,3 +891,32 @@ func TestInMemoryNetworkState_PublicGrantsAreReadOnly(t *testing.T) {
 		}
 	}
 }
+
+// TestPermission_MultiTargetGrantChecksEveryDelta pins housegate audit
+// X-444fd98967 on the permission observer: an Event whose AccessedTables
+// names only the first target still has every PrivilegesDeltas database gated.
+func TestPermission_MultiTargetGrantChecksEveryDelta(t *testing.T) {
+	st := fixturePerm("owned", "alice", "", 0)
+	st.DatabaseInfos["victim"] = DatabaseInfo{DatabaseId: "victim"}
+	st.DatabasePermissions["alice"]["victim"] = registry.DbAuthRead
+	o := newPermObserver(st)
+
+	ev := newEvent(sqlmeta.StatementTypeGrant, "alice", "owned", "")
+	ev.PrivilegesDeltas = []sqlmeta.PrivilegeDelta{
+		{Action: sqlmeta.PrivilegeActionGrant, Scope: sqlmeta.PrivilegeScopeDatabase, LogicalDatabase: "owned", Privileges: []string{"SELECT"}},
+		{Action: sqlmeta.PrivilegeActionGrant, Scope: sqlmeta.PrivilegeScopeDatabase, LogicalDatabase: "victim", Privileges: []string{"ALL"}},
+	}
+	if err := o.BeforeStatement(context.Background(), ev); err == nil {
+		t.Fatal("multi-target GRANT reaching a database alice only reads was accepted")
+	}
+
+	ev.PrivilegesDeltas = append(ev.PrivilegesDeltas, sqlmeta.PrivilegeDelta{Action: sqlmeta.PrivilegeActionGrant, Scope: sqlmeta.PrivilegeScopeDatabase, Privileges: []string{"SELECT"}})
+	st.DatabasePermissions["alice"]["victim"] = registry.DbAuthAdmin
+	if err := o.BeforeStatement(context.Background(), ev); err == nil {
+		t.Fatal("GRANT with an unresolved delta database was accepted")
+	}
+	ev.PrivilegesDeltas = ev.PrivilegesDeltas[:2]
+	if err := o.BeforeStatement(context.Background(), ev); err != nil {
+		t.Fatalf("multi-target GRANT by an admin of both databases: %v", err)
+	}
+}

@@ -90,6 +90,10 @@ type sessionImpl struct {
 	clientConn net.Conn
 	closeOnce  sync.Once
 	closeErr   error
+	// closed is set by Close. An upstream bound or swapped in afterwards
+	// is closed at once, so a session closed mid-handshake (for example by
+	// a connection limit) cannot leak the upstream it was still dialing.
+	closed atomic.Bool
 }
 
 // New wraps clientConn in a Codec and constructs a Session. No network
@@ -120,7 +124,21 @@ func (s *sessionImpl) BindUpstream(_ context.Context, up *chproto.Codec) error {
 	if !s.up.CompareAndSwap(nil, up) {
 		return fmt.Errorf("%w: upstream already bound", ErrRebindDenied)
 	}
+	if s.closed.Load() {
+		closeCodecConn(up)
+		return fmt.Errorf("%w: session closed", ErrRebindDenied)
+	}
 	return nil
+}
+
+// closeCodecConn closes the connection under c, if it can be closed.
+func closeCodecConn(c *chproto.Codec) {
+	if c == nil {
+		return
+	}
+	if closer, ok := c.Conn().(interface{ Close() error }); ok {
+		_ = closer.Close()
+	}
 }
 
 // RebindUpstream atomically swaps the upstream codec. Caller is responsible
@@ -132,11 +150,12 @@ func (s *sessionImpl) RebindUpstream(ctx context.Context, newUp *chproto.Codec, 
 	if newUp == nil {
 		return fmt.Errorf("%w: nil upstream", ErrRebindDenied)
 	}
-	old := s.up.Swap(newUp)
-	if old != nil {
-		if closer, ok := old.Conn().(interface{ Close() error }); ok {
-			go func() { _ = closer.Close() }()
-		}
+	if s.closed.Load() {
+		return fmt.Errorf("%w: session closed", ErrRebindDenied)
+	}
+	s.swapAndCloseOld(newUp)
+	if s.closed.Load() {
+		return fmt.Errorf("%w: session closed", ErrRebindDenied)
 	}
 	if replayState {
 		return s.state.Replay(ctx, newUp)
@@ -146,7 +165,7 @@ func (s *sessionImpl) RebindUpstream(ctx context.Context, newUp *chproto.Codec, 
 
 // RebindToPeer implements Session.RebindToPeer.
 func (s *sessionImpl) RebindToPeer(ctx context.Context, newUp *chproto.Codec, peerHello *chproto.ClientHello) error {
-	hs, err := s.handshakeNewUpstream(newUp, peerHello, "rebind-to-peer")
+	hs, err := s.handshakeNewUpstreamCtx(ctx, newUp, peerHello, "rebind-to-peer")
 	if err != nil {
 		return err
 	}
@@ -164,7 +183,7 @@ func (s *sessionImpl) RebindToPeer(ctx context.Context, newUp *chproto.Codec, pe
 
 // RebindToLocal implements Session.RebindToLocal.
 func (s *sessionImpl) RebindToLocal(ctx context.Context, newUp *chproto.Codec, hello *chproto.ClientHello) error {
-	hs, err := s.handshakeNewUpstream(newUp, hello, "rebind-to-local")
+	hs, err := s.handshakeNewUpstreamCtx(ctx, newUp, hello, "rebind-to-local")
 	if err != nil {
 		return err
 	}
@@ -298,6 +317,29 @@ type upstreamHandshake struct {
 // by ClientHelloForUpstream); each caller stores it with SetUpstreamHello
 // only once it commits to the switch. errPrefix is used in error messages so
 // callers stay distinguishable in logs.
+// handshakeNewUpstreamCtx is handshakeNewUpstream that gives up when ctx is
+// done: the hello exchange has no deadline of its own, so a peer that accepts
+// the connection and never answers would otherwise hold the session forever.
+// Cancellation closes newUp, which the caller then owns as a dead connection.
+func (s *sessionImpl) handshakeNewUpstreamCtx(ctx context.Context, newUp *chproto.Codec, hello *chproto.ClientHello, errPrefix string) (upstreamHandshake, error) {
+	if ctx == nil || newUp == nil {
+		return s.handshakeNewUpstream(newUp, hello, errPrefix)
+	}
+	if err := ctx.Err(); err != nil {
+		return upstreamHandshake{}, fmt.Errorf("%s: %w", errPrefix, err)
+	}
+	stop := context.AfterFunc(ctx, func() { closeCodecConn(newUp) })
+	hs, err := s.handshakeNewUpstream(newUp, hello, errPrefix)
+	if !stop() {
+		// ctx ended during the exchange: the conn is closed or closing.
+		if err != nil {
+			return upstreamHandshake{}, fmt.Errorf("%s: %w: %w", errPrefix, ctx.Err(), err)
+		}
+		return upstreamHandshake{}, fmt.Errorf("%s: %w", errPrefix, ctx.Err())
+	}
+	return hs, err
+}
+
 func (s *sessionImpl) handshakeNewUpstream(newUp *chproto.Codec, hello *chproto.ClientHello, errPrefix string) (upstreamHandshake, error) {
 	if newUp == nil {
 		return upstreamHandshake{}, fmt.Errorf("%w: nil upstream", ErrRebindDenied)
@@ -347,11 +389,15 @@ func (s *sessionImpl) swapAndCloseOld(newUp *chproto.Codec) {
 			go func() { _ = closer.Close() }()
 		}
 	}
+	if s.closed.Load() {
+		closeCodecConn(newUp)
+	}
 }
 
 // Close tears down the session. Idempotent via sync.Once.
 func (s *sessionImpl) Close() error {
 	s.closeOnce.Do(func() {
+		s.closed.Store(true)
 		if s.clientConn != nil {
 			_ = s.clientConn.Close()
 		}

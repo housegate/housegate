@@ -11,6 +11,7 @@ go_library(
         "relay_replica_failover.go",
         "relay_synthesized.go",
         "server.go",
+        "watchdog.go",
     ],
     importpath = "github.com/housegate/housegate/pkg/proxy",
     visibility = ["//visibility:public"],
@@ -50,6 +51,7 @@ go_test(
         "relay_test.go",
         "relay_unspent_test.go",
         "server_test.go",
+        "watchdog_test.go",
     ],
     embed = [":proxy"],
     deps = [

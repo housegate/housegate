@@ -45,10 +45,10 @@ type EthValidator struct {
 	// platform-operator bypass entirely — every request carrying the
 	// setting is rejected.
 	PlatformOperatorAddresses map[string]bool
-	// PeerSigners names the indexer signers ValidatePeerLogin trusts when
-	// AllowedAddresses is empty. It is not consulted while an allowlist is
-	// configured. Nil together with an empty allowlist refuses every peer
-	// login.
+	// PeerSigners names the indexer signers ValidatePeerLogin trusts. A peer
+	// login is accepted only from a registered indexer signer (and, when
+	// AllowedAddresses is configured, one that is also on it). Nil refuses
+	// every peer login.
 	PeerSigners IndexerSignerSet
 }
 
@@ -410,22 +410,22 @@ func (v *EthValidator) ValidateStatementV2(token string, want JWSStatementPayloa
 
 // checkPeerSigner decides whether addr may log in as a peer. A peer login
 // makes the receiving proxy skip its own auth and rewrite for the session, so
-// it needs a positive trust decision. A configured allowlist is that decision.
-// An empty allowlist opens the SQL-binding path to every account and names no
-// peer, so there the signer must be a registered indexer signer; with no
+// it needs a positive trust decision that only an indexer can earn: the signer
+// must be a registered indexer signer according to PeerSigners. With no
 // registry to ask, every peer login is refused.
+//
+// AllowedAddresses is the client query allowlist. It names wallets that may
+// query (project owners, end users), not peers, so it never admits a peer by
+// itself; when configured it only narrows the indexer signers further.
 func (v *EthValidator) checkPeerSigner(addr string) error {
-	if len(v.AllowedAddresses) > 0 {
-		if !v.AllowedAddresses[strings.ToLower(addr)] {
-			return fmt.Errorf("peer address %s not in allowlist", addr)
-		}
-		return nil
-	}
 	if v.PeerSigners == nil {
-		return fmt.Errorf("peer address %s refused: auth.allowed_addresses is empty and no indexer signer registry is available", addr)
+		return fmt.Errorf("peer address %s refused: no indexer signer registry is available", addr)
 	}
 	if !v.PeerSigners.IsIndexerSigner(addr) {
 		return fmt.Errorf("peer address %s is not a registered indexer signer", addr)
+	}
+	if len(v.AllowedAddresses) > 0 && !v.AllowedAddresses[strings.ToLower(addr)] {
+		return fmt.Errorf("peer address %s not in allowlist", addr)
 	}
 	return nil
 }
@@ -442,62 +442,20 @@ func (v *EthValidator) checkPeerSigner(addr string) error {
 //     query-binding JWS)
 //   - aud claim equals expectedAudience
 //   - now is within [iat-skew, exp+skew]
-//   - recovered signer address is a trusted peer (checkPeerSigner): in
-//     AllowedAddresses when an allowlist is configured, otherwise a
-//     registered indexer signer according to PeerSigners
+//   - recovered signer address is a trusted peer (checkPeerSigner): a
+//     registered indexer signer according to PeerSigners, and in
+//     AllowedAddresses as well when an allowlist is configured
 //
 // Validates only the compact serialization — peer login tokens are
 // always single-signer and short-lived; the JSON / multi-sig form is
 // not allowed here.
 func (v *EthValidator) ValidatePeerLogin(token, expectedAudience string) (string, error) {
-	parts := strings.Split(strings.Trim(token, "\"'"), ".")
-	if len(parts) != 3 {
-		return "", errors.New("invalid peer JWS format: expected 3 parts")
-	}
-
-	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	payload, recoveredAddr, err := parsePeerLogin(token)
 	if err != nil {
-		return "", fmt.Errorf("invalid header encoding: %w", err)
-	}
-	var header JWSHeader
-	if err := json.Unmarshal(headerBytes, &header); err != nil {
-		return "", fmt.Errorf("invalid header JSON: %w", err)
-	}
-	if header.Alg != "ES256K" && header.Alg != "secp256k1" {
-		return "", fmt.Errorf("unsupported algorithm: %s", header.Alg)
-	}
-
-	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return "", fmt.Errorf("invalid payload encoding: %w", err)
-	}
-	var payload JWSPeerPayload
-	if err := json.Unmarshal(payloadBytes, &payload); err != nil {
-		return "", fmt.Errorf("invalid peer payload JSON: %w", err)
-	}
-	if payload.Purpose != PeerLoginPurpose {
-		return "", fmt.Errorf("unexpected purpose %q (want %q)", payload.Purpose, PeerLoginPurpose)
+		return "", err
 	}
 	if payload.Aud != expectedAudience {
 		return "", fmt.Errorf("audience mismatch: got %q, expected %q", payload.Aud, expectedAudience)
-	}
-	const clockSkewTolerance int64 = 5
-	now := time.Now().Unix()
-	if payload.Iat-now > clockSkewTolerance {
-		return "", errors.New("peer token issued in the future")
-	}
-	if payload.Exp == 0 || now-payload.Exp > clockSkewTolerance {
-		return "", fmt.Errorf("peer token expired: now=%d exp=%d", now, payload.Exp)
-	}
-
-	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil {
-		return "", fmt.Errorf("invalid signature encoding: %w", err)
-	}
-	signingInput := parts[0] + "." + parts[1]
-	recoveredAddr, err := v.recoverAddressFromInput(signingInput, signature)
-	if err != nil {
-		return "", fmt.Errorf("peer signature recovery failed: %w", err)
 	}
 	if err := v.checkPeerSigner(recoveredAddr); err != nil {
 		return "", err
@@ -508,4 +466,78 @@ func (v *EthValidator) ValidatePeerLogin(token, expectedAudience string) (string
 		"audience", payload.Aud,
 	)
 	return recoveredAddr, nil
+}
+
+// VerifyOwnPeerLogin checks that token is an unexpired peer-relay login
+// signed by signerAddress for an audience audienceOK accepts. It lets a proxy
+// recognise a peer login it minted itself (for example the inner credential
+// of a __route__ envelope its own rewriter emitted) without trusting any
+// other signer. An empty signerAddress refuses every token.
+func VerifyOwnPeerLogin(token, signerAddress string, audienceOK func(string) bool) error {
+	if strings.TrimSpace(signerAddress) == "" {
+		return errors.New("peer login refused: no local peer signer to compare against")
+	}
+	payload, recoveredAddr, err := parsePeerLogin(token)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(recoveredAddr, signerAddress) {
+		return fmt.Errorf("peer login signed by %s, not by this proxy's peer signer", recoveredAddr)
+	}
+	if audienceOK == nil || !audienceOK(payload.Aud) {
+		return fmt.Errorf("peer login audience %q does not match the route target", payload.Aud)
+	}
+	return nil
+}
+
+// parsePeerLogin verifies the shape, algorithm, purpose and validity window
+// of a compact peer-relay JWS and returns its payload with the recovered
+// signer address. It makes no trust decision about the signer or audience.
+func parsePeerLogin(token string) (JWSPeerPayload, string, error) {
+	parts := strings.Split(strings.Trim(token, "\"'"), ".")
+	if len(parts) != 3 {
+		return JWSPeerPayload{}, "", errors.New("invalid peer JWS format: expected 3 parts")
+	}
+
+	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return JWSPeerPayload{}, "", fmt.Errorf("invalid header encoding: %w", err)
+	}
+	var header JWSHeader
+	if err := json.Unmarshal(headerBytes, &header); err != nil {
+		return JWSPeerPayload{}, "", fmt.Errorf("invalid header JSON: %w", err)
+	}
+	if header.Alg != "ES256K" && header.Alg != "secp256k1" {
+		return JWSPeerPayload{}, "", fmt.Errorf("unsupported algorithm: %s", header.Alg)
+	}
+
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return JWSPeerPayload{}, "", fmt.Errorf("invalid payload encoding: %w", err)
+	}
+	var payload JWSPeerPayload
+	if err := json.Unmarshal(payloadBytes, &payload); err != nil {
+		return JWSPeerPayload{}, "", fmt.Errorf("invalid peer payload JSON: %w", err)
+	}
+	if payload.Purpose != PeerLoginPurpose {
+		return JWSPeerPayload{}, "", fmt.Errorf("unexpected purpose %q (want %q)", payload.Purpose, PeerLoginPurpose)
+	}
+	const clockSkewTolerance int64 = 5
+	now := time.Now().Unix()
+	if payload.Iat-now > clockSkewTolerance {
+		return JWSPeerPayload{}, "", errors.New("peer token issued in the future")
+	}
+	if payload.Exp == 0 || now-payload.Exp > clockSkewTolerance {
+		return JWSPeerPayload{}, "", fmt.Errorf("peer token expired: now=%d exp=%d", now, payload.Exp)
+	}
+
+	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		return JWSPeerPayload{}, "", fmt.Errorf("invalid signature encoding: %w", err)
+	}
+	recoveredAddr, err := recoverAddress(keccak256([]byte(parts[0]+"."+parts[1])), signature)
+	if err != nil {
+		return JWSPeerPayload{}, "", fmt.Errorf("peer signature recovery failed: %w", err)
+	}
+	return payload, recoveredAddr, nil
 }

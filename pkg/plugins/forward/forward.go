@@ -101,6 +101,9 @@ type Plugin struct {
 	// before endpoint TLS existed.
 	EndpointTLS *endpointtls.Config
 
+	// DialTimeout bounds each pivot dial; zero leaves only the context.
+	DialTimeout time.Duration
+
 	// dialPeer / rebindFn / localRebindFn are injectable for tests;
 	// production callers leave them nil and the plugin uses
 	// defaultDial / defaultRebind / defaultLocalRebind.
@@ -343,7 +346,7 @@ func (p *Plugin) pivotToPeer(ctx context.Context, sess chsession.Session, hello 
 // EndpointTLS is set, and constructs a chproto.Codec suitable for an
 // upstream-direction handshake.
 func (p *Plugin) defaultDial(ctx context.Context, addr string) (*chproto.Codec, error) {
-	conn, err := p.EndpointTLS.DialConn(ctx, addr, 0)
+	conn, err := p.EndpointTLS.DialConn(ctx, addr, p.DialTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("dial %s: %w", addr, err)
 	}

@@ -90,3 +90,75 @@ func TestSigner_OnQuery_FiresOnRoutedSession(t *testing.T) {
 		t.Errorf("Signer must inject %q on routed session", auth.AuthTokenSettingKey)
 	}
 }
+
+// TestSigner_OnQuery_StripsClientPrivilegeSettings pins housegate audit
+// F-8a027a4db0: the relay signature must not carry a client-supplied auth
+// token or privilege marker to the target.
+func TestSigner_OnQuery_StripsClientPrivilegeSettings(t *testing.T) {
+	signer := &stubSigner{}
+	p := &Signer{Signer: signer}
+
+	sess := newTestSession(t)
+	sess.State().SetRouteTarget("peer.internal:9001")
+
+	q := &chproto.Query{Body: "SELECT 1", Settings: []chproto.Setting{
+		{Key: auth.AuthTokenSettingKey, Value: "'client-jws'", Custom: true},
+		{Key: auth.MaintenanceSettingKey, Value: "1", Custom: true},
+		{Key: "sql_sentio_driver", Value: "1", Custom: true},
+		{Key: auth.PlatformOperatorSettingKey, Value: "true", Custom: true},
+		{Key: "max_threads", Value: "4"},
+	}}
+	original := q.Settings
+	qctx := &plugin.QueryContext{Session: sess, OriginalSQL: q.Body, Query: q}
+	if err := p.OnQuery(context.Background(), qctx); err != nil {
+		t.Fatalf("OnQuery: %v", err)
+	}
+
+	var tokens []string
+	var others []string
+	for _, s := range qctx.Query.Settings {
+		switch s.Key {
+		case auth.AuthTokenSettingKey:
+			tokens = append(tokens, s.Value)
+		default:
+			others = append(others, s.Key)
+		}
+	}
+	if len(tokens) != 1 || tokens[0] != "'stub-jws'" {
+		t.Fatalf("auth tokens = %v, want only the relay token", tokens)
+	}
+	if len(others) != 1 || others[0] != "max_threads" {
+		t.Fatalf("remaining settings = %v, want only max_threads", others)
+	}
+	if original[0].Key != auth.AuthTokenSettingKey {
+		t.Fatal("stripping must not rewrite the caller's settings slice in place")
+	}
+}
+
+// TestSigner_OnQuery_DoesNotSignPeerInnerRoute pins housegate audit
+// F-6bbe40d449: a route whose inner user is a __peer__ login carries no relay
+// token, since the target trusts the login and would skip auth anyway. A
+// token there would be a signature on caller-chosen SQL under the relay key.
+func TestSigner_OnQuery_DoesNotSignPeerInnerRoute(t *testing.T) {
+	signer := &stubSigner{}
+	p := &Signer{Signer: signer}
+
+	sess := newTestSession(t)
+	sess.State().SetRouteTarget("peer.internal:9001")
+	sess.State().SetRouteInnerPeer(true)
+
+	q := &chproto.Query{Body: "SELECT 1", Settings: []chproto.Setting{
+		{Key: auth.AuthTokenSettingKey, Value: "'client-jws'", Custom: true},
+		{Key: auth.MaintenanceSettingKey, Value: "1", Custom: true},
+	}}
+	qctx := &plugin.QueryContext{Session: sess, OriginalSQL: q.Body, Query: q}
+	if err := p.OnQuery(context.Background(), qctx); err != nil {
+		t.Fatalf("OnQuery: %v", err)
+	}
+	if signer.signCalls != 0 {
+		t.Fatalf("SignToken called %d times on a peer-inner route", signer.signCalls)
+	}
+	if len(qctx.Query.Settings) != 0 {
+		t.Fatalf("settings = %+v, want client token and marker stripped", qctx.Query.Settings)
+	}
+}

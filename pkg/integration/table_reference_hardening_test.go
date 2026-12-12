@@ -271,6 +271,7 @@ func TestTableReference_GuardRunsOnForwardedFromPeerSessions(t *testing.T) {
 	hostB := testenv.StartServerProxy(t, chEnv.Addr,
 		rewriterB,
 		authProxyConfig([]string{signer.Address()}, false),
+		registerPeerSigner(signer.Address()),
 		testenv.WithRelayKey(authTestKey1),
 		testenv.WithIndexerID(indexerB),
 		testenv.WithCredentialReplace(),

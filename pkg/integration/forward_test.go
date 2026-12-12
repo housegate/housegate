@@ -75,6 +75,7 @@ func TestForward_PivotToPeerAtHello(t *testing.T) {
 	proxyB := testenv.StartServerProxy(t, chEnv.Addr,
 		rewriterB,
 		authProxyConfig([]string{signerAddr}, false),
+		registerPeerSigner(signerAddr),
 		testenv.WithRelayKey(authTestKey1),
 		testenv.WithIndexerID(indexerB),
 		testenv.WithCredentialReplace(),

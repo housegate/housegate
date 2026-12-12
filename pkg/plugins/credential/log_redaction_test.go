@@ -65,6 +65,7 @@ func TestOnHello_NeverLogsPeerRelayToken(t *testing.T) {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
 	validator := auth.NewEthValidator([]string{signer.Address()}, time.Hour, true, false, "", nil)
+	validator.PeerSigners = testIndexerSigners{strings.ToLower(signer.Address()): true}
 	user, token, err := peer.SignPeerHello(signer, time.Minute, 5, nil)
 	if err != nil {
 		t.Fatalf("SignPeerHello: %v", err)

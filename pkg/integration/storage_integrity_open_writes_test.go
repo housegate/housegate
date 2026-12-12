@@ -489,9 +489,9 @@ func TestOpenWrites_AgentSwitchesToTheHostingIndexer(t *testing.T) {
 
 // §9.2 bullet 6: on the SI host, a peer-trusted statement that reads the
 // ordinary physical table of a governed table is refused by sipeerguard.
-// The internal listener pre-flags every session as peer-trusted and
-// non-forwarded, exactly like the measured remote() secondary query; the
-// test connects to it directly instead of driving a remote() loopback.
+// A peer login on the internal listener gives a peer-trusted, non-forwarded
+// session, exactly like the measured remote() secondary query; the test logs
+// in directly instead of driving a remote() loopback.
 func TestOpenWrites_PeerGuardRefusesGovernedPhysicalReads(t *testing.T) {
 	lib := requireNativeLib(t)
 	const phys = "phys_pg"
@@ -520,8 +520,9 @@ func TestOpenWrites_PeerGuardRefusesGovernedPhysicalReads(t *testing.T) {
 			cfg.StorageIntegrity.Enabled = &enabled
 		}),
 		func(_ *config.Config, opts *housegate.Options) { opts.StorageIntegrityTableState = state },
+		asPeerTestServer(t),
 	)
-	conn := openConnDB(t, internal, phys)
+	conn := openPeerConnDB(t, internal, phys)
 	err := conn.Exec(ctx, "SELECT count() AS `count()` FROM `"+phys+"`.`pgdb.t` AS `__table1`")
 	want := "storage_integrity: table pgdb.t is governed by storage integrity and must be read through its host indexer; connect with --database pgdb or USE pgdb"
 	if err == nil || !strings.Contains(err.Error(), "code: 392") || !strings.Contains(err.Error(), want) {

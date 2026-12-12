@@ -72,6 +72,10 @@ type SessionState struct {
 	Settings        map[string]chproto.Setting
 
 	RouteTarget string
+	// routeInnerPeer is set with RouteTarget when the route's inner user is
+	// a __peer__ login. The target then trusts that login and skips its own
+	// auth, so the relay must not sign the session's queries.
+	routeInnerPeer bool
 
 	// IsPeerTrusted is set by the credential plugin during OnHello when
 	// the inbound ClientHello.User carries the peer.Prefix marker and
@@ -98,7 +102,9 @@ type SessionState struct {
 
 	// IsInternalPort is true when the connection arrived on the server's
 	// internal-only listener. Used by Stripper to hard-reject __route__
-	// envelopes that have no business arriving from a peer.
+	// envelopes that have no business arriving from a peer, and by the
+	// credential plugin to refuse any hello that is not a valid __peer__
+	// login. It grants no trust by itself.
 	IsInternalPort bool
 
 	// IsForwarding is set by the forward plugin when the entire session is
@@ -342,6 +348,22 @@ func (s *SessionState) SetRouteTarget(addr string) {
 	s.mu.Lock()
 	s.RouteTarget = addr
 	s.mu.Unlock()
+}
+
+// SetRouteInnerPeer records whether the routed session's inner user is a
+// __peer__ login. Set by routeplugin.Stripper with the route target.
+func (s *SessionState) SetRouteInnerPeer(innerPeer bool) {
+	s.mu.Lock()
+	s.routeInnerPeer = innerPeer
+	s.mu.Unlock()
+}
+
+// RouteInnerPeer reports whether the routed session's inner user is a
+// __peer__ login.
+func (s *SessionState) RouteInnerPeer() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.routeInnerPeer
 }
 
 // GetRouteTarget returns the routed-session target address, or empty

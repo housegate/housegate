@@ -99,12 +99,12 @@ HOUSEGATE_AGE_IDENTITY_FILE=~/.housegate.age \
 | Key | 类型 | 必填 | 默认值 | 说明 |
 |-----|------|------|--------|------|
 | `listen` | string | 是 | `:9001` | native ClickHouse 协议的 TCP 监听地址（**external 端口** — agent 和本地 CH 的 `remote()` 回环都打在这里） |
-| `internal_listen` | string | 否 | `` (空) | 可选的第二个 TCP 监听端口，仅供其他 housegate 节点拨入。打在这里的 session 启动前就被预设为 `IsPeerTrusted=true` + `IsInternalPort=true`；auth 和 rewrite 自动跳过，`__route__` 信封直接拒绝。请通过防火墙 / SG 把它绑定到 peer-only 子网。详见 [Part 3](#part-3--多-proxy-路由原理)。|
+| `internal_listen` | string | 否 | `` (空) | 可选的第二个 TCP 监听端口，仅供其他 housegate 节点拨入。打在这里的 session 会被标记 `IsInternalPort=true`，且必须用合法的 `__peer__` 信封登录（普通 hello 直接拒绝）；登录校验通过后 auth 和 rewrite 才会跳过。`__route__` 信封直接拒绝。请通过防火墙 / SG 把它绑定到 peer-only 子网。详见 [Part 3](#part-3--多-proxy-路由原理)。|
 | `upstream` | string | 否 | `` (空) | 单 upstream 地址。设置 `shard` 时被忽略。空 + 没有 `shard` + 不是 agent ⇒ router-only server（每个 session 都通过 NetworkState 转发到 peer — 见 [§1.3](#13-router-only-server路由型-server)）。 |
 | `metrics_listen` | string | 否 | `:9091` | Prometheus metrics HTTP 地址。提供 `/metrics`（代理自身的计数器与 [`observability`](#observability) collector 采集的指标合并在同一次 scrape 中），并在启用时挂载带鉴权的 `/debug/pprof`。 |
 | `dial_timeout` | duration | 否 | `5s` | 连 upstream 的 dial 超时 |
-| `idle_timeout` | duration | 否 | `5m` | 客户端连接空闲超时 |
-| `max_connection_lifetime` | duration | 否 | `24h` | 单个客户端连接的硬性生命周期上限 |
+| `idle_timeout` | duration | 否 | `5m` | 没有查询在执行、且收发都已静默这么久的客户端连接会被关闭（执行中的查询不算空闲）。每个连接另有 `dial_timeout` + 30s 用于完成 hello 和 addendum |
+| `max_connection_lifetime` | duration | 否 | `24h` | 单个客户端连接的硬性生命周期上限，到点即关闭，执行中的查询也不例外 |
 | `shutdown_timeout` | duration | 否 | `30s` | SIGINT/SIGTERM 时的 graceful drain 时间预算 |
 | `stats_interval` | duration | 否 | `10s` | 周期性包统计日志间隔 |
 | `streaming_buf_size` | int | 否 | `131072` | 流式协议解析器 bufio 大小（字节） |
@@ -116,7 +116,7 @@ HOUSEGATE_AGE_IDENTITY_FILE=~/.housegate.age \
 
 | Key | 类型 | 必填 | 默认值 | 说明 |
 |-----|------|------|--------|------|
-| `relay_private_key_hex` | string | 否 | `` | 用于签 proxy-to-proxy（`__route__`）JWS token 的以太坊私钥。集群内所有 relay 应共用。对端必须信任它的地址：出现在对端的 `auth.allowed_addresses` 中，或者在该列表为空时是已注册的 indexer signer。 |
+| `relay_private_key_hex` | string | 否 | `` | 用于签 proxy-to-proxy（`__route__`）JWS token 的以太坊私钥。集群内所有 relay 应共用。对端必须信任它的地址：必须是对端 network state 中已注册的 indexer signer（对端配置了 `auth.allowed_addresses` 时还须在该列表中）。 |
 | `ckh_manager_config_path` | string | 是（relay） | `` | 旧版 ClickHouseManager 配置路径；SQL rewriter 解析 table mapping 时需要 |
 | `credential_replace_enabled` | bool | 否 | `true` | 转发到 upstream 前用运维管理的凭证替换客户端 ClickHouse 凭证 |
 | `redis_default_addr` | string | 否 | `` | 当某个特性 section 自己的 `redis_addr` 留空时使用的 Redis 兜底地址 |
@@ -126,7 +126,7 @@ HOUSEGATE_AGE_IDENTITY_FILE=~/.housegate.age \
 | Key | 类型 | 必填 | 默认值 | 说明 |
 |-----|------|------|--------|------|
 | `auth.enabled` | bool | 否 | `false` | 对每条 query 启用 JWS 校验 |
-| `auth.allowed_addresses` | []string | 否 | `[]` | 允许的小写 `0x…` 地址，查询和 proxy-to-proxy（`__peer__`）登录共用。空 = 任意通过签名校验的签名者都可以查询；此时 proxy-to-proxy 登录只接受已注册的 indexer signer，network state 给不出 indexer signer 时一律拒绝 |
+| `auth.allowed_addresses` | []string | 否 | `[]` | 允许查询的小写 `0x…` 签名地址。空 = 任意通过签名校验的签名者都可以查询。proxy-to-proxy（`__peer__`）登录只接受已注册的 indexer signer，network state 给不出 indexer signer 时一律拒绝；非空列表只会进一步限制哪些 indexer signer 能以 peer 身份登录，绝不会把非 indexer 的钱包当作 peer 放行 |
 | `auth.max_token_age` | duration | 否 | `1m` | JWS `iat` claim 的最大年龄 |
 | `auth.allow_no_auth` | bool | 否 | `false` | 放行未签名的 query（用于灰度切换） |
 | `auth.writer_predicate` | string | 否 | `contract` | INSERT/CREATE/DROP 及其他 Write 位语句如何鉴权：`contract` 使用宿主的 `isDatabaseWriter`（没有 address(0) 的 Write 通配；indexer signer 算 writer）；`bitmap` 检查账户自己存储的 bitmap；两种模式下 address(0) 的授权都只贡献它所隐含的 Read（housegate/housegate#346）。对不支持 `WriterAccess` 的 registry，启动时会拒绝 `contract`。 |
@@ -602,8 +602,8 @@ if err := p.Run(ctx); err != nil { return err }
    │                        │           │         │                            │
    │  internal 端口  :9101  │           │         │                            │
    │   （仅 peer，          │           │         │                            │
-   │    session 进入时       │           │         │                            │
-   │    预设为 peer-trusted）│           │         │                            │
+   │    必须先完成          │           │         │                            │
+   │    __peer__ 登录）     │           │         │                            │
    │                        │           │         │                            │
    │   ClickHouse A ◄───────┘           │         │   ClickHouse B             │
    └─────────────────┬──────────────────┘         └────────────────────────────┘
@@ -614,29 +614,29 @@ if err := p.Run(ctx); err != nil { return err }
                 ── 用 __peer__ 信封 + relay JWS 重新做一次 hello ──►
                                                               │
                                                               ▼
-                                             B 的 internal 端口预设
-                                             IsPeerTrusted；auth + rewrite
-                                             跳过；其余 plugin 正常运行。
+                                             B 的 internal 端口校验 __peer__
+                                             登录后置 IsPeerTrusted；auth +
+                                             rewrite 跳过；其余正常运行。
 ```
 
 架构层不变量：**ClickHouse 实例只跟自己同位的 housegate 建 TCP，永远不直连其它 shard 的 CH 或别的 housegate。** 跨 shard 的 `remote()` 一律先回环到本地 housegate；网络层 ACL（防火墙 / SG）必须硬性阻止 CH 触达任何其他 housegate 或任何 peer 的 internal 端口。
 
 ## Server 的双监听端口（external / internal）
 
-配置了 `internal_listen` 时，[`buildServer`](build.go) 会在该地址绑定第二个 `*proxy.Server`。第二个 listener 注入了一个 `PreflagSession` 回调，会在 OnHello 之前就把每个进来的 session 标记成 `IsPeerTrusted=true` + `IsInternalPort=true`，于是 peer-trust-aware 的插件（auth、rewrite、commitgate）会自动跳过自己。两个 listener 共享同一套插件链，**只有这一处预设标记不同**。
+配置了 `internal_listen` 时，[`buildServer`](build.go) 会在该地址绑定第二个 `*proxy.Server`。第二个 listener 注入了一个 `PreflagSession` 回调，会在 OnHello 之前把每个进来的 session 标记成 `IsInternalPort=true`。这个标记本身不授予任何信任：`credential.Plugin` 会拒绝 internal 端口上任何不是合法 `__peer__` 登录的 hello，只有校验通过的登录才会置 `IsPeerTrusted`，之后 peer-trust-aware 的插件（auth、rewrite、commitgate）才会跳过自己。两个 listener 共享同一套插件链，**只有这一处预设标记不同**。
 
 | 维度 | external 端口（`listen`） | internal 端口（`internal_listen`） |
 |---|---|---|
 | 谁能拨进来 | agent、本地 CH 的 `remote()` 回环 | 仅其它 housegate（靠防火墙强制） |
-| Session 预设状态 | 无 | `IsPeerTrusted = true`、`IsInternalPort = true` |
+| Session 预设状态 | 无 | `IsInternalPort = true`（`__peer__` 登录校验通过前不授予信任） |
 | `__route__` 信封 | 接受（loopback 路径） | **拒绝**（`routeplugin.Stripper` 直接关闭，避免转发环） |
-| `__peer__` 信封 | 出现时接受 | 接受（验证发起 peer 的 JWS） |
+| `__peer__` 信封 | 出现时接受 | **必须**（验证发起 peer 的 JWS；普通 hello 直接拒绝） |
 | `auth` 插件 | 运行（验证 agent JWS） | 跳过（`PeerTrustAware.RunOnPeerTrust=false`） |
 | `forward-decision` | 运行 | 不适用（internal 端口不再向外转发） |
 | `rewrite`、`commitgate` | 运行 | 跳过（peer-trust 主动 opt-out） |
 | `metrics`、`usage`、`concurrency`、`sessionstate` | 运行 | 运行 |
 
-即便网络层已经做了隔离，internal 端口仍然会校验 `__peer__` JWS — JWS 提供了"是谁在调我"的密码学证明，用于审计与 metrics 打标。
+即便网络层理应已经做了隔离，internal 端口仍然要求并校验 `__peer__` JWS：能连上端口不代表任何身份，JWS 是对方为已注册 indexer 的唯一证明，同时也用于审计与 metrics 打标。
 
 ## forward-decision 插件
 

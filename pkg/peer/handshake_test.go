@@ -28,6 +28,7 @@ func TestSignPeerHello_WithSigner_BuildsPeerEnvelope(t *testing.T) {
 	}
 
 	validator := auth.NewEthValidator([]string{signer.Address()}, time.Hour, true, false, "", nil)
+	validator.PeerSigners = indexerSignerSet{strings.ToLower(signer.Address()): true}
 	addr, err := validator.ValidatePeerLogin(password, "42")
 	if err != nil {
 		t.Fatalf("validator rejected token meant for indexer 42: %v", err)
@@ -124,3 +125,8 @@ func (e *missingCredError) Error() string {
 
 // Compile-time guard: stubCredentialProvider must satisfy credentials.CredentialProvider.
 var _ credentials.CredentialProvider = stubCredentialProvider{}
+
+// indexerSignerSet is a fixed auth.IndexerSignerSet for tests.
+type indexerSignerSet map[string]bool
+
+func (s indexerSignerSet) IsIndexerSigner(address string) bool { return s[strings.ToLower(address)] }

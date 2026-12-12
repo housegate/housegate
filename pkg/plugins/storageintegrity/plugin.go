@@ -495,7 +495,11 @@ func (p *Plugin) OnClientDataStrict(ctx context.Context, qctx *plugin.QueryConte
 	defer p.mu.Unlock()
 	id := qctx.Session.ID()
 	state := p.active[id]
-	if state == nil || state.admission.Kind != KindInsert {
+	// Payload belongs only to the admission of this very statement.
+	if state == nil || (qctx.Query != nil && state.admission.StatementID != strings.TrimSpace(qctx.Query.ID)) {
+		return p.missingAdmission(qctx)
+	}
+	if state.admission.Kind != KindInsert {
 		return nil
 	}
 	nextLen := uint64(state.payload.Len()) + uint64(len(raw))
@@ -506,6 +510,23 @@ func (p *Plugin) OnClientDataStrict(ctx context.Context, qctx *plugin.QueryConte
 	}
 	_, _ = state.payload.Write(raw)
 	return nil
+}
+
+// missingAdmission decides what a strict input hook does when the query has
+// no admission in p.active. A query this plugin claimed (OnQuery set
+// SuppressUpstreamExecution, which only this plugin does) has its rows
+// withheld from ClickHouse, so letting it finish without the admission would
+// acknowledge a write that was never submitted. Such a query fails closed; any
+// other query was never this plugin's and passes.
+func (p *Plugin) missingAdmission(qctx *plugin.QueryContext) error {
+	if p.admissionConsumer == nil || !qctx.SuppressUpstreamExecution {
+		return nil
+	}
+	queryID := ""
+	if qctx.Query != nil {
+		queryID = strings.TrimSpace(qctx.Query.ID)
+	}
+	return fmt.Errorf("storage_integrity admission for query %q is no longer tracked; refusing to acknowledge the write", queryID)
 }
 
 func (p *Plugin) ClientDataReadLimit(qctx *plugin.QueryContext) (uint64, bool) {
@@ -555,7 +576,7 @@ func (p *Plugin) OnQueryInputCompleteStrict(ctx context.Context, qctx *plugin.Qu
 	state := p.active[id]
 	if state == nil || state.admission.StatementID != strings.TrimSpace(qctx.Query.ID) {
 		p.mu.Unlock()
-		return nil
+		return p.missingAdmission(qctx)
 	}
 	state.complete = true
 	delete(p.active, id)

@@ -1,6 +1,7 @@
 package chproto
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/ClickHouse/ch-go/proto"
@@ -220,10 +221,40 @@ func decodeUVarInt(b []byte) (val uint64, n int, ok bool) {
 
 // decodeClientHello reads a ClientHello body from the Codec's proto.Reader.
 // The caller must have already consumed the type VarUInt from the wire.
+//
+// It mirrors ch-go's proto.ClientHello.Decode field for field, but reads each
+// string through the codec's bounded reader: the hello is the first thing an
+// unauthenticated peer sends, so no declared length may allocate beyond the
+// packet limit.
 func (c *Codec) decodeClientHello() (*ClientHello, error) {
 	h := &proto.ClientHello{}
-	if err := h.Decode(c.r); err != nil {
-		return nil, fmt.Errorf("%w: client hello: %v", ErrDecode, err)
+	fail := func(field string, err error) (*ClientHello, error) {
+		if errors.Is(err, ErrPacketTooLarge) {
+			return nil, fmt.Errorf("client hello %s: %w", field, err)
+		}
+		return nil, fmt.Errorf("%w: client hello: %s: %v", ErrDecode, field, err)
+	}
+	var err error
+	if h.Name, err = c.str(); err != nil {
+		return fail("name", err)
+	}
+	if h.Major, err = c.r.Int(); err != nil {
+		return fail("major", err)
+	}
+	if h.Minor, err = c.r.Int(); err != nil {
+		return fail("minor", err)
+	}
+	if h.ProtocolVersion, err = c.r.Int(); err != nil {
+		return fail("protocol version", err)
+	}
+	if h.Database, err = c.str(); err != nil {
+		return fail("database", err)
+	}
+	if h.User, err = c.str(); err != nil {
+		return fail("user", err)
+	}
+	if h.Password, err = c.str(); err != nil {
+		return fail("password", err)
 	}
 	return h, nil
 }

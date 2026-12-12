@@ -24,6 +24,10 @@ func TestProxy_Run_ReplicationProxyForwardsLocalFakeUpstreams(t *testing.T) {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
 	peerValidator := auth.NewEthValidator([]string{peerSigner.Address()}, time.Minute, true, false, "", nil)
+	// A peer login must come from a registered indexer signer.
+	netState := network.NewInMemoryNetworkState()
+	netState.IndexerInfos[1001] = network.IndexerInfo{IndexerId: 1001, Signer: peerSigner.Address()}
+	peerValidator.PeerSigners = netState
 	localInterserver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			t.Errorf("local method=%s, want GET", r.Method)
@@ -71,7 +75,7 @@ func TestProxy_Run_ReplicationProxyForwardsLocalFakeUpstreams(t *testing.T) {
 
 	p, err := New(Options{
 		Config:       cfg,
-		NetworkState: network.NewInMemoryNetworkState(),
+		NetworkState: netState,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

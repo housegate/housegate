@@ -86,6 +86,58 @@ func peerSignersFor(reg registry.Registry) auth.IndexerSignerSet {
 	return signers
 }
 
+// routeRelaySigner picks the key routeplugin.Signer signs routed queries
+// with. Only routes authenticated by a static credential are signed (a
+// __peer__ route needs no token), and those exist only without a peer signer.
+// A host-injected Options.Signer is the co-located indexer's key, which also
+// unlocks SQL_sentio_maintenance / SQL_sentio_driver on this proxy, so it never
+// signs routed queries: anyone who can open such a route (whoever knows the
+// target's static credential) could otherwise have it sign SQL of their choice
+// and replay the token here with a privilege marker. Such a host should inject
+// a Signer that also implements auth.PeerSigner.
+func routeRelaySigner(injected auth.Signer, relaySigner auth.Signer, peerSigner auth.PeerSigner) auth.Signer {
+	if injected != nil && peerSigner == nil {
+		log.Warnw("routed queries are not relay-signed: the injected Options.Signer carries the indexer's maintenance privilege and does not implement auth.PeerSigner")
+		return nil
+	}
+	return relaySigner
+}
+
+// clientHandshakeGrace is how long a client gets to finish its hello and
+// addendum on top of the upstream dial the handshake waits for.
+const clientHandshakeGrace = 30 * time.Second
+
+// clientConnLimits bounds every client connection of a listener: idle_timeout
+// and max_connection_lifetime from the config, and a handshake deadline so a
+// connection that never completes its hello cannot hold a goroutine or an
+// upstream slot for the full idle timeout.
+func clientConnLimits(cfg *config.Config) proxy.ConnLimits {
+	return proxy.ConnLimits{
+		HandshakeTimeout: clientHandshakeGrace + cfg.DialTimeout.Duration,
+		IdleTimeout:      cfg.IdleTimeout.Duration,
+		MaxLifetime:      cfg.MaxConnectionLifetime.Duration,
+	}
+}
+
+// routeStripper builds the __route__ gate. A route is admitted only when this
+// proxy could have emitted it: a peer envelope must carry a login signed by
+// this proxy's own peer signer, and the target must not be this proxy's own
+// indexer. The self check runs only when this proxy knows its indexer id
+// (injected or configured); the signer pin applies regardless.
+func routeStripper(reg registry.Registry, creds credentials.CredentialProvider, peerSigner auth.PeerSigner, getIndexerID func() uint64, configuredIndexerID uint64) routeplugin.Stripper {
+	s := routeplugin.Stripper{Topology: routeTopology(reg), Credentials: creds}
+	if peerSigner != nil {
+		s.SelfPeerAddress = peerSigner.Address()
+	}
+	switch {
+	case getIndexerID != nil:
+		s.SelfIndexerID = getIndexerID
+	case configuredIndexerID != 0:
+		s.SelfIndexerID = func() uint64 { return configuredIndexerID }
+	}
+	return s
+}
+
 func loadNetworkState(cfg *config.Config, rf *redisFactory) (registry.Registry, error) {
 	if cfg.NetworkState.IsYAMLSource() {
 		yamlState, err := network.LoadNetworkStateFromYAML(cfg.NetworkState.Source)
@@ -531,15 +583,15 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		return nil, err
 	}
 	// A peer-relay login makes this proxy skip its own auth and rewrite, so
-	// the validator has to tell a peer from a stranger. A configured
-	// allowlist decides that by itself. Without one, only the registry's
-	// indexer signers can, and a registry that does not expose them leaves
-	// every peer login refused. An injected Options.Validator is the
-	// embedder's and is used as-is.
+	// the validator has to tell a peer from a stranger. Only the registry's
+	// indexer signers can: auth.allowed_addresses is the client query
+	// allowlist and only narrows them, and a registry that does not expose
+	// them leaves every peer login refused. An injected Options.Validator is
+	// the embedder's and is used as-is.
 	if ev, ok := validator.(*auth.EthValidator); ok && opts.Validator == nil {
 		ev.PeerSigners = peerSignersFor(reg)
-		if len(cfg.Auth.AllowedAddresses) == 0 && ev.PeerSigners == nil {
-			log.Warnw("peer-relay logins are refused: auth.allowed_addresses is empty and the network state does not implement registry.IndexerSigners")
+		if ev.PeerSigners == nil {
+			log.Warnw("peer-relay logins are refused: the network state does not implement registry.IndexerSigners")
 		}
 	}
 	// InMemoryNetworkState (YAML fixtures, dev mode) carries enough
@@ -755,8 +807,10 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 	// Peer validator runs at OnHello: when an inbound ClientHello
 	// carries a peer-relay envelope (__peer__|<addr>), the credential
 	// plugin verifies the JWS in the password against this validator.
-	// We reuse the EthValidator built for the SQL-binding path — the
-	// allowlist is the same set of trusted peers in both cases.
+	// We reuse the EthValidator built for the SQL-binding path; its
+	// peer check (ValidatePeerLogin) admits only registered indexer
+	// signers, never a client wallet that is merely on the query
+	// allowlist.
 	var peerValidator auth.PeerValidator
 	if pv, ok := validator.(auth.PeerValidator); ok {
 		peerValidator = pv
@@ -946,6 +1000,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		LocalDialer:      localDialer,
 		PhysicalDatabase: cfg.Rewriter.PhysicalDatabase,
 		EndpointTLS:      peerTLS,
+		DialTimeout:      cfg.DialTimeout.Duration,
 	}
 	if siOptions.Enabled {
 		// Spec 2026-10-14 §11: a hello or USE of a database this host serves
@@ -1133,7 +1188,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 	}
 
 	queryPlugins = append(queryPlugins,
-		&routeplugin.Signer{Signer: relaySigner, Observer: obs},
+		&routeplugin.Signer{Signer: routeRelaySigner(opts.Signer, relaySigner, peerSigner), Observer: obs},
 		metrics,
 	)
 
@@ -1153,7 +1208,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		// Stripper refuses any route whose target is not an advertised peer
 		// housegate or whose inner user is not one this proxy emits: a
 		// routed session skips credential replacement and auth.
-		routeplugin.Stripper{Topology: routeTopology(reg), Credentials: credProvider},
+		routeStripper(reg, credProvider, peerSigner, opts.GetIndexerId, cfg.IndexerID),
 		&credential.Plugin{
 			Provider:         credProvider,
 			PeerValidator:    peerValidator,
@@ -1236,6 +1291,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 
 	srv := proxy.NewServerWithObserver(chain, dialer, obs)
 	srv.ShutdownTimeout = cfg.ShutdownTimeout.Duration
+	srv.Limits = clientConnLimits(cfg)
 
 	listeners := []serverListener{
 		{Runner: &proxyServerRunner{server: srv}, ListenAddr: cfg.Listen, Label: "external"},
@@ -1244,8 +1300,12 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 	if cfg.InternalListen != "" {
 		internalSrv := proxy.NewServerWithObserver(chain, dialer, obs)
 		internalSrv.ShutdownTimeout = cfg.ShutdownTimeout.Duration
+		internalSrv.Limits = clientConnLimits(cfg)
+		// The internal port is for peer housegates only, but reaching it
+		// proves nothing: only the listener is marked here, and
+		// credential.Plugin refuses any hello on it that is not a valid
+		// __peer__ login. Peer trust comes from that login alone.
 		internalSrv.PreflagSession = func(st *chsession.SessionState) {
-			st.IsPeerTrusted = true
 			st.IsInternalPort = true
 		}
 		listeners = append(listeners, serverListener{
@@ -1637,6 +1697,7 @@ func buildAgentWithBuilders(
 
 	srv := proxy.NewServerWithObserver(chain, dialer, obs)
 	srv.ShutdownTimeout = cfg.ShutdownTimeout.Duration
+	srv.Limits = clientConnLimits(cfg)
 	failover, err := buildAgentReplicaFailover(opts, rf)
 	if err != nil {
 		return nil, err

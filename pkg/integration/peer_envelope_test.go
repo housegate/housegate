@@ -105,13 +105,12 @@ func TestPeerEnvelope_EmptyAllowlistAdmitsOnlyRegisteredIndexerSigners(t *testin
 // cross-indexer rewriter remote() emission.
 //
 // We connect to the *external* port (not internal_listen) on purpose:
-// the internal port pre-flags every session as peer-trusted, so a
-// successful query there would also succeed without any envelope
-// processing. External-port success is the load-bearing signal that
-// the credential plugin's __peer__ branch actually fired.
+// the external port is where a plain client lands, so success there is
+// the load-bearing signal that the credential plugin's __peer__ branch
+// actually fired.
 func TestPeerEnvelope_BypassesAuthAndCommitgate(t *testing.T) {
-	// The peer signer's address must be in AllowedAddresses so
-	// EthValidator.ValidatePeerLogin clears the recovered signer.
+	// The peer signer must be a registered indexer signer (and, with an
+	// allowlist configured, also on it) for ValidatePeerLogin to clear it.
 	peerSigner, err := auth.NewRelaySigner(authTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
@@ -126,6 +125,7 @@ func TestPeerEnvelope_BypassesAuthAndCommitgate(t *testing.T) {
 
 	server := testenv.StartServerProxy(t, chEnv.Addr,
 		authProxyConfig([]string{peerSigner.Address()}, false),
+		registerPeerSigner(peerSigner.Address()),
 		// Credential replace path: after the credential plugin strips
 		// the __peer__ envelope it sets hello.User = "" so the
 		// envelope cannot leak through to CH. The provider then

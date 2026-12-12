@@ -20,6 +20,7 @@ go_library(
 go_test(
     name = "replicationproxy_test",
     srcs = [
+        "indexer_signers_test.go",
         "interserver_egress_test.go",
         "interserver_headerless_test.go",
         "interserver_inbound_test.go",
