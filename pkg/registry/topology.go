@@ -66,15 +66,11 @@ type Topology interface {
 	AllIndexers() map[uint64]ProxyAddress
 }
 
-// IndexerSigners is implemented by a registry that knows the registered signer
-// address of each indexer. It is optional: a server with an empty
-// auth.allowed_addresses needs it to accept peer-relay logins, because there
-// the signer of a peer login must be a registered indexer signer. A registry
-// without it leaves such a server refusing every peer login.
+// IndexerSigners authorizes privileged peer sessions. Returning true allows
+// the caller to skip local query checks. Permissionless topology membership
+// alone must never authorize a peer. The client allowlist only narrows access.
 type IndexerSigners interface {
-	// IsIndexerSigner reports whether address (0x-prefixed, any case) is
-	// the registered signer of a known indexer. An empty or all-zeros
-	// address is never one. A lookup that fails reports false.
+	// IsIndexerSigner reports whether this signer is trusted for raw peer SQL.
 	IsIndexerSigner(address string) bool
 }
 

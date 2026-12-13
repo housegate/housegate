@@ -16,8 +16,11 @@ func TestRpcNetworkState_IsIndexerSigner(t *testing.T) {
 		},
 	})
 
-	if !rpc.IsIndexerSigner("0x00000000000000000000000000000000000000aa") {
-		t.Error("registered indexer signer not recognised")
+	if got := len(rpc.AllIndexers()); got != 2 {
+		t.Fatalf("expected both routing entries, got %d", got)
+	}
+	if rpc.IsIndexerSigner("0x00000000000000000000000000000000000000aa") {
+		t.Error("registration granted a privileged peer login")
 	}
 	if rpc.IsIndexerSigner("0x00000000000000000000000000000000000000bb") {
 		t.Error("unregistered address recognised as an indexer signer")
