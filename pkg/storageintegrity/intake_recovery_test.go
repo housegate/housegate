@@ -638,3 +638,57 @@ func TestRestorePendingThenDrainPending(t *testing.T) {
 		}
 	}
 }
+
+func TestOversizeMetadataRejectedBeforeJournal(t *testing.T) {
+	ctx := context.Background()
+	journal, err := NewFileIntakeJournal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	orch := NewOrchestrator(panicSubmitter{t: t}, newLookupRecordingPreparer(boundSource()), OrchestratorConfig{ExpectedSource: "snode-A", Journal: journal})
+	for _, field := range []string{"id", "sql", "jws"} {
+		adm := admissionFixture()
+		switch field {
+		case "id":
+			adm.StatementID += strings.Repeat("x", 129)
+		case "sql":
+			adm.SQL = strings.Repeat("x", MaxStatementSQLBytes+1)
+		case "jws":
+			adm.UserJWS = strings.Repeat("x", MaxStatementJWSBytes+1)
+		}
+		if _, err := orch.Orchestrate(ctx, adm); err == nil {
+			t.Fatalf("accepted oversized %s", field)
+		}
+	}
+	if records, err := journal.ListIntakeRecords(ctx); err != nil || len(records) != 0 {
+		t.Fatalf("records=%d err=%v", len(records), err)
+	}
+}
+
+func TestRecoverOversizeLegacyNonce(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	journal, err := NewFileIntakeJournal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	adm := admissionFixture()
+	adm.StatementID += strings.Repeat("x", 129)
+	env, err := envelopeFromAdmission(adm, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared := boundSource()
+	prepared.StatementID = adm.StatementID
+	if err := journal.SaveIntakeRecord(ctx, IntakeJournalRecord{StatementID: adm.StatementID, Source: "snode-A", FrontierOrdinal: 1, Env: env, Admission: adm, Stage: LifecycleUnsafeWritten, Prepared: prepared, HasPrepared: true}); err != nil {
+		t.Fatal(err)
+	}
+	q := &countingQuerier{submitStatus: SubmitOutcome{Category: OutcomeUnspecified}}
+	orch := NewOrchestratorWithQuerier(panicSubmitter{t: t}, newLookupRecordingPreparer(prepared), q, OrchestratorConfig{ExpectedSource: "snode-A", Journal: journal})
+	if err := orch.RecoverPending(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok, err := journal.LoadIntakeRecord(ctx, adm.StatementID); err != nil || !ok || !rec.IsTerminal || rec.Stage != LifecycleCleaned || q.submitQueries != 1 {
+		t.Fatalf("terminal=%v stage=%q queries=%d err=%v", rec.IsTerminal, rec.Stage, q.submitQueries, err)
+	}
+}

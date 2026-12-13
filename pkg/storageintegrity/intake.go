@@ -131,11 +131,28 @@ type StatementEnvelope struct {
 	RowIDProfileID  string
 }
 
+// Bound the untrusted metadata independently of the native payload budget.
+// The arbiter receives the SQL and JWS inline, even for a tiny payload.
+const (
+	MaxStatementSQLBytes = 1 << 20
+	MaxStatementJWSBytes = 64 << 10
+)
+
 // EnvelopeFromAdmission builds the source statement envelope from a completed
 // admission. It is a pure HouseGate-local derivation and does not depend on the
 // companion seam. An INSERT admission without a captured payload, or an
 // admission without a statement id or target table, is rejected fail closed.
 func EnvelopeFromAdmission(adm AdmissionRecord) (StatementEnvelope, error) {
+	return envelopeFromAdmission(adm, false)
+}
+
+func envelopeFromAdmission(adm AdmissionRecord, recovering bool) (StatementEnvelope, error) {
+	if !recovering && (len(adm.SQL) > MaxStatementSQLBytes || len(adm.UserJWS) > MaxStatementJWSBytes) {
+		return StatementEnvelope{}, errors.New("intake: SQL or user JWS exceeds byte limit")
+	}
+	if !recovering && len(adm.StatementID) > maxStatementIDBytes {
+		return StatementEnvelope{}, errors.New("intake: statement id exceeds byte limit")
+	}
 	if adm.StatementID == "" {
 		return StatementEnvelope{}, fmt.Errorf("intake: admission has no statement id")
 	}
@@ -176,7 +193,7 @@ func EnvelopeFromAdmission(adm AdmissionRecord) (StatementEnvelope, error) {
 	if adm.RowIDProfileID != payloadexec.RowIDProfileID {
 		return StatementEnvelope{}, fmt.Errorf("intake: admission %s row_id_profile_id %q, want %q", adm.StatementID, adm.RowIDProfileID, payloadexec.RowIDProfileID)
 	}
-	stmtID, err := ParseStatementID(adm.StatementID)
+	stmtID, err := parseStatementID(adm.StatementID, recovering)
 	if err != nil {
 		return StatementEnvelope{}, fmt.Errorf("intake: admission %s invalid statement id: %w", adm.StatementID, err)
 	}
@@ -874,10 +891,14 @@ func zeroCandidateTerminal(terminal, hasPrepared bool, prepared PreparedLocalRes
 // abort that must be retried); protocol outcomes (retryable/unknown/terminal)
 // are carried in the IntakeResult with Ack2 == false.
 func (o *Orchestrator) Orchestrate(ctx context.Context, adm AdmissionRecord) (IntakeResult, error) {
+	return o.orchestrate(ctx, adm, false)
+}
+
+func (o *Orchestrator) orchestrate(ctx context.Context, adm AdmissionRecord, recovering bool) (IntakeResult, error) {
 	if err := ctx.Err(); err != nil {
 		return IntakeResult{}, err
 	}
-	env, err := EnvelopeFromAdmission(adm)
+	env, err := envelopeFromAdmission(adm, recovering)
 	if err != nil {
 		return IntakeResult{}, err
 	}
@@ -909,6 +930,10 @@ func (o *Orchestrator) Orchestrate(ctx context.Context, adm AdmissionRecord) (In
 			rec.requirePreparedLookup = needsPreparedLookupAfterRestart(rec)
 			o.records[env.StatementID] = rec
 		}
+	}
+	if rec == nil && recovering {
+		o.mu.Unlock()
+		return IntakeResult{}, errors.New("intake: recovery requires a durable admission")
 	}
 	if rec == nil {
 		source := o.frontierKey()
@@ -1078,7 +1103,21 @@ func (o *Orchestrator) run(ctx context.Context, env StatementEnvelope, adm Admis
 				hasPrepared = true
 			}
 		}
-		if hasPrepared {
+		// Old journals may carry metadata that new admissions reject. Avoid
+		// preparing or resubmitting it. Resolve the previous outcome first,
+		// preserving the candidate when the arbiter already sequenced it.
+		if _, idErr := ParseStatementID(env.StatementID); idErr != nil || len(env.SQL) > MaxStatementSQLBytes || len(env.UserJWS) > MaxStatementJWSBytes {
+			if o.querier == nil {
+				return o.resultFor(rec), errors.New("intake: legacy metadata requires a status query")
+			}
+			submit = o.resolveSubmitRefusal(ctx, env.StatementID, SubmitOutcome{Category: OutcomeTerminalReject, Reason: "legacy statement exceeds metadata limits"})
+			if !hasPrepared {
+				if submit.Category.RequiresAbort() {
+					return o.abortKnownUnwrittenTerminal(ctx, o.resultFor(rec), rec, submit, submit.Reason)
+				}
+				return o.resultFor(rec), errors.New("intake: cannot resolve legacy statement without a prepared candidate")
+			}
+		} else if hasPrepared {
 			// A prior submit was retryable/unknown or errored: converge only the
 			// submit; never re-run the unsafe write. If the prior outcome was
 			// indeterminate and a querier is wired, query submit status first so an
@@ -1178,8 +1217,9 @@ func (o *Orchestrator) prepareAndSubmit(ctx context.Context, env StatementEnvelo
 }
 
 // submitStatement is the submitter's SubmitStatement, except that it does not
-// let an Arbiter freshness refusal stand for a statement the Arbiter already
-// sequenced. That refusal (ArbiterStaleStatementTokenReason) only says the
+// let a size or freshness refusal stand for a statement the Arbiter already
+// sequenced. A response can itself be oversized, or the request limit may
+// have changed since a lost answer. A freshness refusal only says the
 // user JWS is now older than max_statement_age, which every resubmit of a
 // statement whose first answer was lost reaches eventually, for example a
 // source's durable recovery after a restart. Treating it as terminal would
@@ -1191,22 +1231,30 @@ func (o *Orchestrator) prepareAndSubmit(ctx context.Context, env StatementEnvelo
 // frontier until a later attempt can query. Every other outcome is returned unchanged.
 func (o *Orchestrator) submitStatement(ctx context.Context, env StatementEnvelope) (SubmitOutcome, error) {
 	submit, err := o.submitter.SubmitStatement(ctx, env)
-	if err != nil || o.querier == nil || submit.Category != OutcomeTerminalReject || submit.Reason != ArbiterStaleStatementTokenReason {
+	if err == nil && submit.Category == OutcomeTerminalReject && statementSizeRefusal(submit.Reason) && o.querier == nil {
+		// A size error alone does not prove which direction failed.
+		return SubmitOutcome{Category: OutcomeUnknown, Reason: submit.Reason}, nil
+	}
+	if err != nil || o.querier == nil || submit.Category != OutcomeTerminalReject || (submit.Reason != ArbiterStaleStatementTokenReason && !statementSizeRefusal(submit.Reason)) {
 		return submit, err
 	}
-	queried, qerr := o.querier.QuerySubmitStatus(ctx, env.StatementID)
+	return o.resolveSubmitRefusal(ctx, env.StatementID, submit), nil
+}
+
+func (o *Orchestrator) resolveSubmitRefusal(ctx context.Context, statementID string, submit SubmitOutcome) SubmitOutcome {
+	queried, qerr := o.querier.QuerySubmitStatus(ctx, statementID)
 	if qerr != nil {
-		return SubmitOutcome{Category: OutcomeUnknown, Reason: fmt.Sprintf("%s; statement status unresolved: %v", submit.Reason, qerr)}, nil
+		return SubmitOutcome{Category: OutcomeUnknown, Reason: fmt.Sprintf("%s; statement status unresolved: %v", submit.Reason, qerr)}
 	}
 	switch {
 	case classifyQueryConvergence(queried.Category) == convergeForward:
-		return queried, nil
+		return queried
 	case queried.Category == OutcomeUnspecified, queried.Category == OutcomeTerminalReject:
 		// Not found (or authoritatively rejected): the refusal stands.
-		return submit, nil
+		return submit
 	default:
 		// A transient answer (Retryable / Unknown) leaves sequencing unresolved.
-		return SubmitOutcome{Category: OutcomeUnknown, Reason: fmt.Sprintf("%s; statement status unresolved: %s", submit.Reason, firstNonEmpty(queried.Reason, "transient status answer"))}, nil
+		return SubmitOutcome{Category: OutcomeUnknown, Reason: fmt.Sprintf("%s; statement status unresolved: %s", submit.Reason, firstNonEmpty(queried.Reason, "transient status answer"))}
 	}
 }
 

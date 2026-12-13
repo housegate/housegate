@@ -548,6 +548,14 @@ func SubmitOutcomeFromSequencedAck(ack *pb.SequencedAck) SubmitOutcome {
 // the statement's status before it acts on it (Orchestrator.submitStatement).
 const ArbiterStaleStatementTokenReason = "user_jws iat is too old"
 
+func statementSizeRefusal(reason string) bool {
+	message := strings.TrimPrefix(reason, "grpc: ")
+	return strings.HasPrefix(message, "received message larger than max ") ||
+		strings.HasPrefix(message, "trying to send message larger than max ") ||
+		strings.HasPrefix(message, "message after decompression larger than max ") ||
+		strings.HasPrefix(message, "received message after decompression larger than max ")
+}
+
 func submitOutcomeFromRPCError(err error) SubmitOutcome {
 	st, ok := status.FromError(err)
 	if !ok {
@@ -555,7 +563,14 @@ func submitOutcomeFromRPCError(err error) SubmitOutcome {
 	}
 	reason := firstNonEmpty(st.Message(), st.Code().String())
 	switch st.Code() {
-	case codes.FailedPrecondition, codes.Unavailable, codes.ResourceExhausted, codes.Aborted:
+	case codes.ResourceExhausted:
+		// Only gRPC's message-size refusals are deterministic. Throttling and
+		// temporary capacity limits must still keep the frontier for retry.
+		if statementSizeRefusal(reason) {
+			return SubmitOutcome{Category: OutcomeTerminalReject, Reason: reason}
+		}
+		return SubmitOutcome{Category: OutcomeRetryable, Reason: reason}
+	case codes.FailedPrecondition, codes.Unavailable, codes.Aborted:
 		return SubmitOutcome{Category: OutcomeRetryable, Reason: reason}
 	case codes.DeadlineExceeded, codes.Canceled, codes.Unknown:
 		return SubmitOutcome{Category: OutcomeUnknown, Reason: reason}

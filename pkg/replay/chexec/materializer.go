@@ -387,5 +387,7 @@ func derefScan(typeName string, p any) (any, error) {
 }
 
 func quoteIdent(name string) string {
+	// ClickHouse also interprets backslash escapes inside quoted identifiers.
+	name = strings.ReplaceAll(name, "\\", "\\\\")
 	return "`" + strings.ReplaceAll(name, "`", "``") + "`"
 }

@@ -188,3 +188,17 @@ func TestPlugin_StatusFailureWarningIsThrottled(t *testing.T) {
 		t.Fatalf("warnings = %d, want 2 after the interval", got)
 	}
 }
+
+func TestPluginRejectsAmbiguousSchemaBeforeSigning(t *testing.T) {
+	schema := testSchema()
+	schema.Columns[0].Name += "\x00extra"
+	statuses := &scriptedStatuses{status: activeStatus(t, schema, payloadexec.TableSchemaHash(testNetworkID, schema))}
+	p, seq, _ := newStatusPlugin(t, statuses, false, nil)
+	q := insertQctx(newSession(1, ""), "INSERT INTO shop.orders FORMAT Native")
+	if err := p.OnQuery(context.Background(), q); err == nil || !strings.Contains(err.Error(), "invalid active schema") {
+		t.Fatalf("expected invalid schema refusal, got %v", err)
+	}
+	if q.DeferredInsert != nil || seq.Last() != 0 {
+		t.Fatal("an ambiguous schema must not be reserved for signing")
+	}
+}

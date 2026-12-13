@@ -3,6 +3,7 @@ package payloadexec
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/housegate/housegate/pkg/replay"
 )
@@ -20,10 +21,38 @@ func DecodeTableSchemaJSON(tableID, schemaJSON string) (TableSchema, error) {
 	if schema.TableID != tableID {
 		return TableSchema{}, fmt.Errorf("table %s: schema_json names table %q", tableID, schema.TableID)
 	}
+	if err := ValidateTableSchemaFields(schema); err != nil {
+		return TableSchema{}, err
+	}
 	if err := ValidateTableSchemaColumns(schema); err != nil {
 		return TableSchema{}, err
 	}
 	return schema, nil
+}
+
+// ValidateTableSchemaFields checks the structure of a decoded schema before
+// trusting its hash. Column type admission is a separate, versioned policy.
+func ValidateTableSchemaFields(schema TableSchema) error {
+	tableID := schema.TableID
+	// The frozen tableSchemaHash format separates fields with NUL. No
+	// decoded field may contain the separator, even via a JSON escape.
+	if tableID == "" || strings.ContainsRune(tableID, 0) || strings.ContainsRune(schema.PartitionBy, 0) {
+		return fmt.Errorf("invalid table id or partition key for table %q", tableID)
+	}
+	if len(schema.Columns) == 0 {
+		return fmt.Errorf("table %q: no columns", tableID)
+	}
+	seen := make(map[string]struct{}, len(schema.Columns))
+	for i, c := range schema.Columns {
+		if c.Name == "" || c.Name == rowIDColumn || strings.ContainsRune(c.Name, 0) || strings.ContainsRune(c.Type, 0) {
+			return fmt.Errorf("table %q: invalid column at index %d", tableID, i)
+		}
+		if _, exists := seen[c.Name]; exists {
+			return fmt.Errorf("table %q: duplicate column %q", tableID, c.Name)
+		}
+		seen[c.Name] = struct{}{}
+	}
+	return nil
 }
 
 // ResolveJobSchemas returns every schema a job may use: static first, then

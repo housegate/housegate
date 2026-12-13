@@ -50,7 +50,7 @@ func (o *Orchestrator) DrainPending(ctx context.Context) error {
 		if !ok {
 			return nil
 		}
-		res, err := o.Orchestrate(ctx, adm)
+		res, err := o.orchestrate(ctx, adm, true)
 		if err == nil {
 			if _, stillPending := o.recoveryAdmission(adm.StatementID); !stillPending {
 				continue

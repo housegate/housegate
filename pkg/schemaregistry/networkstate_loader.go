@@ -118,6 +118,9 @@ func (l *NetworkStateLoader) Load(ctx context.Context, refs []TableRef) ([]paylo
 				schema.TableID,
 			)
 		}
+		if err := payloadexec.ValidateTableSchemaFields(schema); err != nil {
+			return nil, fmt.Errorf("schemaregistry: invalid schema for table %q version %d: %w", ref.TableID, declared.Version, err)
+		}
 		computed := payloadexec.TableSchemaHash(l.networkID, schema)
 		if computed != declared.SchemaHash {
 			return nil, fmt.Errorf(

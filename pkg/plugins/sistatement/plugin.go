@@ -570,6 +570,9 @@ func (p *Plugin) verifySchema(target sicore.InsertTarget, status registry.TableS
 	if schema.TableID != tableID {
 		return payloadexec.TableSchema{}, "", fmt.Errorf("storage_integrity agent: active table %s carries a schema for %q", tableID, schema.TableID)
 	}
+	if err := payloadexec.ValidateTableSchemaFields(schema); err != nil {
+		return payloadexec.TableSchema{}, "", fmt.Errorf("storage_integrity agent: invalid active schema: %w", err)
+	}
 	hash := payloadexec.TableSchemaHash(networkID, schema)
 	if hash != status.SchemaHash {
 		return payloadexec.TableSchema{}, "", fmt.Errorf("storage_integrity agent: active table %s schema_hash %s does not match the recomputed %s for network %s; refusing to sign", tableID, status.SchemaHash, hash, networkID)
