@@ -57,6 +57,42 @@ func TestOwnSuppliedStatementIDLaneRule(t *testing.T) {
 	}
 }
 
+type retryLane struct {
+	fakeLegacyLane
+	name string
+}
+
+func (l *retryLane) Lane() string { return l.name }
+
+func TestReserveStatementIDRefusesPreUpgradeNonceWithoutMinting(t *testing.T) {
+	const own = "0x00000000000000000000000000000000000000aa"
+	p := &Plugin{account: own}
+	for _, name := range []string{"", "5e1f0a2b7c9d3e4f"} {
+		lane := &retryLane{fakeLegacyLane: fakeLegacyLane{next: 7}, name: name}
+		prefix := strings.ToUpper(own) + ":"
+		if name != "" {
+			prefix += name + ":"
+		}
+		for _, nonce := range []string{"old nonce", strings.Repeat("n", 129), strings.Repeat("n", 1024), "café"} {
+			id, seq, err := p.reserveStatementID(lane, prefix+"7:"+nonce)
+			if err == nil || !strings.Contains(err.Error(), "client_nonce") || id != "" || seq != 0 || lane.next != 7 {
+				t.Fatalf("lane %q nonce length %d: id=%q seq=%d next=%d err=%v", name, len(nonce), id, seq, lane.next, err)
+			}
+		}
+		for _, nonce := range []string{"a:b", "a:b:c", "a::b:c"} {
+			id, seq, err := p.reserveStatementID(lane, prefix+"7:"+nonce)
+			if err == nil || id != "" || seq != 0 || lane.next != 7 {
+				t.Fatalf("lane %q colon nonce %q: id=%q seq=%d next=%d err=%v", name, nonce, id, seq, lane.next, err)
+			}
+		}
+		accepted := prefix + "7:" + strings.Repeat("n", 128)
+		id, seq, err := p.reserveStatementID(lane, accepted)
+		if err != nil || id != strings.ToLower(accepted) || seq != 7 || lane.next != 7 {
+			t.Fatalf("valid retry on lane %q: id=%q seq=%d next=%d err=%v", name, id, seq, lane.next, err)
+		}
+	}
+}
+
 func TestLaneRotationIsReadFromTheCodedRejection(t *testing.T) {
 	const laned = "0xaa:5e1f0a2b7c9d3e4f:9:n"
 	const legacy = "0xaa:1:n"

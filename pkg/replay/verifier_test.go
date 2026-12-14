@@ -249,7 +249,7 @@ func TestVerifierSchemaHashMismatchIsSignedNotErrored(t *testing.T) {
 		Payloads:     fakePayloadStore{"payload-1": payload},
 		Executor:     exec,
 		Signer:       signer,
-		SchemaHashes: fakeSchemaHashes{"table-1": DigestString("verifier-schema")},
+		SchemaHashes: fakeSchemaHashes{"table-1": snap.Tables[0].SchemaHash},
 	}).Verify(ctx, job)
 	if err != nil {
 		t.Fatalf("schema hash mismatch must be signed evidence, got error: %v", err)
@@ -271,14 +271,13 @@ func TestVerifierSchemaHashMatchRunsExecutor(t *testing.T) {
 	payload := []byte("name,balance\nalice,10\n")
 	root := DigestString("root-after")
 	job := testJob(snap, payload, root)
-	job.Statements[0].SchemaHash = DigestString("shared-schema")
 	exec := &fakeExecutor{result: resultForJob(job, root)}
 	got, err := (&Verifier{
 		Snapshots:    fakeSnapshotStore{snap.SnapshotID: snap},
 		Payloads:     fakePayloadStore{"payload-1": payload},
 		Executor:     exec,
 		Signer:       &fakeSigner{replicaID: "replica-a", signature: "sig-a"},
-		SchemaHashes: fakeSchemaHashes{"table-1": DigestString("shared-schema")},
+		SchemaHashes: fakeSchemaHashes{"table-1": snap.Tables[0].SchemaHash},
 	}).Verify(ctx, job)
 	if err != nil {
 		t.Fatalf("Verify: %v", err)
@@ -293,7 +292,6 @@ func TestVerifierUnknownTableInSchemaSourceIsLocalRefusal(t *testing.T) {
 	snap := testSnapshot(t)
 	payload := []byte("name,balance\nalice,10\n")
 	job := testJob(snap, payload, DigestString("x"))
-	job.Statements[0].SchemaHash = DigestString("shared-schema")
 	_, err := (&Verifier{
 		Snapshots:    fakeSnapshotStore{snap.SnapshotID: snap},
 		Payloads:     fakePayloadStore{"payload-1": payload},

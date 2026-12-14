@@ -236,6 +236,9 @@ func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error {
 	if kind == KindInsert && qctx.Query.Compression == proto.CompressionEnabled {
 		return fmt.Errorf("storage_integrity rejects compressed payloads; retry INSERT with ClickHouse query compression disabled (clickhouse-client: --compression=0)")
 	}
+	if len(signedSQL) > sicore.MaxStatementSQLBytes {
+		return errors.New("storage_integrity: signed SQL exceeds byte limit")
+	}
 	if err := rejectInlineUserSettings(signedSQL); err != nil {
 		return err
 	}
@@ -812,6 +815,9 @@ func authTokenFromSettings(settings map[string]string) (string, error) {
 }
 
 func statementTokenFromSettings(settings map[string]string) (string, error) {
+	if len(settings[auth.StatementTokenSettingKey]) > sicore.MaxStatementJWSBytes {
+		return "", errors.New("storage_integrity: statement token exceeds byte limit")
+	}
 	token := strings.Trim(strings.TrimSpace(settings[auth.StatementTokenSettingKey]), "\"'")
 	if token == "" {
 		return "", fmt.Errorf("storage_integrity requires %s (envelope v2 statement token)", auth.StatementTokenSettingKey)
@@ -862,7 +868,7 @@ func querySettings(qctx *plugin.QueryContext) map[string]string {
 
 func statementID(qctx *plugin.QueryContext) (string, error) {
 	if qctx != nil && qctx.Query != nil {
-		if id := strings.TrimSpace(qctx.Query.ID); id != "" {
+		if id := qctx.Query.ID; id != "" {
 			if _, err := parseIngressStatementID(id); err != nil {
 				return "", err
 			}

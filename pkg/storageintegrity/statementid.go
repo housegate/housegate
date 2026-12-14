@@ -25,12 +25,39 @@ type StatementID struct {
 
 const statementIDShape = "<client_account>:<client_seq>:<client_nonce> or <client_account>:<lane>:<client_seq>:<client_nonce>"
 
+// ValidClientNonce checks the wire grammar before constructing a flat ID.
+// A colon would let a legacy nonce absorb a lane and shift the signed fields.
+func ValidClientNonce(nonce string) bool {
+	if len(nonce) == 0 || len(nonce) > 128 {
+		return false
+	}
+	for i := 0; i < len(nonce); i++ {
+		if nonce[i] < 0x21 || nonce[i] > 0x7e || nonce[i] == ':' {
+			return false
+		}
+	}
+	return true
+}
+
+// Allow up to an Ethereum address, lane, uint64 sequence, three delimiters
+// and the longest nonce. Bound the work before splitting untrusted query IDs.
+const maxStatementIDBytes = 42 + ClientLaneHexLen + 20 + 3 + 128
+
 // ParseStatementID parses either flat form. The forms are disjoint by segment
 // count because a nonce cannot contain ':'. Every rule is spec §5.1's; this is
 // the only parser, shared by the ingress, the intake, the arbiter conversion
 // and the agent.
 func ParseStatementID(flat string) (StatementID, error) {
-	parts := strings.Split(flat, ":")
+	return parseStatementID(flat, false)
+}
+
+// A pre-upgrade journal can contain a formerly valid nonce. Only recovery
+// may parse one, to resolve its status without submitting it again.
+func parseStatementID(flat string, recovering bool) (StatementID, error) {
+	if !recovering && len(flat) > maxStatementIDBytes {
+		return StatementID{}, errors.New("statement id exceeds byte limit")
+	}
+	parts := strings.SplitN(flat, ":", 5)
 	var (
 		id      StatementID
 		seqText string
@@ -49,7 +76,7 @@ func ParseStatementID(flat string) (StatementID, error) {
 	if id.Account == "" || seqText == "" || id.Nonce == "" {
 		return StatementID{}, fmt.Errorf("requires %s", statementIDShape)
 	}
-	if id.Account != strings.ToLower(id.Account) || !strings.HasPrefix(id.Account, "0x") || !isLowerHex(id.Account[2:]) {
+	if (!recovering && len(id.Account) > 42) || id.Account != strings.ToLower(id.Account) || !strings.HasPrefix(id.Account, "0x") || !isLowerHex(id.Account[2:]) {
 		return StatementID{}, errors.New("requires lowercase 0x client_account")
 	}
 	if (len(seqText) > 1 && seqText[0] == '0') || !isDecimalDigits(seqText) {
@@ -59,8 +86,8 @@ func ParseStatementID(flat string) (StatementID, error) {
 	if err != nil || seq == 0 {
 		return StatementID{}, errors.New("requires non-zero decimal client_seq")
 	}
-	if strings.TrimSpace(id.Nonce) != id.Nonce {
-		return StatementID{}, errors.New("requires non-empty client_nonce")
+	if (!recovering && !ValidClientNonce(id.Nonce)) || strings.TrimSpace(id.Nonce) != id.Nonce {
+		return StatementID{}, errors.New("requires 1..128 visible ASCII client_nonce bytes excluding colon")
 	}
 	id.Seq = seq
 	return id, nil

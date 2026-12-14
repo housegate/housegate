@@ -102,23 +102,17 @@ func (v *Verifier) Verify(ctx context.Context, job ReplayJob) (ReplayAttestation
 		return ReplayAttestation{}, fmt.Errorf("block_seq %d must be greater than safe snapshot block %d", job.BlockSeq, snap.SafeBlockSeq)
 	}
 
+	committed, err := v.verifySchemas(job, snap)
+	if err != nil {
+		return ReplayAttestation{}, err
+	}
 	prepared, err := v.prepareStatements(ctx, job.Statements)
 	if err != nil {
 		return ReplayAttestation{}, err
 	}
-	hashes := v.SchemaHashes
-	if scoped, ok := hashes.(JobSchemaHashSource); ok {
-		if hashes, err = scoped.ForJob(job); err != nil {
-			return ReplayAttestation{}, fmt.Errorf("resolve job %d schemas: %w", job.BlockSeq, err)
-		}
-	}
 	for i, st := range job.Statements {
-		local, ok := hashes.TableSchemaHash(st.TargetTableID)
-		if !ok {
-			return ReplayAttestation{}, fmt.Errorf("statement %d: no local schema for table %q", i, st.TargetTableID)
-		}
-		if local != st.SchemaHash {
-			return v.signSchemaMismatch(ctx, job, prepared, i, st, local)
+		if expected := committed[st.TargetTableID]; expected != st.SchemaHash {
+			return v.signSchemaMismatch(ctx, job, prepared, i, st, expected)
 		}
 	}
 
@@ -179,6 +173,55 @@ func (v *Verifier) Verify(ctx context.Context, job ReplayJob) (ReplayAttestation
 		Signature:       sig,
 		MatchSourceRoot: receipt.MatchSourceRoot,
 	}, nil
+}
+
+// verifySchemas authenticates all schema inputs before even the first
+// mismatch can be signed. A carried schema is an unsigned decoding hint,
+// never evidence against a statement. Untargeted static tables may be stale
+// after a retire/recreate, so only check carried schemas and targets.
+func (v *Verifier) verifySchemas(job ReplayJob, snap SafeSnapshotManifest) (map[string]string, error) {
+	hashes := v.SchemaHashes
+	if scoped, ok := hashes.(JobSchemaHashSource); ok {
+		var err error
+		if hashes, err = scoped.ForJob(job); err != nil {
+			return nil, fmt.Errorf("resolve job %d schemas: %w", job.BlockSeq, err)
+		}
+	} else if len(job.TableSchemas) != 0 {
+		return nil, fmt.Errorf("static schema source cannot verify table_schemas")
+	}
+
+	committed := make(map[string]string, len(snap.Tables))
+	for _, table := range snap.Tables {
+		if _, exists := committed[table.TableID]; exists {
+			return nil, fmt.Errorf("duplicate safe snapshot table %q", table.TableID)
+		}
+		committed[table.TableID] = table.SchemaHash
+	}
+	check := func(id string) error {
+		expected := committed[id]
+		if expected == "" {
+			return fmt.Errorf("no safe snapshot schema for table %q", id)
+		}
+		local, ok := hashes.TableSchemaHash(id)
+		if !ok {
+			return fmt.Errorf("no local schema for table %q", id)
+		}
+		if local != expected {
+			return fmt.Errorf("schema for table %q differs from safe snapshot", id)
+		}
+		return nil
+	}
+	for i, schema := range job.TableSchemas {
+		if err := check(schema.TableID); err != nil {
+			return nil, fmt.Errorf("table_schemas[%d]: %w", i, err)
+		}
+	}
+	for i, st := range job.Statements {
+		if err := check(st.TargetTableID); err != nil {
+			return nil, fmt.Errorf("statement %d: %w", i, err)
+		}
+	}
+	return committed, nil
 }
 
 // signSchemaMismatch signs a non-matching receipt when a statement's signed

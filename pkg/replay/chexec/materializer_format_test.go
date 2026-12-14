@@ -93,3 +93,15 @@ func TestChexecScanDestMatchesTheProfileGoType(t *testing.T) {
 		}
 	}
 }
+
+func TestQuoteIdentPreservesBackslashesAndBackticks(t *testing.T) {
+	for name, want := range map[string]string{
+		"column": "`column`",
+		"a\\`b":  "`a\\\\``b`",
+		"tail\\": "`tail\\\\`",
+	} {
+		if got := quoteIdent(name); got != want {
+			t.Errorf("quoteIdent(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
