@@ -31,6 +31,18 @@ const DefaultBaseURL = "https://github.com/housegate/rewriter-go/releases/downlo
 // them together). The agent's implicit native materializer fetches it.
 const DefaultRelease = "v0.25.0"
 
+// These digests are part of the binary's trust root. Update them from
+// independently verified release assets together with DefaultRelease.
+func defaultDigest(asset string) string {
+	switch asset {
+	case "libpolyglot_sql_ffi-linux-x86_64.so":
+		return "9d614df349c70855880eee001352768f277cb0ef64797b5f87a8e22f16ad4772"
+	case "libpolyglot_sql_ffi-macos-arm64.dylib":
+		return "a393e5d35152231c1ca841ea9a98ca8b5cf7fece6882b4b301c8a236962694d6"
+	}
+	return ""
+}
+
 // Supported reports whether a prebuilt FFI library exists for the platform.
 func Supported(goos, goarch string) bool {
 	_, _, err := assetNameFor(goos, goarch)
@@ -97,6 +109,13 @@ func Fetch(ctx context.Context, opts Options) (string, error) {
 	asset, ext, err := assetNameFor(runtime.GOOS, runtime.GOARCH)
 	if err != nil {
 		return "", err
+	}
+
+	if opts.Tag == DefaultRelease && opts.SHA256 == "" {
+		opts.SHA256 = defaultDigest(asset)
+		if opts.SHA256 == "" {
+			return "", fmt.Errorf("ffifetch: missing built-in digest for %s", asset)
+		}
 	}
 
 	dir := opts.DestDir

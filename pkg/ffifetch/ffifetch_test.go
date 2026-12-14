@@ -290,3 +290,25 @@ func TestFetch_RequireChecksumRefusesAMismatchedDownload(t *testing.T) {
 		t.Fatalf("err = %v, want a checksum mismatch", err)
 	}
 }
+
+func TestDefaultReleasePins(t *testing.T) {
+	for _, platform := range [][2]string{{"linux", "amd64"}, {"darwin", "arm64"}} {
+		asset, _, err := assetNameFor(platform[0], platform[1])
+		digest, decodeErr := hex.DecodeString(defaultDigest(asset))
+		if err != nil || decodeErr != nil || len(digest) != sha256.Size {
+			t.Fatalf("missing release pin for %v", platform)
+		}
+	}
+	asset, ext := testAsset(t)
+	lib := []byte("unexpected build")
+	srv := fakeRelease(t, DefaultRelease, asset, lib, fmt.Sprintf("%s  %s\n", sumOf(lib), asset))
+	defer srv.Close()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "libpolyglot_sql_ffi"+ext), lib, 0600); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Tag: DefaultRelease, DestDir: dir, BaseURL: srv.URL, RequireChecksum: true}
+	if _, err := Fetch(context.Background(), opts); err == nil || !strings.Contains(err.Error(), "want pinned") {
+		t.Fatalf("cache or manifest replaced built-in digest: %v", err)
+	}
+}

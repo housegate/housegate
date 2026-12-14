@@ -189,9 +189,10 @@ func resolveNativeLibraryPath(engine, explicitPath, release, sha256, baseURL str
 		return explicitPath, nil
 	}
 	p, err := ffifetch.Fetch(context.Background(), ffifetch.Options{
-		Tag:     release,
-		SHA256:  sha256,
-		BaseURL: baseURL,
+		RequireChecksum: true,
+		Tag:             release,
+		SHA256:          sha256,
+		BaseURL:         baseURL,
 	})
 	if err != nil {
 		return "", err
@@ -344,9 +345,10 @@ func buildRewriterFactory(cfg *config.Config, reg registry.Registry, si rewriter
 		}
 		rwConfig.ResolveNativeLibrary = func(ctx context.Context) (string, error) {
 			return ffifetch.Fetch(ctx, ffifetch.Options{
-				Tag:     cfg.Rewriter.NativeLibraryRelease,
-				SHA256:  cfg.Rewriter.NativeLibrarySHA256,
-				BaseURL: cfg.Rewriter.NativeLibraryReleaseBaseURL,
+				RequireChecksum: true,
+				Tag:             cfg.Rewriter.NativeLibraryRelease,
+				SHA256:          cfg.Rewriter.NativeLibrarySHA256,
+				BaseURL:         cfg.Rewriter.NativeLibraryReleaseBaseURL,
 			})
 		}
 	}

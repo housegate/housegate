@@ -29,7 +29,7 @@ func runFetchRewriterLib(args []string) int {
 	dest := fs.String("dest", "", "directory for libpolyglot_sql_ffi.<ext> (default: user cache, keyed by tag)")
 	sha := fs.String("sha256", "", "optional sha256 pin (64 hex chars)")
 	baseURL := fs.String("base-url", "", "release download root (default: rewriter-go GitHub releases)")
-	requireChecksum := fs.Bool("require-checksum", false, "without --sha256, fail unless the release's SHA256SUMS lists the library and it matches (also checks a cached copy)")
+	requireChecksum := fs.Bool("require-checksum", true, "without --sha256, fail unless the release's SHA256SUMS lists the library and it matches (also checks a cached copy)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
