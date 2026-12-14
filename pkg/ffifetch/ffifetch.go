@@ -27,8 +27,8 @@ import (
 const DefaultBaseURL = "https://github.com/housegate/rewriter-go/releases/download"
 
 // DefaultRelease is the rewriter-go release whose FFI library matches the Go
-// binding this binary was built with (the go.mod require; a root test pins
-// them together). The agent's implicit native materializer fetches it.
+// Polyglot binding this binary uses. TestFFIDefaultReleaseMatchesGoMod
+// pins the engine, binding and artifact together.
 const DefaultRelease = "v0.25.0"
 
 // These digests are part of the binary's trust root. Update them from

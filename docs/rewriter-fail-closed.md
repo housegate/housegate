@@ -89,6 +89,8 @@ Residual risk with `true`: a statement that crashes the rewriter is itself refus
 
 **Servers that never rewrite.** A router-only server (no `shard`, no `upstream`, and no cluster injected by the host) forwards whole connections to peers and never builds a rewriter, so it starts regardless of the rewriter settings and this switch. An embedding host that injects its own rewriter factory is not built at startup, so the build check does not apply, but the factory must still pass the table-reference probe; a nil factory, including a typed-nil one, counts as not injected.
 
+**Exception handling during upgrades.** Upgrade the gRPC rewriter before the proxy. After an active rewrite, HouseGate only returns a reverse-mapped upstream error when the engine confirms the actual executed SQL and rewrite options. Older engines cannot confirm this and the proxy hides the error text. A remote password anywhere in the final routing options causes local withholding even when the query only used a local database. The proxy does not send a second request containing that credential. Statement text and rewrite maps are no longer included in rewrite debug and peer refusal logs.
+
 **Upgrading.** A server with an `upstream` that has been running without a working rewriter (the old warn-and-continue startup) now refuses to start. Either point it at a rewriter (`engine: native` with `native_library_release`, or `engine: grpc` with a reachable `service_addr`), or set `fail_open_on_unavailable: true` deliberately.
 
 **Rollout.** Startup now depends on the rewriter being reachable within `rewriter.timeout` (default 5s). Where the rewriter runs as a separate process or container, start it first (for example a Kubernetes native sidecar with a startup probe on its gRPC port) or rely on restart-on-failure; a slow rewriter makes HouseGate, and any process that embeds it, exit at startup instead of running without rewriting.
@@ -114,7 +116,7 @@ rewriter:
 Configuration rules (`Config.Validate`, repeated at startup for embedding hosts):
 
 - `service_addr`, `native_library_release` and `native_library_sha256` are required; `native_library_path` is refused.
-- `native_library_release` must be the release whose Go binding this HouseGate is built with (`ffifetch.DefaultRelease`, the version in `go.mod`). Any other release is refused, because the FFI library and its binding must match.
+- `native_library_release` must be the release providing the matching Polyglot library (`ffifetch.DefaultRelease`). Any other release is refused. The Go engine at `310c2a5cfb4f` uses the v0.25.0 library because both revisions pin the same Polyglot source and v0.13.5 binding.
 - `auto` cannot be combined with `storage_integrity.enabled`. The two engines do not yet answer every statement identically, so which engine serves would depend on whether the sidecar was up at startup. Pin `engine: grpc` or `engine: native` on storage-integrity servers. This restriction will be lifted once the engines pass a zero-divergence differential on a shared corpus.
 - The agent's `materialize.engine` does not accept `auto`.
 

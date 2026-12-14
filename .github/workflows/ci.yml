@@ -58,12 +58,9 @@ jobs:
         run: bazel build --config=ci //...
 
       # The unit gate exercises the native rewriter engine (issue #134).
-      # fetch-rewriter-lib without --tag fetches ffifetch.DefaultRelease, the
-      # release go.mod pins (TestFFIDefaultReleaseMatchesGoMod), and
-      # --require-checksum holds the download and any cached copy to the
-      # release's SHA256SUMS entry. The library is cached per tag on the
-      # runner under ~/.cache/housegate/rewriter-ffi/<tag>/, so a cache hit
-      # costs one manifest request. The release is public: no secret is used.
+      # TestFFIDefaultReleaseMatchesGoMod pins the matching FFI release.
+      # Verify downloads and cache hits against the built-in platform digest.
+      # A valid cached copy requires neither network access nor a secret.
       - name: Fetch rewriter FFI lib
         shell: bash
         run: |

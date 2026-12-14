@@ -57,6 +57,13 @@ func TestNativeEngineSmoke(t *testing.T) {
 	if len(res.TableRewrites) == 0 {
 		t.Errorf("TableRewrites empty, want the db1.t mapping")
 	}
+
+	// Require the real native service to acknowledge this execution and
+	// return the logical table name through the same per-session caller.
+	msg, err := rw.RewriteErrorMessage(context.Background(), "Table phys.`db1.t` does not exist")
+	if err != nil || !strings.Contains(msg, "db1.t") || strings.Contains(msg, "phys.") {
+		t.Fatal("native exception inversion did not restore the logical table")
+	}
 }
 
 // TestNativeEngineProbeSmoke runs the real startup build probe and the

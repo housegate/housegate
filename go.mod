@@ -103,7 +103,7 @@ require (
 	github.com/go-faster/errors v0.8.0 // indirect
 	github.com/google/uuid v1.6.0
 	github.com/holiman/uint256 v1.3.2 // indirect
-	github.com/housegate/rewriter-go v0.25.0
+	github.com/housegate/rewriter-go v0.25.1-0.20261214025759-310c2a5cfb4f
 	github.com/housegate/rewriter-proto v0.6.1-0.20261214021630-ccbea425255e
 	github.com/klauspost/compress v1.20.4
 	github.com/klauspost/cpuid/v2 v2.2.9 // indirect
