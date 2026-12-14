@@ -57,13 +57,11 @@ type PeerValidator interface {
 	ValidatePeerLogin(token, expectedAudience string) (string, error)
 }
 
-// IndexerSignerSet tells whether an address is the registered signer of an
-// indexer in the network. EthValidator consults it for peer logins when no
-// allowlist is configured; a registry that implements
-// registry.IndexerSigners satisfies it.
+// IndexerSignerSet authorizes privileged peer sessions. Returning true allows
+// the caller to skip local query checks. Permissionless topology membership
+// alone must never authorize a peer. The client allowlist only narrows access.
 type IndexerSignerSet interface {
-	// IsIndexerSigner reports whether address (0x-prefixed, any case) is
-	// the registered signer of a known indexer.
+	// IsIndexerSigner reports whether this signer is trusted for raw peer SQL.
 	IsIndexerSigner(address string) bool
 }
 
