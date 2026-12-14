@@ -140,6 +140,12 @@ func (s jobScopedHashes) ForJob(job ReplayJob) (SchemaHashSource, error) {
 func TestVerifierResolvesJobCarriedSchemaHashes(t *testing.T) {
 	snap := testSnapshot(t)
 	payload := []byte("x")
+	snap.Tables[0].TableID = "db.new"
+	snap.SnapshotID = ""
+	snap, err := snap.Seal()
+	if err != nil {
+		t.Fatal(err)
+	}
 	job := testJob(snap, payload, DigestString("root"))
 	job.Statements[0].TargetTableID = "db.new"
 	job.TableSchemas = []ReplayTableSchema{{TableID: "db.new", SchemaJSON: `{"table_id":"db.new"}`}}
@@ -153,11 +159,63 @@ func TestVerifierResolvesJobCarriedSchemaHashes(t *testing.T) {
 		t.Fatalf("a job-carried schema must satisfy the statement's schema check: err=%v called=%v", err, exec.called)
 	}
 	exec, v = build(fakeSchemaHashes{})
-	if _, err := v.Verify(context.Background(), job); err == nil || !strings.Contains(err.Error(), `no local schema for table "db.new"`) || exec.called {
+	if _, err := v.Verify(context.Background(), job); err == nil || !strings.Contains(err.Error(), `static schema source cannot verify`) || exec.called {
 		t.Fatalf("a static source must still refuse an unknown table: %v", err)
 	}
 	exec, v = build(jobScopedHashes{err: errors.New("bad schema json")})
 	if _, err := v.Verify(context.Background(), job); err == nil || !strings.Contains(err.Error(), "bad schema json") || exec.called {
 		t.Fatalf("a job-schema resolution failure must refuse before execution: %v", err)
+	}
+}
+
+func TestVerifierChecksEntireJobAgainstSafeSnapshotBeforeSigning(t *testing.T) {
+	const id = "table-1"
+	payload := []byte("x")
+	for _, tc := range []struct {
+		name           string
+		carriedID      string
+		signedMismatch bool
+		staleLocal     bool
+		secondTarget   bool
+	}{
+		{name: "wrong carried schema with matching statement", carriedID: id},
+		{name: "wrong carried schema matching wrong statement", carriedID: id, signedMismatch: true},
+		{name: "unknown unused carried schema", carriedID: "table-2", signedMismatch: true},
+		{name: "wrong static fallback", staleLocal: true},
+		{name: "later unknown target before earlier challenge", signedMismatch: true, secondTarget: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := testSnapshot(t)
+			job := testJob(snap, payload, DigestString("root"))
+			other := DigestString("other")
+			local := fakeSchemaHashes{id: snap.Tables[0].SchemaHash, "table-2": other}
+			if tc.staleLocal {
+				local[id] = other
+			}
+			if tc.signedMismatch {
+				job.Statements[0].SchemaHash = other
+			}
+			if tc.secondTarget {
+				second := job.Statements[0]
+				second.TargetTableID, second.StatementID = "table-2", "stmt-2"
+				second.StatementSeq++
+				job.Statements = append(job.Statements, second)
+			}
+			if tc.carriedID != "" {
+				job.TableSchemas = []ReplayTableSchema{{TableID: tc.carriedID, SchemaJSON: "{}"}}
+			}
+			exec := &fakeExecutor{result: resultForJob(job, job.SourceClaimRoot)}
+			signer := &fakeSigner{replicaID: "r", signature: "s"}
+			v := &Verifier{
+				Snapshots: fakeSnapshotStore{snap.SnapshotID: snap},
+				Payloads:  fakePayloadStore{"payload-1": payload},
+				Executor:  exec, Signer: signer,
+				SchemaHashes: jobScopedHashes{fakeSchemaHashes: local, job: fakeSchemaHashes{tc.carriedID: other}},
+			}
+			_, err := v.Verify(context.Background(), job)
+			if err == nil || !strings.Contains(err.Error(), "safe snapshot") || exec.called || signer.seenHash != "" {
+				t.Fatalf("want refusal without execution or signature, got err=%v executed=%t signed=%q", err, exec.called, signer.seenHash)
+			}
+		})
 	}
 }

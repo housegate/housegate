@@ -638,3 +638,161 @@ func TestRestorePendingThenDrainPending(t *testing.T) {
 		}
 	}
 }
+
+func TestOversizeMetadataRejectedBeforeJournal(t *testing.T) {
+	ctx := context.Background()
+	journal, err := NewFileIntakeJournal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	orch := NewOrchestrator(panicSubmitter{t: t}, newLookupRecordingPreparer(boundSource()), OrchestratorConfig{ExpectedSource: "snode-A", Journal: journal})
+	for _, field := range []string{"id", "sql", "jws"} {
+		adm := admissionFixture()
+		switch field {
+		case "id":
+			adm.StatementID += strings.Repeat("x", 129)
+		case "sql":
+			adm.SQL = strings.Repeat("x", MaxStatementSQLBytes+1)
+		case "jws":
+			adm.UserJWS = strings.Repeat("x", MaxStatementJWSBytes+1)
+		}
+		if _, err := orch.Orchestrate(ctx, adm); err == nil {
+			t.Fatalf("accepted oversized %s", field)
+		}
+	}
+	if records, err := journal.ListIntakeRecords(ctx); err != nil || len(records) != 0 {
+		t.Fatalf("records=%d err=%v", len(records), err)
+	}
+}
+
+func TestRecoverOversizeLegacyNonce(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	journal, err := NewFileIntakeJournal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	adm := admissionFixture()
+	adm.StatementID += strings.Repeat("x", 129)
+	env, err := envelopeFromAdmission(adm, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared := boundSource()
+	prepared.StatementID = adm.StatementID
+	if err := journal.SaveIntakeRecord(ctx, IntakeJournalRecord{StatementID: adm.StatementID, Source: "snode-A", FrontierOrdinal: 1, Env: env, Admission: adm, Stage: LifecycleUnsafeWritten, Prepared: prepared, HasPrepared: true}); err != nil {
+		t.Fatal(err)
+	}
+	q := &countingQuerier{submitStatus: SubmitOutcome{Category: OutcomeUnspecified}}
+	orch := NewOrchestratorWithQuerier(panicSubmitter{t: t}, newLookupRecordingPreparer(prepared), q, OrchestratorConfig{ExpectedSource: "snode-A", Journal: journal})
+	if err := orch.RecoverPending(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok, err := journal.LoadIntakeRecord(ctx, adm.StatementID); err != nil || !ok || !rec.IsTerminal || rec.Stage != LifecycleCleaned || q.submitQueries != 1 {
+		t.Fatalf("terminal=%v stage=%q queries=%d err=%v", rec.IsTerminal, rec.Stage, q.submitQueries, err)
+	}
+}
+
+type legacyRecoveryPreparer struct {
+	*ambiguousPreparePreparer
+	t          *testing.T
+	rejectOnce bool
+}
+
+func (p *legacyRecoveryPreparer) PrepareLocalStatement(ctx context.Context, env StatementEnvelope, payload []byte) (PreparedLocalResult, error) {
+	if id, ok := env.SequencedLegacyID(); !ok || id.Flat() != env.StatementID {
+		p.t.Fatal("missing sequenced legacy identity")
+	}
+	changed := env
+	changed.SQL += " "
+	if _, ok := changed.SequencedLegacyID(); ok {
+		p.t.Fatal("sequenced identity must not transfer to a different envelope")
+	}
+	if p.rejectOnce {
+		p.rejectOnce = false
+		return PreparedLocalResult{}, ErrPrepareTerminalReject
+	}
+	return p.ambiguousPreparePreparer.PrepareLocalStatement(ctx, env, payload)
+}
+
+func TestRecoverSequencedLegacyWithoutCandidate(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		knownUnwritten bool
+		loseResponse   bool
+		wantLookups    int64
+		rejectOnce     bool
+	}{
+		{"known unwritten", true, false, 0, false},
+		{"lookup proves absence", false, false, 1, false},
+		{"lost prepare response", true, true, 1, false},
+		{"pre-write rejection then restart", true, false, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			journal, err := NewFileIntakeJournal(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			adm := admissionFixture()
+			adm.StatementID += strings.Repeat("x", 129)
+			env, err := envelopeFromAdmission(adm, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := journal.SaveIntakeRecord(ctx, IntakeJournalRecord{
+				StatementID: adm.StatementID, Source: "snode-A", FrontierOrdinal: 1,
+				Env: env, Admission: adm, Stage: LifecyclePreparing, PrepareKnownUnwritten: tc.knownUnwritten,
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, ok := env.SequencedLegacyID(); ok {
+				t.Fatal("parsing a legacy envelope cannot establish sequencing")
+			}
+			prep := &legacyRecoveryPreparer{&ambiguousPreparePreparer{lookupRecordingPreparer: newLookupRecordingPreparer(boundSource())}, t, tc.rejectOnce}
+			if tc.loseResponse {
+				prep.failOnce = 1
+			}
+			q := &countingQuerier{submitErr: errors.New("status unavailable")}
+			orch := NewOrchestratorWithQuerier(panicSubmitter{t: t}, prep, q, OrchestratorConfig{
+				ExpectedSource: "snode-A", Journal: journal, RecoveryRetryInterval: time.Millisecond,
+			})
+			if err := orch.RestorePending(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if res, err := orch.orchestrate(ctx, adm, true); err == nil || !res.sourceFrontierRetained || prep.prepareCount != 0 {
+				t.Fatalf("unresolved status should hold without preparing: %+v err=%v prepares=%d", res, err, prep.prepareCount)
+			}
+			q.submitErr = nil
+			q.submitStatus = SubmitOutcome{Category: OutcomeExactIdempotent}
+			if tc.rejectOnce {
+				res, err := orch.orchestrate(ctx, adm, true)
+				if err != nil || res.Ack2 || res.terminal || !res.sourceFrontierRetained || res.Lifecycle != LifecycleCleaned {
+					t.Fatalf("pre-write refusal must remain pending: %+v err=%v", res, err)
+				}
+				pending, ok, err := journal.LoadIntakeRecord(ctx, adm.StatementID)
+				if err != nil || !ok || pending.IsTerminal || !pending.PrepareKnownUnwritten || pending.Stage != LifecyclePreparing {
+					t.Fatalf("expected retryable journal after refusal: %+v err=%v", pending, err)
+				}
+				orch = NewOrchestratorWithQuerier(panicSubmitter{t: t}, prep, q, OrchestratorConfig{
+					ExpectedSource: "snode-A", Journal: journal, RecoveryRetryInterval: time.Millisecond,
+				})
+			}
+			if err := orch.DrainPending(ctx); err != nil {
+				t.Fatal(err)
+			}
+			rec, ok, err := journal.LoadIntakeRecord(ctx, adm.StatementID)
+			if err != nil || !ok || !rec.IsTerminal || rec.Stage != LifecycleRCBound || !rec.TerminalResult.Ack2 {
+				t.Fatalf("terminal=%v stage=%q ack=%v err=%v", rec.IsTerminal, rec.Stage, rec.TerminalResult.Ack2, err)
+			}
+			if f := orch.frontiers["snode-A"]; f != nil && f.holder != "" {
+				t.Fatal("recovered statement still holds the source frontier")
+			}
+			if prep.prepareCount != 1 || prep.lookupCount != tc.wantLookups {
+				t.Fatalf("prepares=%d lookups=%d, want 1 and %d", prep.prepareCount, prep.lookupCount, tc.wantLookups)
+			}
+		})
+	}
+}

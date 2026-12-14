@@ -312,8 +312,8 @@ var errSDKLegacyWhilePinned = errors.New("SDK statement ids must use the legacy 
 // ownLanedStatementID applies spec 2026-10-09 R9 to a client-supplied query
 // id. ok is false (and err nil) when the id is not this account's statement
 // id, in which case the agent mints one; err is non-nil when it is this
-// account's id in the wrong lane form. A malformed own id keeps the legacy
-// behaviour (minted over). Only the account segment is case-folded; the lane
+// account's id in the wrong lane form or with a disallowed nonce.
+// Only the account segment is case-folded; the lane
 // must already be lowercase and the nonce is kept byte for byte.
 func ownLanedStatementID(queryID, ownAccount, lane string) (sicore.StatementID, bool, error) {
 	account, rest, found := strings.Cut(strings.TrimSpace(queryID), ":")
@@ -322,12 +322,17 @@ func ownLanedStatementID(queryID, ownAccount, lane string) (sicore.StatementID, 
 	}
 	// segments counts the parts after the account: two for a legacy id,
 	// three for a laned id.
-	segments := strings.Split(rest, ":")
+	segments := strings.SplitN(rest, ":", 4)
 	switch {
 	case lane != "" && (len(segments) != 3 || segments[0] != lane):
 		return sicore.StatementID{}, false, fmt.Errorf("SDK statement ids must use lane %s", lane)
-	case lane == "" && len(segments) == 3:
+	case lane == "" && len(segments) >= 3:
 		return sicore.StatementID{}, false, errSDKLegacyWhileLanesOff
+	}
+	// A retry may carry a nonce that was valid before the wire grammar
+	// tightened. Minting a new identity could execute the same write twice.
+	if (len(segments) == 2 || len(segments) == 3) && !sicore.ValidClientNonce(segments[len(segments)-1]) {
+		return sicore.StatementID{}, false, errors.New("invalid SDK statement client_nonce")
 	}
 	id, err := sicore.ParseStatementID(strings.ToLower(account) + ":" + rest)
 	if err != nil || id.Account != strings.ToLower(ownAccount) {

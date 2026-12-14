@@ -652,3 +652,37 @@ func TestArbiterIntakeStatusQuerierPrunedStatement(t *testing.T) {
 		})
 	}
 }
+
+func TestSubmitResourceExhausted(t *testing.T) {
+	for msg, want := range map[string]OutcomeCategory{
+		"grpc: received message larger than max (4194305 vs. 4194304)": OutcomeTerminalReject,
+		"trying to send message larger than max (2 vs. 1)":             OutcomeTerminalReject,
+		"grpc: message after decompression larger than max (2 vs. 1)":  OutcomeTerminalReject,
+		"grpc: received message after decompression larger than max 1": OutcomeTerminalReject,
+		"concurrency limit exceeded":                                   OutcomeRetryable,
+		"quota exceeded":                                               OutcomeRetryable,
+	} {
+		if got := submitOutcomeFromRPCError(status.Error(codes.ResourceExhausted, msg)); got.Category != want || got.Reason != msg {
+			t.Errorf("%s: %+v", msg, got)
+		}
+	}
+}
+
+func TestSubmitSizeRefusalChecksPriorSequencing(t *testing.T) {
+	sub := &orderRecordingSubmitter{outcomes: []SubmitOutcome{submitOutcomeFromRPCError(status.Error(codes.ResourceExhausted, "grpc: received message larger than max (2 vs. 1)"))}}
+	q := &countingQuerier{submitStatus: SubmitOutcome{Category: OutcomeExactIdempotent}}
+	prep := &recordingPreparer{prepared: boundSource(), claimOutcome: ClaimOutcome{Category: OutcomeAccepted, BoundSource: "snode-A"}}
+	orch := NewOrchestratorWithQuerier(sub, prep, q, OrchestratorConfig{ExpectedSource: "snode-A"})
+	if res, err := orch.Orchestrate(context.Background(), admissionFixture()); err != nil || !res.Ack2 || prep.abortAt != 0 {
+		t.Fatalf("sequenced statement lost: %+v, %v", res, err)
+	}
+}
+
+func TestSubmitSizeRefusalDoesNotAbortWithoutStatus(t *testing.T) {
+	sub := &orderRecordingSubmitter{outcomes: []SubmitOutcome{submitOutcomeFromRPCError(status.Error(codes.ResourceExhausted, "grpc: received message larger than max (2 vs. 1)"))}}
+	prep := &recordingPreparer{prepared: boundSource()}
+	orch := NewOrchestrator(sub, prep, OrchestratorConfig{ExpectedSource: "snode-A"})
+	if res, err := orch.Orchestrate(context.Background(), admissionFixture()); err != nil || res.Submit.Category != OutcomeUnknown || prep.abortAt != 0 {
+		t.Fatalf("unresolved size refusal: %+v, %v", res, err)
+	}
+}

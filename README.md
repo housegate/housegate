@@ -515,6 +515,27 @@ An interactive `clickhouse-client` prints `Cannot load data for command line sug
 
 With only a key and no config file the agent joins `devnet2`, discovers the network id and table status from the indexer hosting each database, keeps its `client_seq` counter under `<base>/si/<network_id>/<signer>/`, where `<base>` is `$XDG_STATE_HOME/housegate` when `XDG_STATE_HOME` is an absolute path and `~/.local/state/housegate` otherwise on Linux, or `~/Library/Application Support/housegate` on macOS, fetches the native engine for inline `VALUES` on linux/amd64 and darwin/arm64, and moves the session to the hosting indexer for SI INSERTs. Reads are not moved: connect with `--database <db>` to read an SI table. Billing: each INSERT is one query unit (two for inline `VALUES`), charged also when refused. The automatic native materializer (`-si-inline-values auto` or `on`) rewrites `now()`, `rand()` and `generateUUIDv4()` to literal constants only in inline `INSERT ... VALUES` statements, the shape the signed inline `VALUES` lane claims; every other query, including `SELECT` and `INSERT ... SELECT`, reaches the server untouched and keeps its per-row values. An explicit `materialize.enabled: true` in a config file rewrites every agent query, so there a `SELECT rand() FROM numbers(10)` returns ten identical values.
 
+#### Signing registry mutations
+
+When the host enforces the EIP-712 Databases contract, an agent login alone cannot authorize a registry mutation. A Go client can use [pkg/databaseauth](pkg/databaseauth/authorization.go) to approve one action locally before sending its SQL through the agent. Pin the chain ID and Databases **proxy** address from a trusted deployment. Supply an authenticated Ethereum RPC client, a context with a timeout, and the effective account's secp256k1 key. In operator mode the owner signs the action and the operator signs the query JWS.
+
+```go
+req := databaseauth.Request{
+    ChainID: chainID, Contract: databasesProxy,
+    Action: databaseauth.CreateDatabase, Database: "demo",
+    MaxFee: approvedTokenBaseUnits, Deadline: time.Now().Add(time.Minute),
+}
+prefix, err := req.SignPrefix(ctx, ethClient, ownerKey)
+if err != nil {
+    return err
+}
+return conn.Exec(ctx, prefix+"CREATE DATABASE demo")
+```
+
+The helper checks the RPC chain ID and reads `databaseNonce(databaseId)`. Choose an explicit fee cap for `CreateDatabase` and `CreateTable` (set `Table` to the logical table name, type `user`). For `DeleteDatabase`, `Grant` and `Revoke`, pass `big.NewInt(0)`. A permission change targets one database and one grantee with combined `Bits` (Read 1, Write 2, Admin 4). To authorize public Read, set `PublicRead: true`, a zero grantee and `Bits: 1`. For existing databases connect to the hosting indexer, for example by opening the connection with the target database selected.
+
+Approve the typed action locally. Never sign parameters provided by an untrusted RPC peer. The EIP-712 signature covers the registry action, including the fee cap, and the agent JWS covers the SQL including the leading comment. Use a client that preserves this prefix verbatim and a verified TLS connection. Treat the prefix as a bearer authorization until confirmed or expired, keep it out of logs and query history, and serialize submissions per database. After an uncertain outcome, check chain state before signing again. The helper allows at most ten minutes to expiry.
+
 #### Configured agent
 
 No local ClickHouse — every query is signed with `agent.private_key_hex` and forwarded to a relay-mode proxy at `agent.upstream`. Server-side features (rewriting, shard routing) are disabled.

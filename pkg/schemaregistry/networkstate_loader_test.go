@@ -104,6 +104,17 @@ func TestNetworkStateLoaderLoad(t *testing.T) {
 			wantErr: ErrSchemaHashMismatch,
 		},
 		{
+			name: "ambiguous field encoding with matching commitment",
+			source: fakeTableSchemas{
+				latest: map[string]registry.TableSchema{"orders/t": declared},
+				exact: map[string]registry.TableSchema{"orders/t@2": {
+					DatabaseId: "orders", TableId: "t", Version: 2,
+					SchemaHash: hash, SchemaJson: `{"table_id":"orders.t","partition_by":"day","columns":[{"name":"id\u0000UInt64\u0000day","type":"Date"}]}`,
+				}},
+			},
+			wantAnyErr: true,
+		},
+		{
 			name: "malformed json",
 			source: fakeTableSchemas{
 				latest: map[string]registry.TableSchema{"orders/t": declared},

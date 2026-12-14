@@ -113,3 +113,15 @@ func TestValidClientLane(t *testing.T) {
 		t.Fatal("ParseStatementID accepted an empty lane segment")
 	}
 }
+
+func TestStatementIDNonceBounds(t *testing.T) {
+	for _, nonce := range []string{"a:b", "a b", "a\x00b", "\x7f", "é", strings.Repeat("a", 129)} {
+		if _, err := ParseStatementID(testAccount + ":1:" + nonce); err == nil {
+			t.Errorf("accepted nonce %q", nonce)
+		}
+	}
+	flat := testAccount + ":1234567890123456:18446744073709551615:" + strings.Repeat("!~", 64)
+	if id, err := ParseStatementID(flat); err != nil || id.Flat() != flat {
+		t.Fatalf("boundary: %v, %v", id, err)
+	}
+}

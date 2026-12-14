@@ -570,6 +570,9 @@ func (p *Plugin) verifySchema(target sicore.InsertTarget, status registry.TableS
 	if schema.TableID != tableID {
 		return payloadexec.TableSchema{}, "", fmt.Errorf("storage_integrity agent: active table %s carries a schema for %q", tableID, schema.TableID)
 	}
+	if err := payloadexec.ValidateTableSchemaFields(schema); err != nil {
+		return payloadexec.TableSchema{}, "", fmt.Errorf("storage_integrity agent: invalid active schema: %w", err)
+	}
 	hash := payloadexec.TableSchemaHash(networkID, schema)
 	if hash != status.SchemaHash {
 		return payloadexec.TableSchema{}, "", fmt.Errorf("storage_integrity agent: active table %s schema_hash %s does not match the recomputed %s for network %s; refusing to sign", tableID, status.SchemaHash, hash, networkID)
@@ -586,7 +589,7 @@ func (p *Plugin) observeStatus(fn func(StatusObserver)) {
 // reserveStatementID durably reserves a client_seq on lane at the strict
 // input boundary (spec 2026-10-09 D16 (a)): an SDK-supplied id for this
 // agent's own account keeps its seq when it is in the lane's form (R9, refused
-// otherwise); a foreign or malformed id is minted over with the smallest free
+// otherwise, including a disallowed nonce). An unrelated query id gets the smallest free
 // seq or the next one and a fresh nonce. A recycled seq therefore only ever
 // appears under a NEW statement id; the agent never re-presents an id it sent.
 func (p *Plugin) reserveStatementID(lane seqLane, queryID string) (string, uint64, error) {

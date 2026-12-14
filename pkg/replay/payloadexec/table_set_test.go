@@ -359,3 +359,31 @@ func TestSchemaHashesForJob(t *testing.T) {
 		t.Fatalf("malformed carried schema = %v", err)
 	}
 }
+
+func TestDecodeTableSchemaJSONRejectsAmbiguousFields(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*TableSchema)
+	}{
+		{"table", func(s *TableSchema) { s.TableID += "\x00extra" }},
+		{"partition", func(s *TableSchema) { s.PartitionBy = "name\x00extra" }},
+		{"name", func(s *TableSchema) { s.Columns[0].Name = "name\x00String\x00balance" }},
+		{"type", func(s *TableSchema) { s.Columns[0].Type += "\x00extra" }},
+		{"empty", func(s *TableSchema) { s.Columns[0].Name = "" }},
+		{"duplicate", func(s *TableSchema) { s.Columns[0].Name = s.Columns[1].Name }},
+		{"reserved", func(s *TableSchema) { s.Columns[0].Name = "_hg_row_id" }},
+		{"no columns", func(s *TableSchema) { s.Columns = nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := addedSchema()
+			tc.edit(&s)
+			raw, err := json.Marshal(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := DecodeTableSchemaJSON(s.TableID, string(raw)); err == nil {
+				t.Fatalf("accepted invalid schema %s", raw)
+			}
+		})
+	}
+}
