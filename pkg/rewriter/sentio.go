@@ -21,7 +21,6 @@ import (
 	"github.com/housegate/housegate/pkg/peer"
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/route"
-	"github.com/housegate/housegate/pkg/sitable"
 	"github.com/housegate/housegate/pkg/sqlmeta"
 	pb "github.com/housegate/rewriter-proto/gen/pb"
 )
@@ -249,25 +248,27 @@ func (f *SentioNetworkFactory) Close() error {
 	return f.backend.Close()
 }
 
-// sentioRewriter is the per-connection Rewriter. It is intentionally
-// small — all heavy resources live on the Factory; the per-conn state
-// is just (factory pointer + session reference + last SQL + last
-// effective account so RewriteErrorMessage can reuse the same gating
-// principal Rewrite used).
+// The last successful execution is immutable and scoped to this connection.
+// Never reconstruct its routing or mint new credentials on the error path.
+type executionContext struct {
+	original, executed string
+	args               *pb.RewriteTableDynamicArgs
+}
+
 type sentioRewriter struct {
 	factory *SentioNetworkFactory
 	sess    Session
 
-	mu                   sync.Mutex
-	lastSQL              string
-	lastEffectiveAccount string
-	lastSnapshot         sitable.Snapshot
-
+	mu     sync.Mutex
+	last   *executionContext
 	closed atomic.Bool
 }
 
 func (r *sentioRewriter) Close() error {
 	r.closed.Store(true)
+	r.mu.Lock()
+	r.last = nil
+	r.mu.Unlock()
 	return nil
 }
 
@@ -276,8 +277,7 @@ func (r *sentioRewriter) Close() error {
 //  1. Build DynamicArgs from the auth-filtered network state.
 //  2. Call the rewriter gRPC service with the dynamic-args arm; the
 //     rewriter applies whichever rule matches the parsed statement type.
-//  3. Stash the input SQL so RewriteErrorMessage can use it as
-//     context.
+//  3. Retain the final successful execution for error inversion.
 //
 // Error handling (spec 2026-09-26 T8): every non-Success engine answer,
 // UnsupportedStatement included, and every failure after the request reached
@@ -287,6 +287,9 @@ func (r *sentioRewriter) Close() error {
 // Options.FailOpenOnUnavailable is set and storage integrity is disabled; only
 // then is it an *UnavailableError the plugin may log and forward past.
 func (r *sentioRewriter) Rewrite(ctx context.Context, sql, effectiveAccount string) (RewriteResult, error) {
+	r.mu.Lock()
+	r.last = nil
+	r.mu.Unlock()
 	if r.closed.Load() {
 		return RewriteResult{}, r.rewriteFailure(&UnavailableError{Cause: errors.New("rewriter closed")})
 	}
@@ -300,12 +303,6 @@ func (r *sentioRewriter) Rewrite(ctx context.Context, sql, effectiveAccount stri
 
 	si := r.factory.options.StorageIntegrity
 	snap := si.snapshotFor(ctx)
-	r.mu.Lock()
-	r.lastSQL = sql
-	r.lastEffectiveAccount = effectiveAccount
-	r.lastSnapshot = snap
-	r.mu.Unlock()
-
 	dbMap, knownPhys, err := r.factory.buildDatabaseMap(effectiveAccount)
 	if err != nil {
 		return RewriteResult{}, r.engineFailure(fmt.Errorf("build database map: %w", err))
@@ -357,7 +354,8 @@ func (r *sentioRewriter) Rewrite(ctx context.Context, sql, effectiveAccount stri
 			if err != nil {
 				return RewriteResult{}, err
 			}
-			second, err := r.rewriteOnce(ctx, sql, buildDynamicArgs(dbMap, knownPhys, protectedDatabases(r.factory.options.PhysicalDatabase), r.sess.LogicalDatabaseName(), r.sess.PhysicalDatabaseName(), r.factory.options.Delim, logicalToRemote, remoteUpstreams, partsArgs))
+			dynArgs = buildDynamicArgs(dbMap, knownPhys, protectedDatabases(r.factory.options.PhysicalDatabase), r.sess.LogicalDatabaseName(), r.sess.PhysicalDatabaseName(), r.factory.options.Delim, logicalToRemote, remoteUpstreams, partsArgs)
+			second, err := r.rewriteOnce(ctx, sql, dynArgs)
 			if err != nil {
 				return RewriteResult{}, err
 			}
@@ -397,6 +395,11 @@ func (r *sentioRewriter) Rewrite(ctx context.Context, sql, effectiveAccount stri
 		return RewriteResult{}, &RejectedError{Code: pb.RewriteCode_RewriteError,
 			Message: "rewriter returned an empty statement"}
 	}
+	r.mu.Lock()
+	if !r.closed.Load() {
+		r.last = &executionContext{original: sql, executed: resp.GetSqlAfterRewrite(), args: dynArgs}
+	}
+	r.mu.Unlock()
 	r.maybeUpdateLogicalDatabase(sql, resp)
 	return RewriteResult{
 		SQL:                             resp.GetSqlAfterRewrite(),
@@ -523,49 +526,27 @@ func extractUseTarget(sql string) string {
 	return ""
 }
 
-// RewriteErrorMessage calls the rewriter's RewriteErrorMessage RPC
-// using the SQL of the most recent Rewrite call as context. If no
-// Rewrite has happened on this connection, the message is returned
-// unchanged.
+// RewriteErrorMessage never returns unverified text, even if a legacy
+// backend ignores the new fields and returns Success.
 func (r *sentioRewriter) RewriteErrorMessage(ctx context.Context, message string) (string, error) {
-	if r.closed.Load() {
-		return message, nil
+	if message == "" {
+		return "", nil
 	}
 	r.mu.Lock()
-	sql := r.lastSQL
-	effectiveAccount := r.lastEffectiveAccount
-	snap := r.lastSnapshot
+	last := r.last
 	r.mu.Unlock()
-	if sql == "" {
-		return message, nil
+	if r.closed.Load() || last == nil || last.original == "" || last.executed == "" {
+		return "", errors.New("missing rewrite execution context")
 	}
-
-	// effectiveAccount is the principal the originating Rewrite call
-	// gated against (owner when SQL_x_payer was validated, signer
-	// otherwise). Reuse it so the reverse-map sees the same database_map
-	// — falling back to sess.Account() would lose owner-only logical DBs
-	// from the map and miss reverse-mappings for them. Empty when
-	// Rewrite has not run on this connection yet (sql == "" already
-	// returned above).
-	if effectiveAccount == "" {
-		effectiveAccount = r.sess.Account()
-	}
-	dbMap, knownPhys, err := r.factory.buildDatabaseMap(effectiveAccount)
-	if err != nil {
-		return message, fmt.Errorf("build database map: %w", err)
-	}
-	logicalToRemote, remoteUpstreams := r.factory.buildRemoteUpstreams(dbMap)
-	if snap == nil {
-		snap = r.factory.options.StorageIntegrity.snapshotFor(ctx)
-	}
-	localizeReplicaServedUse(sql, snap, logicalToRemote)
-	siArgs, _ := buildStorageIntegrityArgs(r.factory.options.StorageIntegrity, snap, r.factory.options.StorageIntegrity.DefaultReadMode, nil)
-	dynArgs := buildDynamicArgs(dbMap, knownPhys, protectedDatabases(r.factory.options.PhysicalDatabase), r.sess.LogicalDatabaseName(), r.sess.PhysicalDatabaseName(), r.factory.options.Delim, logicalToRemote, remoteUpstreams, siArgs)
-
+	executed := last.executed
 	req := &pb.RewriteErrorMessageRequest{
-		Sql:          sql,
-		ErrorMessage: message,
-		Options:      []*pb.RewriteOption{rewriteOption(dynArgs)},
+		Sql: last.original, ExecutedSql: &executed, ErrorMessage: message,
+		Options: []*pb.RewriteOption{rewriteOption(last.args)},
+	}
+	for _, remote := range last.args.GetRemoteUpstreams() {
+		if password := remote.GetPassword(); password != "" {
+			req.RedactedLiterals = append(req.RedactedLiterals, password)
+		}
 	}
 	timeout := r.factory.options.Timeout
 	if timeout == 0 {
@@ -575,13 +556,9 @@ func (r *sentioRewriter) RewriteErrorMessage(ctx context.Context, message string
 	defer cancel()
 
 	resp, err := r.factory.backend.RewriteErrorMessage(ctxWithTimeout, req)
-	if err != nil {
-		return message, fmt.Errorf("RewriteErrorMessage: %w", err)
-	}
-	if resp.Code != pb.RewriteCode_Success {
-		// The message names what the rewritten statement touched; without
-		// the inversion it cannot go back to the client as is.
-		return message, fmt.Errorf("RewriteErrorMessage: %s: %s", resp.Code, resp.Message)
+	if err != nil || resp.GetCode() != pb.RewriteCode_Success || !resp.GetExecutionContextApplied() ||
+		len(req.RedactedLiterals) != 0 || resp.GetErrorAfterRewrite() == "" {
+		return "", errors.New("error inversion was not verified")
 	}
 	return resp.ErrorAfterRewrite, nil
 }

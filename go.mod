@@ -104,7 +104,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/holiman/uint256 v1.3.2 // indirect
 	github.com/housegate/rewriter-go v0.25.0
-	github.com/housegate/rewriter-proto v0.4.0
+	github.com/housegate/rewriter-proto v0.6.1-0.20261214021630-ccbea425255e
 	github.com/klauspost/compress v1.20.4
 	github.com/klauspost/cpuid/v2 v2.2.9 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect

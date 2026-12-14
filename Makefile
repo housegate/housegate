@@ -15,7 +15,7 @@ test:
 docker:
 	bazel build --extra_toolchains=@zig_sdk//toolchain:linux_amd64_gnu.2.31 --platforms=@rules_go//go/toolchain:linux_amd64 --@rules_go//go/config:static=true //cmd:housegate
 	cp -f bazel-bin/cmd/housegate_/housegate housegate
-	docker build -f deploy/Dockerfile -t $(IMAGE) .
+	docker build -f Dockerfile -t $(IMAGE) .
 	rm -f housegate
 
 push:

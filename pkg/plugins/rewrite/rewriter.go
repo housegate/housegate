@@ -205,11 +205,10 @@ func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error {
 		var rej *rewriter.RejectedError
 		if errors.As(err, &rej) {
 			if rej.Cause != nil {
-				// The cause (rewriter address, engine internals) is logged
-				// here only; the client sees rej.Message (review L4).
-				logger.Warnw("rewriter: statement rejected (fail-closed)", "code", rej.Code.String(), "message", rej.Message, "cause", rej.Cause.Error())
+				// Backend diagnostics can include fragments of executed SQL.
+				logger.Warnw("rewriter: statement rejected (fail-closed)", "code", rej.Code.String())
 			} else {
-				logger.Infow("rewriter: statement rejected (fail-closed)", "code", rej.Code.String(), "message", rej.Message)
+				logger.Infow("rewriter: statement rejected (fail-closed)", "code", rej.Code.String())
 			}
 			return rej
 		}
@@ -295,6 +294,7 @@ func (p *Plugin) OnException(ctx context.Context, sess chsession.Session, exc *c
 	}
 	rw := p.rewriterFor(sess)
 	if rw == nil {
+		exc.Message = WithheldExceptionMessage
 		return nil
 	}
 	rewritten, err := rw.RewriteErrorMessage(ctx, exc.Message)
