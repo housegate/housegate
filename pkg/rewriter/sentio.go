@@ -255,6 +255,17 @@ type executionContext struct {
 	args               *pb.RewriteTableDynamicArgs
 }
 
+// Sensitive executions must be withheld even with a verified backend.
+// Keep neither the credentials nor the SQL containing them for a second RPC.
+func errorExecutionContext(original, executed string, args *pb.RewriteTableDynamicArgs) *executionContext {
+	for _, remote := range args.GetRemoteUpstreams() {
+		if remote.GetPassword() != "" {
+			return nil
+		}
+	}
+	return &executionContext{original: original, executed: executed, args: args}
+}
+
 type sentioRewriter struct {
 	factory *SentioNetworkFactory
 	sess    Session
@@ -397,7 +408,7 @@ func (r *sentioRewriter) Rewrite(ctx context.Context, sql, effectiveAccount stri
 	}
 	r.mu.Lock()
 	if !r.closed.Load() {
-		r.last = &executionContext{original: sql, executed: resp.GetSqlAfterRewrite(), args: dynArgs}
+		r.last = errorExecutionContext(sql, resp.GetSqlAfterRewrite(), dynArgs)
 	}
 	r.mu.Unlock()
 	r.maybeUpdateLogicalDatabase(sql, resp)
@@ -543,11 +554,6 @@ func (r *sentioRewriter) RewriteErrorMessage(ctx context.Context, message string
 		Sql: last.original, ExecutedSql: &executed, ErrorMessage: message,
 		Options: []*pb.RewriteOption{rewriteOption(last.args)},
 	}
-	for _, remote := range last.args.GetRemoteUpstreams() {
-		if password := remote.GetPassword(); password != "" {
-			req.RedactedLiterals = append(req.RedactedLiterals, password)
-		}
-	}
 	timeout := r.factory.options.Timeout
 	if timeout == 0 {
 		timeout = 5 * time.Second
@@ -557,7 +563,7 @@ func (r *sentioRewriter) RewriteErrorMessage(ctx context.Context, message string
 
 	resp, err := r.factory.backend.RewriteErrorMessage(ctxWithTimeout, req)
 	if err != nil || resp.GetCode() != pb.RewriteCode_Success || !resp.GetExecutionContextApplied() ||
-		len(req.RedactedLiterals) != 0 || resp.GetErrorAfterRewrite() == "" {
+		resp.GetErrorAfterRewrite() == "" {
 		return "", errors.New("error inversion was not verified")
 	}
 	return resp.ErrorAfterRewrite, nil

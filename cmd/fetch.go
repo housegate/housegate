@@ -34,7 +34,7 @@ func runFetchRewriterLib(args []string) int {
 		return 2
 	}
 	if *tag == "" {
-		fmt.Fprintln(os.Stderr, "usage: housegate fetch-rewriter-lib [--tag vX.Y.Z] [--dest dir] [--sha256 hex | --require-checksum] [--base-url url]")
+		fmt.Fprintln(os.Stderr, "usage: housegate fetch-rewriter-lib [--tag vX.Y.Z] [--dest dir] [--sha256 hex] [--require-checksum=true] [--base-url url]")
 		return 2
 	}
 	path, err := ffifetch.Fetch(context.Background(), ffifetch.Options{

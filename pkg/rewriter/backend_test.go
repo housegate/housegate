@@ -713,11 +713,16 @@ func TestErrorInversionRequiresExecutionContext(t *testing.T) {
 	}
 	be.errMsgResp.ExecutionContextApplied = true
 	rw.last.args.RemoteUpstreams = map[string]*pb.RewriteTableDynamicArgs_RemoteUpstream{"peer": {Password: "fixture-secret"}}
+	be.lastErrReq = nil
+	rw.last = errorExecutionContext(rw.last.original, rw.last.executed, rw.last.args)
 	if got, err := rw.RewriteErrorMessage(ctx, "partial fixture-sec"); err == nil || got != "" {
 		t.Fatal("credential-bearing execution was not withheld")
 	}
-	if literals := be.lastErrReq.GetRedactedLiterals(); len(literals) != 1 || literals[0] != "fixture-secret" {
-		t.Fatal("original literal was not included")
+	if be.lastErrReq != nil || rw.last != nil {
+		t.Fatal("credential-bearing execution was retained or sent for inversion")
+	}
+	if _, err := rw.Rewrite(ctx, "SELECT 2", "acct"); err != nil || rw.last == nil {
+		t.Fatal("expected a fresh execution context")
 	}
 	be.err = errors.New("refusal")
 	if _, err := rw.Rewrite(ctx, "SELECT 3", "acct"); err == nil {

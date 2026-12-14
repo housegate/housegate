@@ -32,7 +32,6 @@ validate_checksum: false
 agent:
   mode: true
   # No upstream — Selector picks one via NetworkState (RPC) below.
-  private_key_hex: "0x03bef7ad0f263e542a6bc04ba07ca41a958e5ed6e44a504deaec98aebf04d8b2"
 
 network_state:
   # http(s):// scheme triggers the RpcNetworkState backend.
@@ -42,7 +41,7 @@ network_state:
   endpoint_chain_id: 7892301
 
 logging:
-  queries: true
+  queries: false
   data: false
   max_query_bytes: 300
   max_data_bytes: 200
