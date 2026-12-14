@@ -245,26 +245,10 @@ func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error {
 		qctx.RewrittenSQL = res.SQL
 		qctx.Query.Body = res.SQL
 		qctx.Session.State().MarkActiveRewrite(nil)
-		// Project AccessedTables to []string of "db.table" (or bare
-		// "table" when unqualified) so Zap emits a clean array rather
-		// than reflect-marshalling each AccessedTable struct's five
-		// fields. Preserves the log shape ops dashboards key off.
-		accessedTableNames := make([]string, len(res.AccessedTables))
-		for i, t := range res.AccessedTables {
-			if t.OriginalDatabase == "" {
-				accessedTableNames[i] = t.OriginalTable
-			} else {
-				accessedTableNames[i] = t.OriginalDatabase + "." + t.OriginalTable
-			}
-		}
-		logger.Debugw("rewriter: SQL rewritten",
-			"original", qctx.OriginalSQL,
-			"rewritten", res.SQL,
-			"statement_type", res.StatementType,
-			"accessed_tables", accessedTableNames,
-			"table_rewrites", res.TableRewrites,
-			"database_rewrites", res.DatabaseRewrites,
-		)
+		// Neither SQL nor derived names are log-safe. A nested remote call
+		// can also appear in a generated alias.
+		logger.Debugw("rewriter: SQL rewritten", "statement_type", res.StatementType,
+			"accessed_table_count", len(res.AccessedTables), "rewritten_bytes", len(res.SQL))
 	}
 	return nil
 }
@@ -316,7 +300,7 @@ func (p *Plugin) OnException(ctx context.Context, sess chsession.Session, exc *c
 	rewritten, err := rw.RewriteErrorMessage(ctx, exc.Message)
 	if err != nil {
 		_, logger := log.FromContext(ctx)
-		logger.Warne(err, "rewriter: error reverse-map failed, withholding the message")
+		logger.Warnw("rewriter: error reverse-map failed, withholding the message")
 		exc.Message = WithheldExceptionMessage
 		return nil
 	}

@@ -10,7 +10,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -36,27 +35,7 @@ type Plugin struct {
 	TableState       sitable.TableState
 }
 
-// maxLoggedStatementBytes bounds the statement text carried by a refusal log.
-const maxLoggedStatementBytes = 512
-
-// truncatedMarker is appended to a statement cut by truncateStatement.
-const truncatedMarker = "…(truncated)"
-
-// truncateStatement returns sql cut to at most maxLoggedStatementBytes bytes on
-// a UTF-8 rune boundary, followed by truncatedMarker when anything was cut.
-func truncateStatement(sql string) string {
-	if len(sql) <= maxLoggedStatementBytes {
-		return sql
-	}
-	cut := maxLoggedStatementBytes
-	for cut > 0 && !utf8.RuneStart(sql[cut]) {
-		cut--
-	}
-	return sql[:cut] + truncatedMarker
-}
-
-// logRefusal emits one warn line naming the refused statement so operators can
-// see which peer query was blocked. It never logs settings or tokens.
+// Never log SQL fragments. Even short prefixes can contain remote credentials.
 func logRefusal(ctx context.Context, peer, reason string, tableIDs []string, sql string) {
 	_, logger := log.FromContext(ctx, "plugin", "sipeerguard")
 	logger.Warnw("peer statement refused by storage-integrity host guard",
@@ -64,7 +43,7 @@ func logRefusal(ctx context.Context, peer, reason string, tableIDs []string, sql
 		"reason", reason,
 		"peer_address", peer,
 		"table_ids", tableIDs,
-		"statement", truncateStatement(sql))
+		"statement_bytes", len(sql))
 }
 
 // OnQuery acts only on peer-trusted, non-forwarded sessions.

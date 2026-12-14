@@ -196,13 +196,9 @@ func captureLogs(t *testing.T) (context.Context, *bytes.Buffer) {
 	return log.WithContext(context.Background(), log.New(slog.NewTextHandler(&buf, nil))), &buf
 }
 
-func TestRefusalLogsTruncatedStatementAtWarn(t *testing.T) {
+func TestRefusalOmitsStatementAtWarn(t *testing.T) {
 	ctx, buf := captureLogs(t)
-	// "SELECT 'x" is 9 bytes, so the 512-byte cut lands inside a 3-byte CJK rune.
-	sql := "SELECT 'x" + strings.Repeat("数据", 400) + "' FROM `devnet2`.`devnet101.swap_new106`"
-	if len(sql) <= 512 {
-		t.Fatalf("test statement is only %d bytes", len(sql))
-	}
+	sql := "SELECT remote('h','db','t','u','sensitive-fixture') FROM `devnet2`.`devnet101.swap_new106`"
 	g := newGuard(sitable.Active)
 	var clientErr *chproto.ClientError
 	if err := g.OnQuery(ctx, guardQuery(guardSession(t, true, false), sql)); !errors.As(err, &clientErr) {
@@ -218,39 +214,18 @@ func TestRefusalLogsTruncatedStatementAtWarn(t *testing.T) {
 		"code=392",
 		"peer_address=10.0.0.9:9000",
 		"devnet101.swap_new106",
-		"…(truncated)",
+		"statement_bytes=",
 		"plugin=sipeerguard",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log line missing %q: %s", want, out)
 		}
 	}
-	if strings.Contains(out, "FROM `devnet2`") {
-		t.Errorf("statement tail was not truncated: %s", out)
+	if strings.Contains(out, "SELECT") || strings.Contains(out, "sensitive-fixture") {
+		t.Errorf("statement was logged: %s", out)
 	}
 	if !utf8.ValidString(out) {
 		t.Errorf("log line is not valid UTF-8: %q", out)
-	}
-}
-
-func TestTruncateStatement(t *testing.T) {
-	if got := truncateStatement("SELECT 1"); got != "SELECT 1" {
-		t.Fatalf("short statement changed: %q", got)
-	}
-	exact := strings.Repeat("a", 512)
-	if got := truncateStatement(exact); got != exact {
-		t.Fatalf("512-byte statement must pass unchanged")
-	}
-	for pad := 0; pad < 3; pad++ {
-		sql := strings.Repeat("a", pad) + strings.Repeat("数", 400)
-		got := truncateStatement(sql)
-		body, ok := strings.CutSuffix(got, "…(truncated)")
-		if !ok {
-			t.Fatalf("pad %d: missing marker: %q", pad, got)
-		}
-		if !utf8.ValidString(body) || len(body) > 512 || len(body) < 510 {
-			t.Fatalf("pad %d: body len %d valid=%v", pad, len(body), utf8.ValidString(body))
-		}
 	}
 }
 
