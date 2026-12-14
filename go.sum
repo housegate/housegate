@@ -167,10 +167,10 @@ github.com/holiman/bloomfilter/v2 v2.0.3 h1:73e0e/V0tCydx14a0SCYS/EWCxgwLZ18CZcZ
 github.com/holiman/bloomfilter/v2 v2.0.3/go.mod h1:zpoh+gs7qcpqrHr3dB55AMiJwo0iURXE7ZOP9L9hSkA=
 github.com/holiman/uint256 v1.3.2 h1:a9EgMPSC1AAaj1SZL5zIQD3WbwTuHrMGOerLjGmM/TA=
 github.com/holiman/uint256 v1.3.2/go.mod h1:EOMSn4q6Nyt9P6efbI3bueV4e1b3dGlUCXeiRV4ng7E=
-github.com/housegate/rewriter-go v0.25.0 h1:GMltOU2PO6S7ONWIZkgJ+iUpa40t4DTlMYBK0xOwr8o=
-github.com/housegate/rewriter-go v0.25.0/go.mod h1:xeG4nzzhkGgePEQdk9fn4u4UjmoMDdVvJsyXwhSUHeo=
-github.com/housegate/rewriter-proto v0.4.0 h1:6ENKNqYtZUMqST10E/7JlYH0OE+0F+AkVNZZfA0fQEA=
-github.com/housegate/rewriter-proto v0.4.0/go.mod h1:37lVQ0Qz3nK5vDZ6jspyIAvCR0dOFLHKsGv6d03Ifxk=
+github.com/housegate/rewriter-go v0.25.1-0.20261214025759-310c2a5cfb4f h1:snOuLLLXNn7YEEBn3ZMaRFYbq11Y9ujg+MihANxCrTo=
+github.com/housegate/rewriter-go v0.25.1-0.20261214025759-310c2a5cfb4f/go.mod h1:M5Fq0qYTiFypYMoFU571QqxLibYfYfLgFv5plvN9xKc=
+github.com/housegate/rewriter-proto v0.6.1-0.20261214021630-ccbea425255e h1:k+fBXU7GljdhyJn+Nuo+1gLWa4N46BzDvMBN4qjlkFE=
+github.com/housegate/rewriter-proto v0.6.1-0.20261214021630-ccbea425255e/go.mod h1:+ejCXZWmByrR9Wj/Do37ZOi5LD6J5IGcLBFxgG6/02Y=
 github.com/huin/goupnp v1.3.0 h1:UvLUlWDNpoUdYzb2TCn+MuTWtcjXKSza2n6CBdQ0xXc=
 github.com/huin/goupnp v1.3.0/go.mod h1:gnGPsThkYa7bFi/KWmEysQRf48l2dvR5bxr2OFckNX8=
 github.com/influxdata/influxdb-client-go/v2 v2.4.0 h1:HGBfZYStlx3Kqvsv1h2pJixbCl/jhnFtxpKFAv9Tu5k=

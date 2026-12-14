@@ -48,7 +48,7 @@ func (f *fakeBackend) RewriteErrorMessage(_ context.Context, req *pb.RewriteErro
 	if f.errMsgResp != nil {
 		return f.errMsgResp, nil
 	}
-	return &pb.RewriteErrorMessageResponse{Code: pb.RewriteCode_Success, ErrorAfterRewrite: "inverted"}, nil
+	return &pb.RewriteErrorMessageResponse{Code: pb.RewriteCode_Success, ErrorAfterRewrite: "inverted", ExecutionContextApplied: true}, nil
 }
 
 func (f *fakeBackend) MaterializeSQL(ctx context.Context, req *pb.MaterializeSQLRequest) (*pb.MaterializeSQLResponse, error) {
@@ -410,7 +410,7 @@ func TestSentioRewriter_UseRegexFallbackMirrorsKnownPhysical(t *testing.T) {
 	}
 }
 
-// TestSentioRewriter_RewriteErrorMessage: no-op before any Rewrite (no
+// TestSentioRewriter_RewriteErrorMessage: refuse before any Rewrite (no
 // backend call), then after a Rewrite the stashed SQL travels in the
 // request and the backend's inversion is returned.
 func TestSentioRewriter_RewriteErrorMessage(t *testing.T) {
@@ -422,8 +422,8 @@ func TestSentioRewriter_RewriteErrorMessage(t *testing.T) {
 	rw := newFakeFactory(be).NewRewriter(&fakeSession{})
 
 	out, err := rw.RewriteErrorMessage(context.Background(), "boom")
-	if err != nil || out != "boom" {
-		t.Fatalf("pre-Rewrite passthrough: out=%q err=%v, want boom/nil", out, err)
+	if err == nil || out != "" {
+		t.Fatalf("missing context: out=%q err=%v, want empty/error", out, err)
 	}
 	if be.lastErrReq != nil {
 		t.Fatal("backend must not be called before any Rewrite stashed SQL")
@@ -694,5 +694,41 @@ func TestSentioRewriter_InsertIntoSITableWithoutLaneIsRejected(t *testing.T) {
 	res, err := newSIFactory(be, nil, true).NewRewriter(&fakeSession{}).Rewrite(context.Background(), "INSERT INTO db1.t (a) VALUES (1)", "")
 	if err != nil || res.StatementType != sqlmeta.StatementTypeInsert {
 		t.Fatalf("with the lane enabled the INSERT proceeds to the ingress: %v %v", res, err)
+	}
+}
+
+func TestErrorInversionRequiresExecutionContext(t *testing.T) {
+	ctx := context.Background()
+	be := &fakeBackend{resp: &pb.RewriteSQLResponse{Code: pb.RewriteCode_Success, SqlAfterRewrite: "SELECT 2"}}
+	rw := newFakeFactory(be).NewRewriter(&fakeSession{}).(*sentioRewriter)
+	if _, err := rw.Rewrite(ctx, "SELECT 1", "acct"); err != nil {
+		t.Fatal(err)
+	}
+	be.errMsgResp = &pb.RewriteErrorMessageResponse{Code: pb.RewriteCode_Success, ErrorAfterRewrite: "unsafe"}
+	if got, err := rw.RewriteErrorMessage(ctx, "upstream"); err == nil || got != "" {
+		t.Fatal("legacy backend was trusted")
+	}
+	if be.lastErrReq.GetExecutedSql() != "SELECT 2" || be.lastErrReq.GetOptions()[0].GetTableNameArgs().GetDynamicArgs() != be.lastReq.GetOptions()[0].GetTableNameArgs().GetDynamicArgs() {
+		t.Fatal("lost execution inputs")
+	}
+	be.errMsgResp.ExecutionContextApplied = true
+	rw.last.args.RemoteUpstreams = map[string]*pb.RewriteTableDynamicArgs_RemoteUpstream{"peer": {Password: "fixture-secret"}}
+	be.lastErrReq = nil
+	rw.last = errorExecutionContext(rw.last.original, rw.last.executed, rw.last.args)
+	if got, err := rw.RewriteErrorMessage(ctx, "partial fixture-sec"); err == nil || got != "" {
+		t.Fatal("credential-bearing execution was not withheld")
+	}
+	if be.lastErrReq != nil || rw.last != nil {
+		t.Fatal("credential-bearing execution was retained or sent for inversion")
+	}
+	if _, err := rw.Rewrite(ctx, "SELECT 2", "acct"); err != nil || rw.last == nil {
+		t.Fatal("expected a fresh execution context")
+	}
+	be.err = errors.New("refusal")
+	if _, err := rw.Rewrite(ctx, "SELECT 3", "acct"); err == nil {
+		t.Fatal("expected failure")
+	}
+	if rw.last != nil {
+		t.Fatal("failed rewrite retained previous context")
 	}
 }

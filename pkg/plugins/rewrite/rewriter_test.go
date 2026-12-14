@@ -1,6 +1,7 @@
 package rewrite
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -572,5 +573,20 @@ func TestOnException_UsesTheReverseMappedMessage(t *testing.T) {
 	}
 	if exc.Message != mapped {
 		t.Fatalf("message = %q, want %q", exc.Message, mapped)
+	}
+}
+
+func TestRewriteDebugOmitsSQL(t *testing.T) {
+	var buf bytes.Buffer
+	ctx := log.WithContext(context.Background(), log.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	rw := &fakeRewriter{out: "SELECT * FROM remote('h','db','t','u','sensitive-fixture')"}
+	p := &Plugin{Factory: &fakeFactory{rw: rw}}
+	q := &plugin.QueryContext{Session: newSessionForTest(t, 3), OriginalSQL: "SELECT original_fixture", Query: &chproto.Query{Body: "SELECT original_fixture"}}
+	if err := p.OnQuery(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "rewritten_bytes=") || strings.Contains(out, "sensitive-fixture") || strings.Contains(out, "original_fixture") {
+		t.Fatal("missing rewrite metadata or exposed SQL")
 	}
 }

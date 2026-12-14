@@ -1192,10 +1192,10 @@ func TestOnQuery_PeerSessionWithAnOperatorFlagKeepsTheOperatorRules(t *testing.T
 
 // TestOnQuery_PeerRefusalCountsAndLogs: each refusal increments its reason
 // once and writes exactly one warn line with the contract's fields, the
-// statement cut to 512 bytes; an admitted leg counts and logs nothing.
+// statement omitted; an admitted leg counts and logs nothing.
 func TestOnQuery_PeerRefusalCountsAndLogs(t *testing.T) {
 	p := peerGuard()
-	long := "SELECT 'x" + strings.Repeat("数据", 400) + "' FROM hg_replica.db1__t"
+	long := "SELECT remote('h','db','t','u','sensitive-fixture'), 'x" + strings.Repeat("数据", 400) + "' FROM hg_replica.db1__t"
 	for _, tc := range []struct{ reason, sql, reservedField string }{
 		{"reserved_name", long, "reserved_name=hg_replica"},
 		{"identifier_placeholder", "SELECT * FROM {db:Identifier}.t", `reserved_name=""`},
@@ -1229,8 +1229,8 @@ func TestOnQuery_PeerRefusalCountsAndLogs(t *testing.T) {
 					t.Errorf("log line missing %q: %s", want, out)
 				}
 			}
-			if tc.sql == long && (!strings.Contains(out, "…(truncated)") || strings.Contains(out, "FROM hg_replica")) {
-				t.Errorf("the statement must be cut at 512 bytes: %s", out)
+			if strings.Contains(out, "SELECT") || strings.Contains(out, "sensitive-fixture") || !strings.Contains(out, "statement_bytes=") {
+				t.Errorf("unexpected statement logging: %s", out)
 			}
 		})
 	}

@@ -9,7 +9,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -354,10 +353,7 @@ func IsObjectCarrierName(name string) bool {
 	}
 }
 
-// refusePeer counts and logs one peer refusal and returns its ClientError. The
-// warn line names the peer and the statement, cut to maxLoggedStatementBytes;
-// it logs no settings, but the statement text can carry a nested remote()'s
-// peer-hello token, exactly as sipeerguard's refusal line can.
+// Omit the statement and any nested remote credentials from the log.
 func refusePeer(ctx context.Context, reason, reservedName, peerAddress, sql, message string) error {
 	peerRefusals.WithLabelValues(reason).Inc()
 	_, logger := log.FromContext(ctx, "plugin", "sireserved")
@@ -366,7 +362,7 @@ func refusePeer(ctx context.Context, reason, reservedName, peerAddress, sql, mes
 		"reason", reason,
 		"reserved_name", reservedName,
 		"peer_address", peerAddress,
-		"statement", truncateStatement(sql))
+		"statement_bytes", len(sql))
 	return &chproto.ClientError{Code: chproto.CodeQueryIsProhibited, Message: message}
 }
 
@@ -391,26 +387,6 @@ func identifierPlaceholderToken(tokens []sqlsurface.Token) bool {
 		}
 	}
 	return false
-}
-
-// maxLoggedStatementBytes bounds the statement text a peer refusal log carries,
-// as in sipeerguard (which imports this package, so it cannot be shared).
-const maxLoggedStatementBytes = 512
-
-// truncatedMarker is appended to a statement cut by truncateStatement.
-const truncatedMarker = "…(truncated)"
-
-// truncateStatement returns sql cut to at most maxLoggedStatementBytes bytes on
-// a UTF-8 rune boundary, followed by truncatedMarker when anything was cut.
-func truncateStatement(sql string) string {
-	if len(sql) <= maxLoggedStatementBytes {
-		return sql
-	}
-	cut := maxLoggedStatementBytes
-	for cut > 0 && !utf8.RuneStart(sql[cut]) {
-		cut--
-	}
-	return sql[:cut] + truncatedMarker
 }
 
 var (

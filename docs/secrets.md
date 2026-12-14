@@ -208,3 +208,7 @@ ckh_manager_config_path: "./configs/ckh_manager.prod.yaml.age"
 
 The proxy's `secretsload.Resolve` detects the `.age` suffix's contents
 (not the name) so you can use any filename convention you like.
+
+## Local examples
+
+The tracked server examples use the local ClickHouse manager fixture. Keep real credentials outside the repository. Generate encrypted files locally with `secret-encrypt` and set `ckh_manager_config_path` to the encrypted path. Files under `configs/` ending in `.age` are ignored. Removing a ciphertext from a checkout does not remove it from Git history. Rotate any real credentials previously stored there.

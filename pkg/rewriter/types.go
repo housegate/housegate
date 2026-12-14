@@ -146,9 +146,8 @@ type Rewriter interface {
 	// RewriteErrorMessage reverse-maps any rewritten table or database
 	// names appearing in `message` so that exception text references
 	// the names the client used. Uses the SQL of the most recent
-	// successful Rewrite call as context, plus the effectiveAccount
-	// captured during that call (so error reverse-mapping sees the same
-	// database_map the originating Rewrite did).
+	// successful Rewrite call and its exact execution arguments. Callers
+	// must withhold the message on any error.
 	RewriteErrorMessage(ctx context.Context, message string) (rewroteMessage string, err error)
 
 	// Close releases any per-connection resources. Safe to call
