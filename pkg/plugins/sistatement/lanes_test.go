@@ -79,6 +79,12 @@ func TestReserveStatementIDRefusesPreUpgradeNonceWithoutMinting(t *testing.T) {
 				t.Fatalf("lane %q nonce length %d: id=%q seq=%d next=%d err=%v", name, len(nonce), id, seq, lane.next, err)
 			}
 		}
+		for _, nonce := range []string{"a:b", "a:b:c", "a::b:c"} {
+			id, seq, err := p.reserveStatementID(lane, prefix+"7:"+nonce)
+			if err == nil || id != "" || seq != 0 || lane.next != 7 {
+				t.Fatalf("lane %q colon nonce %q: id=%q seq=%d next=%d err=%v", name, nonce, id, seq, lane.next, err)
+			}
+		}
 		accepted := prefix + "7:" + strings.Repeat("n", 128)
 		id, seq, err := p.reserveStatementID(lane, accepted)
 		if err != nil || id != strings.ToLower(accepted) || seq != 7 || lane.next != 7 {

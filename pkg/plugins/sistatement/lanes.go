@@ -326,7 +326,7 @@ func ownLanedStatementID(queryID, ownAccount, lane string) (sicore.StatementID, 
 	switch {
 	case lane != "" && (len(segments) != 3 || segments[0] != lane):
 		return sicore.StatementID{}, false, fmt.Errorf("SDK statement ids must use lane %s", lane)
-	case lane == "" && len(segments) == 3:
+	case lane == "" && len(segments) >= 3:
 		return sicore.StatementID{}, false, errSDKLegacyWhileLanesOff
 	}
 	// A retry may carry a nonce that was valid before the wire grammar

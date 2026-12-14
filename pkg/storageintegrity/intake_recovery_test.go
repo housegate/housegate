@@ -695,7 +695,8 @@ func TestRecoverOversizeLegacyNonce(t *testing.T) {
 
 type legacyRecoveryPreparer struct {
 	*ambiguousPreparePreparer
-	t *testing.T
+	t          *testing.T
+	rejectOnce bool
 }
 
 func (p *legacyRecoveryPreparer) PrepareLocalStatement(ctx context.Context, env StatementEnvelope, payload []byte) (PreparedLocalResult, error) {
@@ -707,6 +708,10 @@ func (p *legacyRecoveryPreparer) PrepareLocalStatement(ctx context.Context, env 
 	if _, ok := changed.SequencedLegacyID(); ok {
 		p.t.Fatal("sequenced identity must not transfer to a different envelope")
 	}
+	if p.rejectOnce {
+		p.rejectOnce = false
+		return PreparedLocalResult{}, ErrPrepareTerminalReject
+	}
 	return p.ambiguousPreparePreparer.PrepareLocalStatement(ctx, env, payload)
 }
 
@@ -716,10 +721,12 @@ func TestRecoverSequencedLegacyWithoutCandidate(t *testing.T) {
 		knownUnwritten bool
 		loseResponse   bool
 		wantLookups    int64
+		rejectOnce     bool
 	}{
-		{"known unwritten", true, false, 0},
-		{"lookup proves absence", false, false, 1},
-		{"lost prepare response", true, true, 1},
+		{"known unwritten", true, false, 0, false},
+		{"lookup proves absence", false, false, 1, false},
+		{"lost prepare response", true, true, 1, false},
+		{"pre-write rejection then restart", true, false, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -744,7 +751,7 @@ func TestRecoverSequencedLegacyWithoutCandidate(t *testing.T) {
 			if _, ok := env.SequencedLegacyID(); ok {
 				t.Fatal("parsing a legacy envelope cannot establish sequencing")
 			}
-			prep := &legacyRecoveryPreparer{&ambiguousPreparePreparer{lookupRecordingPreparer: newLookupRecordingPreparer(boundSource())}, t}
+			prep := &legacyRecoveryPreparer{&ambiguousPreparePreparer{lookupRecordingPreparer: newLookupRecordingPreparer(boundSource())}, t, tc.rejectOnce}
 			if tc.loseResponse {
 				prep.failOnce = 1
 			}
@@ -760,6 +767,19 @@ func TestRecoverSequencedLegacyWithoutCandidate(t *testing.T) {
 			}
 			q.submitErr = nil
 			q.submitStatus = SubmitOutcome{Category: OutcomeExactIdempotent}
+			if tc.rejectOnce {
+				res, err := orch.orchestrate(ctx, adm, true)
+				if err != nil || res.Ack2 || res.terminal || !res.sourceFrontierRetained || res.Lifecycle != LifecycleCleaned {
+					t.Fatalf("pre-write refusal must remain pending: %+v err=%v", res, err)
+				}
+				pending, ok, err := journal.LoadIntakeRecord(ctx, adm.StatementID)
+				if err != nil || !ok || pending.IsTerminal || !pending.PrepareKnownUnwritten || pending.Stage != LifecyclePreparing {
+					t.Fatalf("expected retryable journal after refusal: %+v err=%v", pending, err)
+				}
+				orch = NewOrchestratorWithQuerier(panicSubmitter{t: t}, prep, q, OrchestratorConfig{
+					ExpectedSource: "snode-A", Journal: journal, RecoveryRetryInterval: time.Millisecond,
+				})
+			}
 			if err := orch.DrainPending(ctx); err != nil {
 				t.Fatal(err)
 			}
