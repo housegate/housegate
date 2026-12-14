@@ -1,10 +1,10 @@
-IMAGE_REPO := us-west1-docker.pkg.dev/sentio-352722/sentio/housegate
+IMAGE_REPO ?= ghcr.io/housegate/housegate
 TAG ?= $(shell git rev-parse --short HEAD)
 IMAGE := $(IMAGE_REPO):$(TAG)
 
-.PHONY: build test docker push update-yaml apply sync-design-doc
+.PHONY: build test docker push
 
-all: build docker push update-yaml
+all: build docker
 
 build:
 	bazel build //cmd:housegate
@@ -20,17 +20,6 @@ docker:
 
 push:
 	docker push $(IMAGE)
-
-update-yaml:
-	@echo "Updating external k8s configs with image: $(IMAGE)"
-	sed -i 's|image: $(IMAGE_REPO):.*|image: $(IMAGE)|' external/production/k8s-sea/clickhouse/test-clickhouse.yaml
-	sed -i 's|image: $(IMAGE_REPO):.*|image: $(IMAGE)|' external/production/k8s-sea/clickhouse/clickhouse-extra.yaml
-	sed -i 's|image: $(IMAGE_REPO):.*|image: $(IMAGE)|' external/production/k8s-sea/clickhouse/auth_validate_ck.yaml
-
-apply:
-	kubectl apply -f external/production/k8s-sea/clickhouse/test-clickhouse.yaml
-	kubectl apply -f external/production/k8s-sea/clickhouse/clickhouse-extra.yaml
-	kubectl apply -f external/production/k8s-sea/clickhouse/auth_validate_ck.yaml
 
 # Integration test: stream replay from remote ClickHouse query_log to local proxy
 # Usage: make test-stream-replay POD=clickhouse-user-part-a-0-0-0 [NS=clickhouse] [SINCE="1 hour"] [N=0]
@@ -48,9 +37,3 @@ endif
 
 test-forwarding:
 	@./tools/run_tests.sh $(N)
-
-# Re-fetch the canonical design doc (housegate/docs) and splice it into
-# CLAUDE.md under the `# Target Architecture (Design Doc)` divider.
-# Requires `gh` CLI authenticated for the docs repo.
-sync-design-doc:
-	@./tools/sync_design_doc.sh

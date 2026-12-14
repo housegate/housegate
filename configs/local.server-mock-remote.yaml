@@ -16,7 +16,8 @@ streaming_buf_size: 131072
 validate_checksum: false
 
 credential_replace_enabled: true
-ckh_manager_config_path: "./configs/local.clickhouse_manager.yaml.age"
+# Local fixture only. For deployed credentials use a separately managed encrypted file (docs/secrets.md).
+ckh_manager_config_path: "./configs/local.clickhouse_manager.yaml"
 
 redis_default_addr: "localhost:6379"
 

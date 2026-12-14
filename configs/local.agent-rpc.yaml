@@ -19,8 +19,8 @@
 # Without a config file, `HOUSEGATE_AGENT_KEY=… housegate` gives the same agent against the
 # devnet2 preset; see README §1.2.
 
-listen: "0.0.0.0:10005"
-metrics_listen: "0.0.0.0:10095"
+listen: "127.0.0.1:10005"
+metrics_listen: "127.0.0.1:10095"
 dial_timeout: "5s"
 idle_timeout: "5m"
 shutdown_timeout: "30s"
@@ -36,7 +36,10 @@ agent:
 
 network_state:
   # http(s):// scheme triggers the RpcNetworkState backend.
-  source: "http://64.38.144.158:10003"
+  source: "https://devnet2-network.sentio.xyz"
+  endpoint_tls: true
+  endpoint_verify: "signer"
+  endpoint_chain_id: 7892301
 
 logging:
   queries: true

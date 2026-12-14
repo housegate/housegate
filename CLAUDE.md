@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-It describes the **current state** of the code (what exists today, build/test commands, known rough edges). For the canonical north-star design, see [housegate/docs/docs/architecture.md](https://github.com/housegate/docs/blob/main/docs/architecture.md). The legacy god-file `*Proxy` has been removed; the live code is the plugin-based relay described here.
+It describes the **current state** of the code (what exists today, build/test commands, known rough edges). The legacy god-file `*Proxy` has been removed; the live code is the plugin-based relay described here.
 
 ## Build & Test
 

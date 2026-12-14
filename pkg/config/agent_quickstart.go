@@ -41,8 +41,7 @@ type AgentNetworkPreset struct {
 // devnet2 bootstraps from its network-state host behind a public certificate
 // and verifies every indexer endpoint by the signer the registry lists
 // (chain 7892301, the devnet2 L2). The indexers serve signer-bound TLS on
-// their advertised ports and stop accepting public plaintext, so the earlier
-// preset (plaintext http://64.38.144.158:32003) stops working then.
+// their advertised ports and refuse public plaintext.
 var AgentNetworkPresets = map[string]AgentNetworkPreset{
 	"devnet2": {
 		Source:          "https://devnet2-network.sentio.xyz",

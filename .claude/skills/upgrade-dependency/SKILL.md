@@ -165,7 +165,7 @@ Record the ratio in the commit message and PR (e.g. "fails 5/10 on clean main, 1
 Commit message should carry: the version table, **the API break and why the fix is behaviour-preserving**, and the verification results including the baseline ratio.
 
 `gh` gotchas in this repo:
-- `origin` is `git@sentio:housegate/housegate.git` (an SSH host alias for github.com). Pushing works with the SSH key; `gh` uses its own token and may be a *different* identity.
+- Check both the Git remote and the active GitHub account before publishing. Git and `gh` can use different identities.
 - If `gh pr create` fails with `GraphQL: must be a collaborator`, the active `gh` account lacks access. Check with `gh api user --jq '.login'` and `gh api repos/housegate/housegate --jq '.permissions'`.
 - **`gh auth switch` must be verified in the same shell invocation as the command that depends on it.** The active account has been observed reverting between separate tool calls — always chain `gh auth switch --user <x>; gh api user --jq '.login'; <command>`.
 

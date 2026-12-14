@@ -5,8 +5,7 @@ load("@rules_multirun//:defs.bzl", "command", "multirun")
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 
 REGISTRIES = {
-    "gar": "us-west1-docker.pkg.dev/sentio-352722/sentio",
-    "harbor": "docker.sentioxyz.co/sentio",
+    "ghcr": "ghcr.io/housegate",
 }
 
 all_dev_images = {
