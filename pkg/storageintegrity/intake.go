@@ -129,6 +129,22 @@ type StatementEnvelope struct {
 	SettingsHash    string
 	SchemaHash      string
 	RowIDProfileID  string
+
+	// In-memory only, on the copy passed to the source during recovery.
+	sequencedLegacy *StatementEnvelope
+}
+
+// SequencedLegacyID lets a source adapter recover an old ID exclusively for
+// the exact journal envelope confirmed sequenced before local preparation.
+// New admissions, modified copies, and deserialized envelopes have no proof.
+func (env StatementEnvelope) SequencedLegacyID() (StatementID, bool) {
+	original := env.sequencedLegacy
+	env.sequencedLegacy = nil
+	if original == nil || *original != env {
+		return StatementID{}, false
+	}
+	id, err := parseStatementID(env.StatementID, true)
+	return id, err == nil
 }
 
 // Bound the untrusted metadata independently of the native payload budget.
@@ -1103,10 +1119,15 @@ func (o *Orchestrator) run(ctx context.Context, env StatementEnvelope, adm Admis
 				hasPrepared = true
 			}
 		}
-		// Old journals may carry metadata that new admissions reject. Avoid
-		// preparing or resubmitting it. Resolve the previous outcome first,
-		// preserving the candidate when the arbiter already sequenced it.
-		if _, idErr := ParseStatementID(env.StatementID); idErr != nil || len(env.SQL) > MaxStatementSQLBytes || len(env.UserJWS) > MaxStatementJWSBytes {
+		// Never resubmit legacy metadata. Only a confirmed sequencing can
+		// authorize finishing a missing prepare after the source lookup above
+		// proved absence or a durable pre-write rejection ruled out a write.
+		_, idErr := ParseStatementID(env.StatementID)
+		legacy := idErr != nil || len(env.SQL) > MaxStatementSQLBytes || len(env.UserJWS) > MaxStatementJWSBytes
+		if legacy {
+			if !hasPrepared && rec.stage != "" && rec.stage != LifecyclePreparing {
+				return o.resultFor(rec), errors.New("intake: missing candidate after legacy prepare")
+			}
 			if o.querier == nil {
 				return o.resultFor(rec), errors.New("intake: legacy metadata requires a status query")
 			}
@@ -1115,9 +1136,12 @@ func (o *Orchestrator) run(ctx context.Context, env StatementEnvelope, adm Admis
 				if submit.Category.RequiresAbort() {
 					return o.abortKnownUnwrittenTerminal(ctx, o.resultFor(rec), rec, submit, submit.Reason)
 				}
-				return o.resultFor(rec), errors.New("intake: cannot resolve legacy statement without a prepared candidate")
+				if !submit.Category.PermitsAck2() {
+					return o.resultFor(rec), fmt.Errorf("intake: legacy submit unresolved: %s", submit.Reason)
+				}
 			}
-		} else if hasPrepared {
+		}
+		if hasPrepared && !legacy {
 			// A prior submit was retryable/unknown or errored: converge only the
 			// submit; never re-run the unsafe write. If the prior outcome was
 			// indeterminate and a querier is wired, query submit status first so an
@@ -1137,17 +1161,25 @@ func (o *Orchestrator) run(ctx context.Context, env StatementEnvelope, adm Admis
 					return IntakeResult{StatementID: env.StatementID, Prepared: prepared}, fmt.Errorf("intake: submit failed for %s: %w", env.StatementID, submitErr)
 				}
 			}
-		} else {
+		} else if !hasPrepared {
 			if o.isPrepareKnownUnwritten(rec) {
 				if err := o.clearPrepareKnownUnwritten(ctx, rec); err != nil {
 					return IntakeResult{StatementID: env.StatementID}, err
 				}
 			}
-			p, s, prepareErr, submitErr := o.prepareAndSubmit(ctx, env, adm)
+			var p PreparedLocalResult
+			var prepareErr, submitErr error
+			if legacy {
+				local := env
+				local.sequencedLegacy = &env
+				p, prepareErr = o.prepareLocal(ctx, local, adm)
+			} else {
+				p, submit, prepareErr, submitErr = o.prepareAndSubmit(ctx, env, adm)
+			}
 			if prepareErr != nil {
 				if errors.Is(prepareErr, ErrPrepareTerminalReject) {
 					res := o.resultFor(rec)
-					res.Submit = s
+					res.Submit = submit
 					// Prepare is known not to have written anything, but a
 					// concurrently returned terminal Submit outcome is still
 					// authoritative. Resolve that outcome through the ordinary
@@ -1155,8 +1187,8 @@ func (o *Orchestrator) run(ctx context.Context, env StatementEnvelope, adm Admis
 					// The pre-write classification means no exact candidate proof
 					// is needed, but the Submit outcome must be durable so an abort
 					// or terminal-journal retry remains terminal across restart.
-					if submitErr == nil && s.Category.RequiresAbort() {
-						return o.abortKnownUnwrittenTerminal(ctx, res, rec, s, s.Reason)
+					if submitErr == nil && submit.Category.RequiresAbort() {
+						return o.abortKnownUnwrittenTerminal(ctx, res, rec, submit, submit.Reason)
 					}
 					return o.abortTerminalPrepareReject(ctx, res, rec, prepareErr.Error())
 				}
@@ -1166,7 +1198,7 @@ func (o *Orchestrator) run(ctx context.Context, env StatementEnvelope, adm Admis
 				o.mu.Lock()
 				rec.requirePreparedLookup = true
 				o.mu.Unlock()
-				return IntakeResult{StatementID: env.StatementID, Submit: s, sourceWritePossible: true}, fmt.Errorf("intake: prepare failed for %s: %w", env.StatementID, prepareErr)
+				return IntakeResult{StatementID: env.StatementID, Submit: submit, sourceWritePossible: true}, fmt.Errorf("intake: prepare failed for %s: %w", env.StatementID, prepareErr)
 			}
 			// Prepare succeeded: cache it so any retry never re-runs the unsafe
 			// write, even if submit errored or is non-terminal below.
@@ -1177,7 +1209,6 @@ func (o *Orchestrator) run(ctx context.Context, env StatementEnvelope, adm Admis
 			if submitErr != nil {
 				return IntakeResult{StatementID: env.StatementID, Prepared: p, sourceWritePossible: true}, fmt.Errorf("intake: submit failed for %s: %w", env.StatementID, submitErr)
 			}
-			submit = s
 		}
 
 		if done, res, err := o.afterSubmit(ctx, env, prepared, submit, rec); done {
@@ -1186,6 +1217,13 @@ func (o *Orchestrator) run(ctx context.Context, env StatementEnvelope, adm Admis
 		// Submit accepted and consistency-checked: proceed to the RC gate.
 		return o.registerAndFinish(ctx, env, prepared, rec)
 	}
+}
+
+func (o *Orchestrator) prepareLocal(ctx context.Context, env StatementEnvelope, adm AdmissionRecord) (PreparedLocalResult, error) {
+	start := time.Now()
+	prepared, err := o.preparer.PrepareLocalStatement(ctx, env, adm.Payload)
+	o.observeStage(IntakeStagePrepare, start, err)
+	return prepared, err
 }
 
 // prepareAndSubmit runs PrepareLocalStatement and SubmitStatement concurrently
@@ -1202,9 +1240,7 @@ func (o *Orchestrator) prepareAndSubmit(ctx context.Context, env StatementEnvelo
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		start := time.Now()
-		prepared, prepareErr = o.preparer.PrepareLocalStatement(ctx, env, adm.Payload)
-		o.observeStage(IntakeStagePrepare, start, prepareErr)
+		prepared, prepareErr = o.prepareLocal(ctx, env, adm)
 	}()
 	go func() {
 		defer wg.Done()
