@@ -148,7 +148,7 @@ replication_proxy:
 
 | Key | Type | Required | Default | Description |
 |-----|------|----------|---------|-------------|
-| `relay_private_key_hex` | string | No | `` | Ethereum private key used to sign proxy-to-proxy (`__route__`) JWS tokens. All relays in a cluster should share this key. Its peers must trust its address: it must be registered as an indexer signer in their network state (and, where a peer configures `auth.allowed_addresses`, also listed there). |
+| `relay_private_key_hex` | string | No | `` | Ethereum private key used to sign proxy-to-proxy (`__route__`) JWS tokens. The receiver must explicitly trust the signer. RPC discovery never grants peer access. |
 | `ckh_manager_config_path` | string | Yes (relay) | `` | Legacy ClickHouseManager config path; the SQL rewriter needs it to resolve table mappings |
 | `credential_replace_enabled` | bool | No | `true` | Replace client-supplied ClickHouse credentials with operator-managed ones before forwarding upstream |
 | `redis_default_addr` | string | No | `` | Fallback Redis address used whenever a feature section leaves its own `redis_addr` blank |
@@ -158,7 +158,7 @@ replication_proxy:
 | Key | Type | Required | Default | Description |
 |-----|------|----------|---------|-------------|
 | `auth.enabled` | bool | No | `false` | Enable JWS verification on every query |
-| `auth.allowed_addresses` | []string | No | `[]` | Lowercase `0x…` addresses whose query signatures are accepted. Empty = any authenticated signer may query. A proxy-to-proxy (`__peer__`) login is accepted only from a registered indexer signer, and refused when the network state cannot name them; a non-empty list additionally restricts which indexer signers may log in as peers but never admits a non-indexer wallet as a peer |
+| `auth.allowed_addresses` | []string | No | `[]` | Lowercase `0x…` addresses whose query signatures are accepted. Empty = any authenticated signer may query. RPC-backed deployments deny all privileged peer logins. A client allowlist cannot grant peer access. Use direct authenticated queries to the hosting proxy |
 | `auth.max_token_age` | duration | No | `1m` | Maximum age of the JWS `iat` claim |
 | `auth.allow_no_auth` | bool | No | `false` | Let unsigned queries through (for soft rollouts) |
 | `auth.writer_predicate` | string | No | `contract` | How INSERT/CREATE/DROP and the other Write-bit statements are authorized: `contract` uses the host's `isDatabaseWriter` (no address(0) Write wildcard; the indexer signer counts); `bitmap` checks the account's stored bitmap; an address(0) grant adds only the Read it implies, in either mode (housegate/housegate#346). Startup refuses `contract` on a registry without `WriterAccess`. |
