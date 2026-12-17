@@ -12,7 +12,7 @@ import (
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/plugin"
-	"github.com/housegate/housegate/pkg/sitable"
+	"github.com/housegate/housegate/pkg/reservedns"
 )
 
 var reserved = []string{"hg_safe", "hg_unsafe", "hg_promote"}
@@ -227,14 +227,14 @@ func TestCheck(t *testing.T) {
 }
 
 // TestCheck_RefusesEveryReservedDatabase is spec 2026-10-14 §14: G1 built from
-// sitable.ReservedDatabases(), as build.go wires it, refuses the stage-3 member
+// reservedns.Databases(), as build.go wires it, refuses the stage-3 member
 // databases on ordinary sessions in every surface but comments, as it refuses
 // hg_safe. A longer word that merely contains a reserved name is not a mention.
 func TestCheck_RefusesEveryReservedDatabase(t *testing.T) {
-	reservedNow := sitable.ReservedDatabases()
+	reservedNow := reservedns.Databases()
 	for _, db := range []string{"hg_member_unsafe", "hg_replica", "hg_rstage", "hg_xfer"} {
 		if !slices.Contains(reservedNow, db) {
-			t.Fatalf("sitable.ReservedDatabases() = %v lacks %s", reservedNow, db)
+			t.Fatalf("reservedns.Databases() = %v lacks %s", reservedNow, db)
 		}
 	}
 	for _, db := range reservedNow {

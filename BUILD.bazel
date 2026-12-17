@@ -67,6 +67,7 @@ go_library(
         "//pkg/replay",
         "//pkg/replay/payloadexec",
         "//pkg/replicationproxy",
+        "//pkg/reservedns",
         "//pkg/rewriter",
         "//pkg/schemaregistry",
         "//pkg/sitable",

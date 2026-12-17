@@ -13,17 +13,20 @@ go_library(
     deps = [
         "//pkg/lthash",
         "//pkg/replay/payloadexec",
+        "//pkg/reservedns",
     ],
 )
 
 go_test(
     name = "sitable_test",
     srcs = [
+        "config_names_test.go",
         "replica_reads_test.go",
         "sitable_test.go",
     ],
     embed = [":sitable"],
     deps = [
+        "//pkg/config",
         "//pkg/lthash",
         "//pkg/replay/payloadexec",
     ],

@@ -37,6 +37,8 @@ type Config struct {
 	Mode string `json:"mode" yaml:"mode"`
 	// ReplicaCopies declares that this server serves stage-3 replica copies,
 	// so SELECT on hg_replica is expected (with storage integrity enabled).
+	// The server that builds the Policy turns it into an entry of
+	// Policy.ReadOnlyDatabases; this package names no database but system.
 	ReplicaCopies bool `json:"replica_copies" yaml:"replica_copies"`
 }
 

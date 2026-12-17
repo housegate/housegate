@@ -1,0 +1,14 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_test(
+    name = "reservedns_test",
+    srcs = ["reservedns_test.go"],
+    embed = [":reservedns"],
+)
+
+go_library(
+    name = "reservedns",
+    srcs = ["reservedns.go"],
+    importpath = "github.com/housegate/housegate/pkg/reservedns",
+    visibility = ["//visibility:public"],
+)

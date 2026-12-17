@@ -9,6 +9,7 @@ import (
 	"github.com/housegate/housegate/pkg/chgrants"
 	"github.com/housegate/housegate/pkg/integration/testenv"
 	"github.com/housegate/housegate/pkg/plugins/tablerefguard"
+	"github.com/housegate/housegate/pkg/reservedns"
 )
 
 // TestUpstreamGrantsCheck_RealClickHouse runs the upstream grants check
@@ -79,7 +80,7 @@ func TestUpstreamGrantsCheck_RealClickHouse(t *testing.T) {
 	// A write hidden behind a quoted column name with a parenthesis.
 	exec("GRANT SELECT(`(`), INSERT(a) ON hg_safe.t TO hg341_col")
 
-	policy := chgrants.Policy{PhysicalDatabase: "phys_341", StorageIntegrity: true, EngineAllowed: tablerefguard.TableEngineGrantAllowed}
+	policy := chgrants.Policy{PhysicalDatabase: "phys_341", ReadOnlyDatabases: []string{reservedns.SafeDatabase, reservedns.UnsafeDatabase}, EngineAllowed: tablerefguard.TableEngineGrantAllowed}
 	check := func(mode chgrants.Mode, user, password string) error {
 		c := &chgrants.Checker{Mode: mode, Policy: policy, Upstreams: []chgrants.Upstream{{
 			Addr: ch.Addr, Query: chgrants.ShowGrants(ch.Addr, user, password)}}}

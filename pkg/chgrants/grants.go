@@ -14,6 +14,7 @@ package chgrants
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -23,12 +24,13 @@ type Policy struct {
 	// PhysicalDatabase is rewriter.physical_database: any privilege on it
 	// (database or table level) is expected. Empty expects none.
 	PhysicalDatabase string
-	// StorageIntegrity expects SELECT on hg_safe and hg_unsafe, the
-	// databases the rewritten reads of Active tables read.
-	StorageIntegrity bool
-	// ReplicaCopies expects SELECT on hg_replica, which the rewritten reads
-	// of stage-3 replica tables read. Only meaningful with StorageIntegrity.
-	ReplicaCopies bool
+	// ReadOnlyDatabases are the databases, besides system, on which only
+	// read privileges are expected. The server that builds the policy
+	// decides the list: with storage integrity enabled it names hg_safe and
+	// hg_unsafe, the databases the rewritten reads of Active tables read,
+	// and hg_replica when the server also serves stage-3 replica copies.
+	// A database that is not listed is one HouseGate does not serve.
+	ReadOnlyDatabases []string
 	// EngineAllowed reports whether a TABLE ENGINE grant names an engine the
 	// rewriter engines accept. Nil treats every engine grant as a violation.
 	EngineAllowed func(engine string) bool
@@ -59,7 +61,7 @@ var globalAllowed = map[string]bool{
 }
 
 // readPrivileges are the privileges allowed on the read-only databases
-// (system, hg_safe, hg_unsafe, hg_replica).
+// (system and Policy.ReadOnlyDatabases).
 var readPrivileges = map[string]bool{
 	"SELECT":         true,
 	"SHOW":           true,
@@ -142,8 +144,7 @@ func (p Policy) violation(priv string, t target) string {
 			return ""
 		}
 		return "non-read privilege on system"
-	case p.StorageIntegrity && (db == "hg_safe" || db == "hg_unsafe"),
-		p.StorageIntegrity && p.ReplicaCopies && db == "hg_replica":
+	case slices.Contains(p.ReadOnlyDatabases, db):
 		if readPrivileges[priv] {
 			return ""
 		}

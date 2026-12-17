@@ -54,6 +54,7 @@ import (
 	"github.com/housegate/housegate/pkg/proxy"
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/replicationproxy"
+	"github.com/housegate/housegate/pkg/reservedns"
 	"github.com/housegate/housegate/pkg/rewriter"
 	"github.com/housegate/housegate/pkg/sitable"
 	"github.com/housegate/housegate/pkg/sqlmeta"
@@ -865,7 +866,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 	}
 	if siOptions.Enabled {
 		queryPlugins = append(queryPlugins, &sireserved.Plugin{
-			ReservedDatabases:   sitable.ReservedDatabases(),
+			ReservedDatabases:   reservedns.Databases(),
 			ReservedRowIDColumn: rewriter.DefaultReservedRowIDColumn,
 		})
 		log.Info("storage-integrity reserved-name guard enabled")
@@ -893,7 +894,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 	if cfg.Shard != nil || cfg.Upstream != "" || clusterIface != nil {
 		queryPlugins = append(queryPlugins, &tablerefguard.Plugin{
 			PhysicalDatabase:  cfg.Rewriter.PhysicalDatabase,
-			ReservedDatabases: sitable.ReservedDatabases(),
+			ReservedDatabases: reservedns.Databases(),
 			Mode:              tablerefguard.Mode(cfg.TableRefGuard.Mode),
 		})
 		if warning := tableRefGuardPhysicalDatabaseWarning(cfg); warning != "" {
@@ -2279,7 +2280,7 @@ func isLocalAddress(host string) bool {
 }
 
 // reservedDatabaseNames renders the storage-integrity reserved databases for
-// operator-facing messages, so they cannot drift from sitable.ReservedDatabases.
+// operator-facing messages, so they cannot drift from reservedns.Databases.
 func reservedDatabaseNames() string {
-	return strings.Join(sitable.ReservedDatabases(), " / ")
+	return strings.Join(reservedns.Databases(), " / ")
 }

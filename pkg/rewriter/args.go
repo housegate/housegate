@@ -1,7 +1,7 @@
 package rewriter
 
 import (
-	"github.com/housegate/housegate/pkg/sitable"
+	"github.com/housegate/housegate/pkg/reservedns"
 	pb "github.com/housegate/rewriter-proto/gen/pb"
 )
 
@@ -65,7 +65,7 @@ func rewriteOption(dyn *pb.RewriteTableDynamicArgs) *pb.RewriteOption {
 // request whatever storage_integrity.enabled says; an empty physical name is
 // omitted.
 func protectedDatabases(physical string) []string {
-	reserved := sitable.ReservedDatabases()
+	reserved := reservedns.Databases()
 	out := make([]string, 0, 1+len(reserved))
 	if physical != "" {
 		out = append(out, physical)

@@ -23,6 +23,7 @@ go_library(
         "//pkg/network",
         "//pkg/peer",
         "//pkg/registry",
+        "//pkg/reservedns",
         "//pkg/route",
         "//pkg/sitable",
         "//pkg/sqlmeta",
