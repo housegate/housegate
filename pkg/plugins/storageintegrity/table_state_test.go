@@ -11,6 +11,7 @@ import (
 	"github.com/housegate/housegate/pkg/lthash"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/sinetwork"
 	"github.com/housegate/housegate/pkg/sitable"
 	"github.com/housegate/housegate/pkg/sitable/querysnapshot"
 	"github.com/housegate/housegate/pkg/sqlmeta"
@@ -218,7 +219,7 @@ func TestIngressEnabledWithoutSnapshotRefuses(t *testing.T) {
 		name string
 		cfg  Config
 	}{
-		{name: "with a declared-schema loader", cfg: Config{TableSchemas: ns, NetworkID: "testnet-v2", RequireTableSnapshot: true}},
+		{name: "with a declared-schema loader", cfg: Config{TableSchemas: &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}, NetworkID: "testnet-v2", RequireTableSnapshot: true}},
 		{name: "without a declared-schema loader", cfg: Config{NetworkID: "testnet-v2", RequireTableSnapshot: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -1,0 +1,56 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "sinetwork",
+    srcs = [
+        "info.go",
+        "inmemory.go",
+        "ports.go",
+        "replica_failover.go",
+        "rpc.go",
+        "schemas.go",
+        "status_cache.go",
+        "table_status.go",
+    ],
+    importpath = "github.com/housegate/housegate/pkg/sinetwork",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pkg/chproto",
+        "//pkg/log",
+        "//pkg/network",
+        "//pkg/plugin",
+        "//pkg/registry",
+    ],
+)
+
+go_test(
+    name = "sinetwork_test",
+    srcs = [
+        "fake_rpc_test.go",
+        "info_test.go",
+        "inmemory_test.go",
+        "ports_test.go",
+        "replica_failover_test.go",
+        "rpc_reference_subject_test.go",
+        "rpc_reference_test.go",
+        "rpc_replica_hosts_test.go",
+        "rpc_routing_test.go",
+        "rpc_table_status_test.go",
+        "rpc_test.go",
+        "status_cache_test.go",
+        "table_status_test.go",
+    ],
+    data = glob(["testdata/**"]) + ["//configs:exported_configs_example"],  # keep
+    embed = [":sinetwork"],
+    deps = [
+        "//pkg/chproto",
+        "//pkg/log",
+        "//pkg/network",
+        "//pkg/plugin",
+        "//pkg/proxy",
+        "//pkg/registry",
+        "//pkg/replay/payloadexec",
+        "@com_github_clickhouse_ch_go//proto",
+        "@com_github_prometheus_client_golang//prometheus",
+    ],
+)

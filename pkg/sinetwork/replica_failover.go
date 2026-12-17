@@ -1,4 +1,4 @@
-package agent
+package sinetwork
 
 import (
 	"context"
@@ -30,7 +30,7 @@ const (
 // decides when a failover may happen; ReplicaFailover names the candidates
 // and classifies the failure.
 type ReplicaFailover struct {
-	Discovery registry.StorageIntegrityReplicaDiscovery
+	Discovery StorageIntegrityReplicaDiscovery
 	Databases registry.Databases
 	Topology  registry.Topology
 

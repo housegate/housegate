@@ -16,6 +16,7 @@ import (
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/sinetwork"
 	"github.com/housegate/housegate/pkg/sitable"
 )
 
@@ -27,14 +28,14 @@ type statusRegistry struct {
 	state sitable.TableState
 }
 
-func (r statusRegistry) StorageIntegrityTableStatus(_ context.Context, database, table string) (registry.TableStatus, error) {
+func (r statusRegistry) StorageIntegrityTableStatus(_ context.Context, database, table string) (sinetwork.TableStatus, error) {
 	snap := r.state.Current()
 	t := snap.Lookup(database, table)
-	out := registry.TableStatus{Status: t.Status.String(), RefusedCode: t.RefusedCode, RefusedReason: t.RefusedReason, RegistryVersion: snap.Version()}
+	out := sinetwork.TableStatus{Status: t.Status.String(), RefusedCode: t.RefusedCode, RefusedReason: t.RefusedReason, RegistryVersion: snap.Version()}
 	if t.Status == sitable.Active || t.Status == sitable.Gone {
 		js, err := json.Marshal(t.Schema)
 		if err != nil {
-			return registry.TableStatus{}, err
+			return sinetwork.TableStatus{}, err
 		}
 		out.SchemaJSON, out.SchemaHash = string(js), t.SchemaHash
 	}

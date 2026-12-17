@@ -10,8 +10,8 @@ import (
 
 	clickhouse "github.com/ClickHouse/clickhouse-go/v2"
 
-	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/sinetwork"
 )
 
 var (
@@ -33,13 +33,13 @@ var (
 // every per-table commitment, and optionally audits the result against the
 // local ClickHouse through the Phase-A Loader seam.
 type NetworkStateLoader struct {
-	schemas    registry.TableSchemas
+	schemas    sinetwork.TableSchemas
 	networkID  string
 	crossCheck Loader
 }
 
 // NewNetworkStateLoader returns a network-state-backed schema loader.
-func NewNetworkStateLoader(schemas registry.TableSchemas, networkID string) *NetworkStateLoader {
+func NewNetworkStateLoader(schemas sinetwork.TableSchemas, networkID string) *NetworkStateLoader {
 	return &NetworkStateLoader{schemas: schemas, networkID: networkID}
 }
 

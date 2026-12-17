@@ -1,4 +1,4 @@
-package network
+package sinetwork
 
 import (
 	"context"
@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/housegate/housegate/pkg/network"
 )
 
 // replicaHostsNode is one fake storage-node JSON-RPC endpoint. It answers
@@ -21,7 +23,7 @@ import (
 // method it is asked.
 type replicaHostsNode struct {
 	srv      *httptest.Server
-	indexers []IndexerInfo
+	indexers []network.IndexerInfo
 	info     string
 
 	mu    sync.Mutex
@@ -63,7 +65,7 @@ func newReplicaHostsNode(t *testing.T, info string) *replicaHostsNode {
 }
 
 // indexer is the IndexerInfo that advertises n as indexer id's storage RPC.
-func (n *replicaHostsNode) indexer(t *testing.T, id uint64) IndexerInfo {
+func (n *replicaHostsNode) indexer(t *testing.T, id uint64) network.IndexerInfo {
 	t.Helper()
 	u, err := url.Parse(n.srv.URL)
 	if err != nil {
@@ -77,7 +79,7 @@ func (n *replicaHostsNode) indexer(t *testing.T, id uint64) IndexerInfo {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return IndexerInfo{IndexerId: id, IndexerUrl: host, StorageNodeRpcPort: uint16(p), ClickhouseProxyPort: 9000}
+	return network.IndexerInfo{IndexerId: id, IndexerUrl: host, StorageNodeRpcPort: uint16(p), ClickhouseProxyPort: 9000}
 }
 
 func (n *replicaHostsNode) asked() []string {
@@ -96,7 +98,7 @@ func TestRpcNetworkStateReplicaHostsAsksTheSourceThenThePeers(t *testing.T) {
 
 	t.Run("the source answers", func(t *testing.T) {
 		source := newReplicaHostsNode(t, `{"enabled":true,"replica_hosts":{"db2":[0,2]}}`)
-		rpc, err := NewRpcNetworkState(source.srv.URL, RpcOptions{})
+		rpc, err := newDiscovery(source.srv.URL)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -115,11 +117,11 @@ func TestRpcNetworkStateReplicaHostsAsksTheSourceThenThePeers(t *testing.T) {
 		owner := newReplicaHostsNode(t, `{"replica_hosts":{"db2":[9]}}`)
 		peerC := newReplicaHostsNode(t, `{"replica_hosts":{"db2":[0,2]}}`)
 		peerD := newReplicaHostsNode(t, `{"replica_hosts":{"db2":[7]}}`)
-		source.indexers = []IndexerInfo{
+		source.indexers = []network.IndexerInfo{
 			peerD.indexer(t, 3), peerC.indexer(t, 2), owner.indexer(t, 1), peerA.indexer(t, 0),
 			{IndexerId: 4, IndexerUrl: "127.0.0.1", ClickhouseProxyPort: 9000}, // no storage RPC port
 		}
-		rpc, err := NewRpcNetworkState(source.srv.URL, RpcOptions{})
+		rpc, err := newDiscovery(source.srv.URL)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -143,7 +145,7 @@ func TestRpcNetworkStateReplicaHostsAsksTheSourceThenThePeers(t *testing.T) {
 
 	t.Run("an older server answers no replica hosts", func(t *testing.T) {
 		source := newReplicaHostsNode(t, `{"enabled":true,"network_id":"devnet2"}`)
-		rpc, err := NewRpcNetworkState(source.srv.URL, RpcOptions{})
+		rpc, err := newDiscovery(source.srv.URL)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -156,8 +158,8 @@ func TestRpcNetworkStateReplicaHostsAsksTheSourceThenThePeers(t *testing.T) {
 	t.Run("nobody answers", func(t *testing.T) {
 		source := newReplicaHostsNode(t, "")
 		peer := newReplicaHostsNode(t, "")
-		source.indexers = []IndexerInfo{peer.indexer(t, 0)}
-		rpc, err := NewRpcNetworkState(source.srv.URL, RpcOptions{})
+		source.indexers = []network.IndexerInfo{peer.indexer(t, 0)}
+		rpc, err := newDiscovery(source.srv.URL)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -175,7 +177,7 @@ func TestRpcNetworkStateReplicaHostsAsksTheSourceThenThePeers(t *testing.T) {
 func TestRpcNetworkStateReplicaHostsCachesPerDatabase(t *testing.T) {
 	ctx := context.Background()
 	source := newReplicaHostsNode(t, `{"replica_hosts":{"db2":[0,2],"db3":[0]}}`)
-	rpc, err := NewRpcNetworkState(source.srv.URL, RpcOptions{})
+	rpc, err := newDiscovery(source.srv.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,10 +254,11 @@ func TestRpcNetworkStateReplicaHostsHonorsTheLookupDeadline(t *testing.T) {
 		_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"error":{"code":-32000,"message":"unavailable"}}`, req.ID)
 	}))
 	defer source.Close()
-	rpc, err := NewRpcNetworkState(source.URL, RpcOptions{Timeout: 2 * time.Second})
+	state, err := network.NewRpcNetworkState(source.URL, network.RpcOptions{Timeout: 2 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
+	rpc := NewRPCDiscovery(state)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 	started := time.Now()

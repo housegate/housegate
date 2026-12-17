@@ -6,10 +6,7 @@ go_library(
         "access.go",
         "databases.go",
         "metadata.go",
-        "schemas.go",
         "si_info.go",
-        "status_cache.go",
-        "table_status.go",
         "topology.go",
     ],
     importpath = "github.com/housegate/housegate/pkg/registry",
@@ -18,11 +15,6 @@ go_library(
 
 go_test(
     name = "registry_test",
-    srcs = [
-        "si_info_test.go",
-        "signer_endpoint_test.go",
-        "status_cache_test.go",
-        "table_status_test.go",
-    ],
-    embed = [":registry"],
+    srcs = ["signer_endpoint_test.go"],
+    deps = [":registry"],
 )

@@ -30,6 +30,7 @@ import (
 	"github.com/housegate/housegate/pkg/plugins/storageintegrity"
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/rewriter"
+	"github.com/housegate/housegate/pkg/sinetwork"
 	"github.com/housegate/housegate/pkg/sirewrite"
 	"github.com/housegate/housegate/pkg/sitable"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
@@ -121,11 +122,11 @@ type Options struct {
 	// schema source used by the agent-mode statement plugin
 	// (storage_integrity.agent) and the server-mode ingress
 	// (storage_integrity.ingress) to resolve schema_hash. When nil, housegate
-	// type-asserts the effective registry (Options.NetworkState or the
-	// config-loaded one) to registry.TableSchemas; the YAML-backed in-memory
-	// state and sentio-node's adapter implement it, while the agent RPC backend
-	// does not.
-	StorageIntegrityTableSchemas registry.TableSchemas
+	// takes the schemas that sinetwork.PortsOf finds in the effective registry
+	// (Options.NetworkState or the config-loaded one); the YAML-backed
+	// in-memory state and sentio-node's adapter provide it, while the agent RPC
+	// backend does not.
+	StorageIntegrityTableSchemas sinetwork.TableSchemas
 	// StorageIntegrityTableState is the host's storage-integrity table-state
 	// port (spec 2026-09-24 §5): versioned snapshots of every table's status.
 	// It requires storage_integrity.enabled: true and excludes

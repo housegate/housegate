@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/housegate/housegate/pkg/network"
-	"github.com/housegate/housegate/pkg/registry"
 )
 
 func TestResolveAgentTableStatuses(t *testing.T) {
@@ -14,7 +13,7 @@ func TestResolveAgentTableStatuses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, fromRegistry, err := resolveAgentTableStatuses(Options{}, rpc); err != nil || !fromRegistry || got != registry.TableStatuses(rpc) {
+	if got, fromRegistry, err := resolveAgentTableStatuses(Options{}, rpc); err != nil || !fromRegistry || !answersFromRPCState(got, rpc) {
 		t.Fatalf("an RPC network state must answer statuses itself, got %T fromRegistry=%v %v", got, fromRegistry, err)
 	}
 
@@ -24,18 +23,18 @@ func TestResolveAgentTableStatuses(t *testing.T) {
 	if err != nil || fromRegistry {
 		t.Fatalf("declared schemas are not the registry's own statuses: fromRegistry=%v err=%v", fromRegistry, err)
 	}
-	if st, _ := got.StorageIntegrityTableStatus(context.Background(), "shop", "orders"); st.Status != registry.TableStatusActive {
+	if st, _ := got.StorageIntegrityTableStatus(context.Background(), "shop", "orders"); st.Status != "active" {
 		t.Fatalf("a declared YAML table must be active, got %+v", st)
 	}
-	if st, _ := got.StorageIntegrityTableStatus(context.Background(), "shop", "other"); st.Status != registry.TableStatusOrdinary {
+	if st, _ := got.StorageIntegrityTableStatus(context.Background(), "shop", "other"); st.Status != "ordinary" {
 		t.Fatalf("an undeclared YAML table must be ordinary, got %+v", st)
 	}
 
-	if _, _, err := resolveAgentTableStatuses(Options{StorageIntegrityTableSchemas: yaml}, registryOnly{network.NewInMemoryNetworkState()}); err != nil {
+	if _, _, err := resolveAgentTableStatuses(Options{StorageIntegrityTableSchemas: inMemorySchemas(yaml)}, registryOnly{network.NewInMemoryNetworkState()}); err != nil {
 		t.Fatalf("host-injected schemas must satisfy the agent: %v", err)
 	}
 	// Injected schemas win even over a registry that answers statuses.
-	if _, fromRegistry, err := resolveAgentTableStatuses(Options{StorageIntegrityTableSchemas: yaml}, rpc); err != nil || fromRegistry {
+	if _, fromRegistry, err := resolveAgentTableStatuses(Options{StorageIntegrityTableSchemas: inMemorySchemas(yaml)}, rpc); err != nil || fromRegistry {
 		t.Fatalf("host-injected schemas must satisfy the agent: fromRegistry=%v err=%v", fromRegistry, err)
 	}
 	if _, _, err := resolveAgentTableStatuses(Options{}, registryOnly{network.NewInMemoryNetworkState()}); err == nil || !strings.Contains(err.Error(), "requires a table status source") {

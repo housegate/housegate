@@ -691,7 +691,7 @@ func TestBuildAgent_StorageIntegrityAgentRequiresTableSchemas(t *testing.T) {
 	bs, err := buildAgent(Options{
 		Config:                       cfg,
 		NetworkState:                 withoutSchemas,
-		StorageIntegrityTableSchemas: network.NewInMemoryNetworkState(),
+		StorageIntegrityTableSchemas: inMemorySchemas(network.NewInMemoryNetworkState()),
 	}, nil)
 	if err != nil {
 		t.Fatalf("explicit TableSchemas override: %v", err)
@@ -703,7 +703,7 @@ func TestBuildAgent_StorageIntegrityAgentPinnedUpstreamUsesExplicitTableSchemasW
 	cfg := agentSICfg(t)
 	bs, err := buildAgent(Options{
 		Config:                       cfg,
-		StorageIntegrityTableSchemas: network.NewInMemoryNetworkState(),
+		StorageIntegrityTableSchemas: inMemorySchemas(network.NewInMemoryNetworkState()),
 	}, nil)
 	if err != nil {
 		t.Fatalf("pinned upstream with explicit TableSchemas: %v", err)
@@ -754,11 +754,10 @@ func TestBuildAgentClosesMaterializerOnBuildFailureAndTeardown(t *testing.T) {
 }
 
 // registryWithoutSchemas preserves routing/permission Registry methods while
-// deliberately hiding the embedded state's TableSchemas method signatures.
+// deliberately hiding the embedded state, and with it the declared schemas.
 type registryWithoutSchemas struct{ *network.InMemoryNetworkState }
 
-func (registryWithoutSchemas) TableSchema(string, string, uint32) {}
-func (registryWithoutSchemas) LatestTableSchema(string, string)   {}
+func (registryWithoutSchemas) InMemoryState() {}
 
 type recordingAgentMaterializer struct {
 	closeCalls int

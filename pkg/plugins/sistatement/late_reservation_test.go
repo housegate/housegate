@@ -12,6 +12,7 @@ import (
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/siauth"
+	"github.com/housegate/housegate/pkg/sinetwork"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
 
@@ -48,7 +49,7 @@ func lateFixture(t *testing.T) (*Plugin, *SeqCounter, *seqMetrics) {
 	}
 	t.Cleanup(func() { _ = seq.Close() })
 	metrics := &seqMetrics{}
-	p, err := New(Options{Signer: siauth.NewSigner(signer), Schemas: ns, NetworkID: testNetworkID, Seq: seq, MaxPayloadBytes: 1 << 20, Observer: metrics})
+	p, err := New(Options{Signer: siauth.NewSigner(signer), Schemas: &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}, NetworkID: testNetworkID, Seq: seq, MaxPayloadBytes: 1 << 20, Observer: metrics})
 	if err != nil {
 		t.Fatal(err)
 	}

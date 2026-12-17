@@ -20,6 +20,7 @@ import (
 	"github.com/housegate/housegate/pkg/replay"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/siauth"
+	"github.com/housegate/housegate/pkg/sinetwork"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
 
@@ -107,7 +108,7 @@ func newTestPlugin(t *testing.T, ns *network.InMemoryNetworkState, stateDir stri
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = seq.Close() })
-	p, err := New(Options{Signer: siauth.NewSigner(signer), Schemas: ns, NetworkID: testNetworkID, KeeperShardID: 0, Seq: seq, MaxPayloadBytes: 1 << 20})
+	p, err := New(Options{Signer: siauth.NewSigner(signer), Schemas: &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}, NetworkID: testNetworkID, KeeperShardID: 0, Seq: seq, MaxPayloadBytes: 1 << 20})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -573,7 +574,7 @@ func TestPlugin_OversizedPayloadAndAbortAndClose(t *testing.T) {
 	declareSchema(t, ns, testSchema())
 	signer, _ := auth.NewRelaySigner(testKey)
 	seq, _ := OpenSeqCounter(t.TempDir(), signer.Address())
-	p, err := New(Options{Signer: siauth.NewSigner(signer), Schemas: ns, NetworkID: testNetworkID, Seq: seq, MaxPayloadBytes: 16})
+	p, err := New(Options{Signer: siauth.NewSigner(signer), Schemas: &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}, NetworkID: testNetworkID, Seq: seq, MaxPayloadBytes: 16})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -656,7 +657,7 @@ func TestPlugin_SequenceDirectoryDurabilityFailureDoesNotAdmitOrSign(t *testing.
 				t.Fatal(err)
 			}
 			seq.openDir = tc.openDir
-			p, err := New(Options{Signer: siauth.NewSigner(signer), Schemas: ns, NetworkID: testNetworkID, Seq: seq, MaxPayloadBytes: 1 << 20})
+			p, err := New(Options{Signer: siauth.NewSigner(signer), Schemas: &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}, NetworkID: testNetworkID, Seq: seq, MaxPayloadBytes: 1 << 20})
 			if err != nil {
 				t.Fatal(err)
 			}

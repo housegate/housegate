@@ -108,7 +108,7 @@ var (
 )
 
 // replicaFailoverReasons are the reason label values of the two replica
-// failover counters, exported at 0 from startup; agent.ReplicaFailover's
+// failover counters, exported at 0 from startup; sinetwork.ReplicaFailover's
 // FailoverReasonOwnerQuarantined and FailoverReasonOwnerUnreachable.
 var replicaFailoverReasons = [...]string{"owner_quarantined", "owner_unreachable"}
 

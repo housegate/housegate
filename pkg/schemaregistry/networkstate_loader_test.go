@@ -7,23 +7,23 @@ import (
 	"testing"
 
 	"github.com/housegate/housegate/pkg/lthash"
-	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/sinetwork"
 )
 
 const networkStateLoaderTestNetwork = "schema-registry-testnet"
 
 type fakeTableSchemas struct {
-	latest map[string]registry.TableSchema
-	exact  map[string]registry.TableSchema
+	latest map[string]sinetwork.TableSchema
+	exact  map[string]sinetwork.TableSchema
 }
 
-func (f fakeTableSchemas) TableSchema(databaseID, tableID string, version uint32) (registry.TableSchema, bool) {
+func (f fakeTableSchemas) TableSchema(databaseID, tableID string, version uint32) (sinetwork.TableSchema, bool) {
 	schema, ok := f.exact[fmt.Sprintf("%s/%s@%d", databaseID, tableID, version)]
 	return schema, ok
 }
 
-func (f fakeTableSchemas) LatestTableSchema(databaseID, tableID string) (registry.TableSchema, bool) {
+func (f fakeTableSchemas) LatestTableSchema(databaseID, tableID string) (sinetwork.TableSchema, bool) {
 	schema, ok := f.latest[databaseID+"/"+tableID]
 	return schema, ok
 }
@@ -49,7 +49,7 @@ func TestNetworkStateLoaderLoad(t *testing.T) {
 	}
 	schemaJSON := `{"table_id":"orders.t","partition_by":"day","columns":[{"name":"id","type":"UInt64"},{"name":"day","type":"Date"}]}`
 	hash := payloadexec.TableSchemaHash(networkStateLoaderTestNetwork, schema)
-	declared := registry.TableSchema{
+	declared := sinetwork.TableSchema{
 		DatabaseId: "orders",
 		TableId:    "t",
 		Version:    2,
@@ -68,8 +68,8 @@ func TestNetworkStateLoaderLoad(t *testing.T) {
 		{
 			name: "happy path uses latest version",
 			source: fakeTableSchemas{
-				latest: map[string]registry.TableSchema{"orders/t": declared},
-				exact: map[string]registry.TableSchema{
+				latest: map[string]sinetwork.TableSchema{"orders/t": declared},
+				exact: map[string]sinetwork.TableSchema{
 					"orders/t@1": {
 						DatabaseId: "orders", TableId: "t", Version: 1,
 						SchemaHash: "0xstale", SchemaJson: `{}`,
@@ -81,22 +81,22 @@ func TestNetworkStateLoaderLoad(t *testing.T) {
 		},
 		{
 			name:    "content missing",
-			source:  fakeTableSchemas{latest: map[string]registry.TableSchema{}, exact: map[string]registry.TableSchema{}},
+			source:  fakeTableSchemas{latest: map[string]sinetwork.TableSchema{}, exact: map[string]sinetwork.TableSchema{}},
 			wantErr: ErrSchemaContentMissing,
 		},
 		{
 			name: "latest points at missing content",
 			source: fakeTableSchemas{
-				latest: map[string]registry.TableSchema{"orders/t": declared},
-				exact:  map[string]registry.TableSchema{},
+				latest: map[string]sinetwork.TableSchema{"orders/t": declared},
+				exact:  map[string]sinetwork.TableSchema{},
 			},
 			wantErr: ErrSchemaContentMissing,
 		},
 		{
 			name: "hash mismatch",
 			source: fakeTableSchemas{
-				latest: map[string]registry.TableSchema{"orders/t": declared},
-				exact: map[string]registry.TableSchema{"orders/t@2": {
+				latest: map[string]sinetwork.TableSchema{"orders/t": declared},
+				exact: map[string]sinetwork.TableSchema{"orders/t@2": {
 					DatabaseId: "orders", TableId: "t", Version: 2,
 					SchemaHash: "0xdeadbeef", SchemaJson: schemaJSON,
 				}},
@@ -106,8 +106,8 @@ func TestNetworkStateLoaderLoad(t *testing.T) {
 		{
 			name: "ambiguous field encoding with matching commitment",
 			source: fakeTableSchemas{
-				latest: map[string]registry.TableSchema{"orders/t": declared},
-				exact: map[string]registry.TableSchema{"orders/t@2": {
+				latest: map[string]sinetwork.TableSchema{"orders/t": declared},
+				exact: map[string]sinetwork.TableSchema{"orders/t@2": {
 					DatabaseId: "orders", TableId: "t", Version: 2,
 					SchemaHash: hash, SchemaJson: `{"table_id":"orders.t","partition_by":"day","columns":[{"name":"id\u0000UInt64\u0000day","type":"Date"}]}`,
 				}},
@@ -117,8 +117,8 @@ func TestNetworkStateLoaderLoad(t *testing.T) {
 		{
 			name: "malformed json",
 			source: fakeTableSchemas{
-				latest: map[string]registry.TableSchema{"orders/t": declared},
-				exact: map[string]registry.TableSchema{"orders/t@2": {
+				latest: map[string]sinetwork.TableSchema{"orders/t": declared},
+				exact: map[string]sinetwork.TableSchema{"orders/t@2": {
 					DatabaseId: "orders", TableId: "t", Version: 2,
 					SchemaHash: hash, SchemaJson: `{`,
 				}},
@@ -128,8 +128,8 @@ func TestNetworkStateLoaderLoad(t *testing.T) {
 		{
 			name: "clickhouse drift",
 			source: fakeTableSchemas{
-				latest: map[string]registry.TableSchema{"orders/t": declared},
-				exact:  map[string]registry.TableSchema{"orders/t@2": declared},
+				latest: map[string]sinetwork.TableSchema{"orders/t": declared},
+				exact:  map[string]sinetwork.TableSchema{"orders/t@2": declared},
 			},
 			cross: fakeSchemaLoader{schemas: []payloadexec.TableSchema{{
 				TableID:     ref.TableID,
@@ -189,7 +189,7 @@ func TestNetworkStateLoaderRejectsSchemaContentForDifferentTable(t *testing.T) {
 		Columns: []lthash.Column{{Name: "id", Type: "UInt64"}},
 	}
 	otherJSON := `{"table_id":"other.table","columns":[{"name":"id","type":"UInt64"}]}`
-	declared := registry.TableSchema{
+	declared := sinetwork.TableSchema{
 		DatabaseId: "orders",
 		TableId:    "t",
 		Version:    1,
@@ -197,8 +197,8 @@ func TestNetworkStateLoaderRejectsSchemaContentForDifferentTable(t *testing.T) {
 		SchemaJson: otherJSON,
 	}
 	loader := NewNetworkStateLoader(fakeTableSchemas{
-		latest: map[string]registry.TableSchema{"orders/t": declared},
-		exact:  map[string]registry.TableSchema{"orders/t@1": declared},
+		latest: map[string]sinetwork.TableSchema{"orders/t": declared},
+		exact:  map[string]sinetwork.TableSchema{"orders/t@1": declared},
 	}, networkStateLoaderTestNetwork)
 
 	if _, err := loader.Load(context.Background(), []TableRef{ref}); !errors.Is(err, ErrSchemaIdentityMismatch) {
@@ -212,7 +212,7 @@ func TestNetworkStateLoaderRejectsDeclarationForDifferentCoordinates(t *testing.
 		TableID: ref.TableID,
 		Columns: []lthash.Column{{Name: "id", Type: "UInt64"}},
 	}
-	declared := registry.TableSchema{
+	declared := sinetwork.TableSchema{
 		DatabaseId: "other",
 		TableId:    "table",
 		Version:    1,
@@ -220,8 +220,8 @@ func TestNetworkStateLoaderRejectsDeclarationForDifferentCoordinates(t *testing.
 		SchemaJson: `{"table_id":"orders.t","columns":[{"name":"id","type":"UInt64"}]}`,
 	}
 	loader := NewNetworkStateLoader(fakeTableSchemas{
-		latest: map[string]registry.TableSchema{"orders/t": declared},
-		exact:  map[string]registry.TableSchema{"orders/t@1": declared},
+		latest: map[string]sinetwork.TableSchema{"orders/t": declared},
+		exact:  map[string]sinetwork.TableSchema{"orders/t@1": declared},
 	}, networkStateLoaderTestNetwork)
 
 	if _, err := loader.Load(context.Background(), []TableRef{ref}); !errors.Is(err, ErrSchemaIdentityMismatch) {

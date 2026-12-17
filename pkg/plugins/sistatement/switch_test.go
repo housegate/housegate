@@ -16,6 +16,7 @@ import (
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/registry"
+	"github.com/housegate/housegate/pkg/sinetwork"
 )
 
 type switchMetrics struct {
@@ -74,7 +75,7 @@ func switchFixture(t *testing.T, pinned bool) (*Plugin, *fakeSession, *switchMet
 	ns.DatabaseInfos["local"] = network.DatabaseInfo{DatabaseId: "local", IndexerId: 1}
 	ns.DatabaseInfos["elsewhere"] = network.DatabaseInfo{DatabaseId: "elsewhere", IndexerId: 3}
 	opts, _ := inlineOptions(t, &fakeEvaluator{}, true)
-	opts.Schemas = ns
+	opts.Schemas = &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}
 	opts.InlineValues = InlineValuesOptions{}
 	opts.Evaluator = nil
 	opts.Hosting = &testHosting{t: t, ns: ns, fail: map[string]error{}, calls: map[string]int{}}

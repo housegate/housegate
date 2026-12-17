@@ -24,6 +24,7 @@ import (
 	"github.com/housegate/housegate/pkg/replay"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/siauth"
+	"github.com/housegate/housegate/pkg/sinetwork"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
 
@@ -32,15 +33,16 @@ import (
 type Options struct {
 	Signer siauth.StatementSignerV2
 	// Statuses answers each INSERT target's storage-integrity status (spec
-	// 2026-09-24 §10.2): RpcNetworkState in production. When nil, Schemas is
-	// adapted: a declared table is Active, every other table Ordinary.
-	Statuses registry.TableStatuses
-	Schemas  registry.TableSchemas
+	// 2026-09-24 §10.2): sinetwork.RPCDiscovery in production. When nil,
+	// Schemas is adapted: a declared table is Active, every other table
+	// Ordinary.
+	Statuses sinetwork.TableStatuses
+	Schemas  sinetwork.TableSchemas
 	// Discovery asks the indexer hosting each INSERT's database for its
 	// network id and runs the writer pre-check (spec 2026-10-09 D18). Nil
 	// keeps the static behaviour: NetworkID is required and nothing is
 	// pre-checked.
-	Discovery registry.StorageIntegrityDiscovery
+	Discovery sinetwork.StorageIntegrityDiscovery
 	// NetworkID is the configured network. With Discovery it is optional: a
 	// discovered id that differs refuses, and it is the fallback when the
 	// discovery fails (plan decision P7).
@@ -108,8 +110,8 @@ type Plugin struct {
 	account       string // lowercase 0x
 	owner         string
 	isDriver      bool
-	statuses      registry.TableStatuses
-	discovery     registry.StorageIntegrityDiscovery
+	statuses      sinetwork.TableStatuses
+	discovery     sinetwork.StorageIntegrityDiscovery
 	networkID     string // configured; empty when only discovery supplies it
 	keeperShardID uint32
 	seq           *SeqCounter
@@ -242,7 +244,7 @@ func New(opts Options) (*Plugin, error) {
 	}
 	statuses := opts.Statuses
 	if statuses == nil && opts.Schemas != nil {
-		statuses = registry.TableStatusesFromSchemas(opts.Schemas)
+		statuses = sinetwork.TableStatusesFromSchemas(opts.Schemas)
 	}
 	if statuses == nil {
 		errs = append(errs, errors.New("a table status source (Statuses or Schemas) is required"))
@@ -540,10 +542,10 @@ func (p *Plugin) sessionDatabase(sess chsession.Session) string {
 // active=false for every status but Active and when the status lookup itself
 // fails: the INSERT then passes through unsigned, which is safe because the
 // server rejects an unsigned INSERT into an Active table (spec 2026-09-24 H7).
-func (p *Plugin) activeStatus(ctx context.Context, target sicore.InsertTarget) (registry.TableStatus, bool) {
+func (p *Plugin) activeStatus(ctx context.Context, target sicore.InsertTarget) (sinetwork.TableStatus, bool) {
 	tableID := target.CanonicalID()
 	if tableID == "" || target.Database == "" || target.Table == "" {
-		return registry.TableStatus{}, false
+		return sinetwork.TableStatus{}, false
 	}
 	_, logger := log.FromContext(ctx)
 	status, err := p.statuses.StorageIntegrityTableStatus(ctx, target.Database, target.Table)
@@ -551,18 +553,18 @@ func (p *Plugin) activeStatus(ctx context.Context, target sicore.InsertTarget) (
 		p.observeStatus(func(o StatusObserver) { o.TableStatusLookupFailed() })
 		logger.WarnEvery(fmt.Sprintf("sistatement-status-%d-%s", p.logKey, tableID), p.statusWarnEvery,
 			"sistatement: table status unavailable; passing the INSERT through unsigned", "table_id", tableID, "error", err)
-		return registry.TableStatus{}, false
+		return sinetwork.TableStatus{}, false
 	}
-	if status.Status != registry.TableStatusActive {
+	if status.Status != sinetwork.TableStatusActive {
 		logger.Debugw("sistatement: target is not active; passing the INSERT through unsigned", "table_id", tableID, "status", status.Status)
-		return registry.TableStatus{}, false
+		return sinetwork.TableStatus{}, false
 	}
 	return status, true
 }
 
 // verifySchema decodes an Active table's registry schema and refuses the
 // INSERT when the hash recomputed for networkID differs from the declared one.
-func (p *Plugin) verifySchema(target sicore.InsertTarget, status registry.TableStatus, networkID string) (payloadexec.TableSchema, string, error) {
+func (p *Plugin) verifySchema(target sicore.InsertTarget, status sinetwork.TableStatus, networkID string) (payloadexec.TableSchema, string, error) {
 	tableID := target.CanonicalID()
 	var schema payloadexec.TableSchema
 	if err := json.Unmarshal([]byte(status.SchemaJSON), &schema); err != nil {

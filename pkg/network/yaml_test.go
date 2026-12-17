@@ -1,12 +1,9 @@
 package network
 
 import (
-	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"testing"
-
-	"github.com/housegate/housegate/pkg/replay/payloadexec"
 )
 
 // TestLoadExampleConfig is a structural smoke test: the example
@@ -43,15 +40,6 @@ func TestLoadExampleConfig(t *testing.T) {
 	if len(s.TableSchemas) == 0 {
 		t.Error("table_schemas: expected at least one entry")
 	}
-	for key, declared := range s.TableSchemas {
-		var schema payloadexec.TableSchema
-		if err := json.Unmarshal([]byte(declared.SchemaJson), &schema); err != nil {
-			t.Fatalf("table_schemas[%q] schema_json: %v", key, err)
-		}
-		if got := payloadexec.TableSchemaHash("local-devnet", schema); got != declared.SchemaHash {
-			t.Fatalf("table_schemas[%q] schema_hash=%q, want %q for local-devnet", key, declared.SchemaHash, got)
-		}
-	}
 
 	// All must echo what was loaded.
 	all := s.All()
@@ -87,19 +75,19 @@ func TestInMemoryTableSchemas(t *testing.T) {
 		SchemaJson: `{}`,
 	}
 
-	got, ok := s.TableSchema("db_1", "t", 2)
+	got, ok := s.TableSchemaInfo("db_1", "t", 2)
 	if !ok || got.Version != 2 || got.DatabaseId != "db_1" || got.TableId != "t" {
-		t.Fatalf("TableSchema hit = %+v, %v", got, ok)
+		t.Fatalf("TableSchemaInfo hit = %+v, %v", got, ok)
 	}
-	if _, ok := s.TableSchema("db_1", "t", 4); ok {
-		t.Fatal("TableSchema miss returned ok")
+	if _, ok := s.TableSchemaInfo("db_1", "t", 4); ok {
+		t.Fatal("TableSchemaInfo miss returned ok")
 	}
-	if _, ok := s.TableSchema("db_1", "corrupt", 4); ok {
-		t.Fatal("TableSchema returned mismatched key/value")
+	if _, ok := s.TableSchemaInfo("db_1", "corrupt", 4); ok {
+		t.Fatal("TableSchemaInfo returned mismatched key/value")
 	}
-	latest, ok := s.LatestTableSchema("db_1", "t")
+	latest, ok := s.LatestTableSchemaInfo("db_1", "t")
 	if !ok || latest.Version != 3 {
-		t.Fatalf("LatestTableSchema = %+v, %v; want version 3", latest, ok)
+		t.Fatalf("LatestTableSchemaInfo = %+v, %v; want version 3", latest, ok)
 	}
 }
 

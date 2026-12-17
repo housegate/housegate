@@ -9,7 +9,7 @@ import (
 
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/log"
-	"github.com/housegate/housegate/pkg/registry"
+	"github.com/housegate/housegate/pkg/sinetwork"
 )
 
 // maxClockSkew is the ingress's future-token tolerance (pkg/auth
@@ -44,7 +44,7 @@ const infoRefreshRetry = 5 * time.Second
 
 // infoEntry is a cached successful info answer and when it was fetched.
 type infoEntry struct {
-	info registry.StorageIntegrityInfo
+	info sinetwork.StorageIntegrityInfo
 	at   time.Time
 	// retryAt is the earliest next refresh after a failed one; refreshing
 	// marks the one refresh in flight (single-flight). Both apply only to an
@@ -81,7 +81,7 @@ func (p *Plugin) observeDiscovery(step string) {
 // that turns out unsigned. gen is the database's info generation when the
 // lookup started.
 type infoLookup struct {
-	info       registry.StorageIntegrityInfo
+	info       sinetwork.StorageIntegrityInfo
 	step       string
 	err        error
 	failedStep string
@@ -167,7 +167,7 @@ func (p *Plugin) siInfo(ctx context.Context, database string) infoLookup {
 // storeInfo caches a successful info answer fetched at `at` by a lookup that
 // started at generation gen, unless a newer answer or an invalidation landed
 // since, and runs the clock-skew check.
-func (p *Plugin) storeInfo(ctx context.Context, database string, info registry.StorageIntegrityInfo, at time.Time, gen uint64) {
+func (p *Plugin) storeInfo(ctx context.Context, database string, info sinetwork.StorageIntegrityInfo, at time.Time, gen uint64) {
 	p.mu.Lock()
 	if p.infoGen[database] == gen {
 		p.infoGen[database]++
@@ -258,7 +258,7 @@ func (p *Plugin) expireLanesInfo(database string) {
 // consequence depends on the direction: a clock ahead makes the ingress refuse
 // tokens as issued in the future; a clock behind is refused only once the lag
 // exceeds the ingress's max_token_age.
-func (p *Plugin) checkSkew(ctx context.Context, database string, info registry.StorageIntegrityInfo) bool {
+func (p *Plugin) checkSkew(ctx context.Context, database string, info sinetwork.StorageIntegrityInfo) bool {
 	if info.ServerUnixTime == 0 {
 		return false
 	}
@@ -335,7 +335,7 @@ func (p *Plugin) precheckWriter(ctx context.Context, database string, ans writer
 	}
 	principal := p.writerPrincipal()
 	if ans.err != nil {
-		if !errors.Is(ans.err, registry.ErrDatabaseNotHosted) {
+		if !errors.Is(ans.err, sinetwork.ErrDatabaseNotHosted) {
 			p.observeDiscovery("precheck")
 		}
 		_, logger := log.FromContext(ctx)

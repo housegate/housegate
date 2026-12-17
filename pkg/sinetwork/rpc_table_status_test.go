@@ -1,12 +1,10 @@
-package network_test
+package sinetwork
 
 import (
 	"context"
 	"encoding/json"
 	"strings"
 	"testing"
-
-	"github.com/housegate/housegate/pkg/registry"
 )
 
 func nullDatabaseInfo([]interface{}) (interface{}, *rpcErrEnvelope) { return nil, nil }
@@ -31,7 +29,7 @@ func TestRpcNetworkState_TableStatusWireShape(t *testing.T) {
 	if strings.Join(fake.calls, ",") != "sentio_getDatabaseInfoById,sentio_getStorageIntegrityTableStatus" || len(gotParams) != 2 || gotParams[0] != "shop" || gotParams[1] != "orders" {
 		t.Fatalf("calls = %v params = %v", fake.calls, gotParams)
 	}
-	want := registry.TableStatus{Status: "refused", RefusedCode: "column_type", RefusedReason: "column b", RegistryVersion: 42}
+	want := TableStatus{Status: "refused", RefusedCode: "column_type", RefusedReason: "column b", RegistryVersion: 42}
 	if got != want {
 		t.Fatalf("status = %+v, want %+v", got, want)
 	}
@@ -69,10 +67,10 @@ func TestRpcNetworkStateAcceptsReplicaStatus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a replica answer must decode: %v", err)
 	}
-	if got.Status != registry.TableStatusReplica || got.SchemaJSON != `{"table_id":"shop.orders"}` || got.SchemaHash != "0xabc" || got.RegistryVersion != 42 {
+	if got.Status != TableStatusReplica || got.SchemaJSON != `{"table_id":"shop.orders"}` || got.SchemaHash != "0xabc" || got.RegistryVersion != 42 {
 		t.Fatalf("status = %+v, want replica with the owner's schema", got)
 	}
-	wantEntry := registry.OwnerEntry{IndexerID: 2, SafeBlockSeq: 812, AppliedPromotionSeq: 77}
+	wantEntry := OwnerEntry{IndexerID: 2, SafeBlockSeq: 812, AppliedPromotionSeq: 77}
 	if got.ReplicaOf == nil || *got.ReplicaOf != 2 || got.ServedFrom != "0x5e1f" || got.OwnerEntry == nil || *got.OwnerEntry != wantEntry || got.FrozenSince != 1760500000000 {
 		t.Fatalf("replica fields = of %v from %q entry %v since %d, want 2, 0x5e1f, %+v, 1760500000000", got.ReplicaOf, got.ServedFrom, got.OwnerEntry, got.FrozenSince, wantEntry)
 	}

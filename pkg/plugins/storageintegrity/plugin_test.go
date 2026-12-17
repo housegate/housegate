@@ -25,6 +25,7 @@ import (
 	"github.com/housegate/housegate/pkg/replay"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/siauth"
+	"github.com/housegate/housegate/pkg/sinetwork"
 	"github.com/housegate/housegate/pkg/sqlmeta"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 	pb "github.com/sentioxyz/arbiter-proto/gen/pb"
@@ -332,7 +333,7 @@ func TestIngressRejectsTargetTableMismatch(t *testing.T) {
 
 func TestIngressAcceptsQuotedTargetIdentifiers(t *testing.T) {
 	ns, schemaHash := ingressNetworkStateForTable(t, "tenant", "event.table", "tenant.`event.table`")
-	p, signer := newSignedIngressWithConfig(t, Config{TableSchemas: ns, NetworkID: "testnet-v2"})
+	p, signer := newSignedIngressWithConfig(t, Config{TableSchemas: &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}, NetworkID: "testnet-v2"})
 	sql := "INSERT INTO `tenant`.`event.table` FORMAT Native"
 	qctx := signedQueryContext(t, 60, signer, sql, sql, sqlmeta.StatementTypeInsert)
 	qctx.AccessedTables = []sqlmeta.AccessedTable{{IsStorageIntegrity: true, OriginalDatabase: "tenant", OriginalTable: "event.table"}}
@@ -403,7 +404,7 @@ func TestIngressResolvesUnqualifiedTargetAgainstSessionDatabase(t *testing.T) {
 
 func TestIngressSharedParserBindsOptionalTableStructuredTargetWithoutRewriteMetadata(t *testing.T) {
 	ns, schemaHash := ingressNetworkStateForTable(t, "tenant.prod", "event`log", "`tenant.prod`.`event``log`")
-	p, signer := newSignedIngressWithConfig(t, Config{TableSchemas: ns, NetworkID: "testnet-v2"})
+	p, signer := newSignedIngressWithConfig(t, Config{TableSchemas: &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}, NetworkID: "testnet-v2"})
 	sql := "/*lead*/ InSeRt /*a*/ InTo TABLE `tenant.prod`.`event``log` /*target*/ FORMAT Native"
 	qctx := signedQueryContext(t, 630, signer, sql, sql, sqlmeta.StatementTypeInsert)
 	statement := v2Statement(signer, qctx.Query.ID, sql, schemaHash, []byte{byte(chproto.ClientDataCode), 0, 0xab, 0xcd}, 54453)
@@ -1131,7 +1132,7 @@ func ingressNetworkStateForTable(t *testing.T, database, table, tableID string) 
 func newV2Ingress(t *testing.T) (*Plugin, *auth.RelaySigner, string) {
 	t.Helper()
 	ns, hash := ingressNetworkState(t)
-	p, signer := newSignedIngressWithConfig(t, Config{TableSchemas: ns, NetworkID: "testnet-v2"})
+	p, signer := newSignedIngressWithConfig(t, Config{TableSchemas: &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}, NetworkID: "testnet-v2"})
 	return p, signer, hash
 }
 
@@ -1327,7 +1328,7 @@ func TestIngressV2_RejectionMatrix(t *testing.T) {
 }
 
 func TestIngressV2_UndeclaredTableFailsClosedAtQuery(t *testing.T) {
-	p, signer := newSignedIngressWithConfig(t, Config{TableSchemas: network.NewInMemoryNetworkState(), NetworkID: "testnet-v2"})
+	p, signer := newSignedIngressWithConfig(t, Config{TableSchemas: &sinetwork.InMemorySchemas{InMemoryNetworkState: network.NewInMemoryNetworkState()}, NetworkID: "testnet-v2"})
 	sql := "INSERT INTO tenant.events FORMAT Native"
 	qctx := signedQueryContext(t, 40, signer, sql, sql, sqlmeta.StatementTypeInsert)
 	qctx.AccessedTables = []sqlmeta.AccessedTable{{IsStorageIntegrity: true, OriginalDatabase: "tenant", OriginalTable: "events"}}
@@ -1345,7 +1346,7 @@ func TestIngressV2_RequiresTableSchemasAndNetworkID(t *testing.T) {
 		want string
 	}{
 		{name: "missing table schemas", cfg: Config{NetworkID: "testnet-v2"}, want: "TableSchemas"},
-		{name: "missing network id", cfg: Config{TableSchemas: ns}, want: "network_id"},
+		{name: "missing network id", cfg: Config{TableSchemas: &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}}, want: "network_id"},
 	}
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1382,7 +1383,7 @@ func TestIngressV2_RequiresStatementValidatorV2(t *testing.T) {
 		Enabled:       true,
 		AuthValidator: legacyOnlyPurposeValidator{validator: auth.NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)},
 		Purpose:       auth.QueryPurpose,
-		TableSchemas:  ns,
+		TableSchemas:  &sinetwork.InMemorySchemas{InMemoryNetworkState: ns},
 		NetworkID:     "testnet-v2",
 		Writers:       allowAllWriters{},
 		Operators:     allowAllWriters{},
@@ -1410,7 +1411,7 @@ func newSignedIngress(t *testing.T) (*Plugin, *auth.RelaySigner) {
 func newSignedIngressWithConfig(t *testing.T, cfg Config) (*Plugin, *auth.RelaySigner) {
 	if cfg.TableSchemas == nil && strings.TrimSpace(cfg.NetworkID) == "" {
 		ns, _ := ingressNetworkState(t)
-		cfg.TableSchemas = ns
+		cfg.TableSchemas = &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}
 		cfg.NetworkID = "testnet-v2"
 	}
 	return newSignedIngressWithoutV2Config(t, cfg)
@@ -1565,7 +1566,7 @@ func TestIngressStrictHookMarksAdmissionFailuresOnly(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			ns, _ := ingressNetworkState(t)
-			p, signer := newSignedIngressWithConfig(t, Config{TableSchemas: ns, NetworkID: "testnet-v2", AdmissionConsumer: failingConsumer{err: tc.consumer}})
+			p, signer := newSignedIngressWithConfig(t, Config{TableSchemas: &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}, NetworkID: "testnet-v2", AdmissionConsumer: failingConsumer{err: tc.consumer}})
 			sql := "INSERT INTO tenant.events FORMAT Native"
 			qctx := signedQueryContext(t, 63, signer, sql, sql, sqlmeta.StatementTypeInsert) // token binds {0xab, 0xcd}
 			qctx.AccessedTables = []sqlmeta.AccessedTable{{IsStorageIntegrity: true, OriginalDatabase: "tenant", OriginalTable: "events"}}

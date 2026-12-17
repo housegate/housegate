@@ -2,6 +2,7 @@ package network_test
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"strconv"
@@ -11,13 +12,29 @@ import (
 	"time"
 
 	"github.com/housegate/housegate/pkg/network"
-	"github.com/housegate/housegate/pkg/registry"
 )
 
 const (
 	resolveOnce  = "sentio_getDatabaseInfoById,sentio_getIndexerInfoById"
 	resolveTwice = resolveOnce + "," + resolveOnce
 )
+
+// askHosting calls method on the indexer hosting database, the way a caller of
+// the exported RPC helpers does: resolve the endpoint, then CallHosting.
+func askHosting(ctx context.Context, rpc *network.RpcNetworkState, database, method string, params ...interface{}) error {
+	endpoint, hosted, err := rpc.HostingStorageEndpoint(ctx, database)
+	if err != nil {
+		return err
+	}
+	if !hosted {
+		return errors.New(database + " is not hosted")
+	}
+	ok, err := rpc.CallHosting(ctx, database, endpoint, method, params, nil)
+	if err == nil && !ok {
+		return errors.New(method + " returned null")
+	}
+	return err
+}
 
 // The lookups an agent makes before one SI INSERT (status, info, writer
 // pre-check, upstream switch) all need the hosting indexer. They resolve it
@@ -37,14 +54,17 @@ func TestRpcNetworkState_OneInsertResolvesTheHostingIndexerOnce(t *testing.T) {
 	now := time.Unix(1_760_000_000, 0)
 	rpc.SetClock(func() time.Time { return now })
 	ctx := context.Background()
-	if got, err := rpc.StorageIntegrityTableStatus(ctx, "devuser1", "t"); err != nil || got.Status != registry.TableStatusActive {
-		t.Fatalf("status = %+v, %v", got, err)
-	}
-	if got, err := rpc.StorageIntegrityInfo(ctx, "devuser1"); err != nil || got.NetworkID != "devnet2" {
-		t.Fatalf("info = %+v, %v", got, err)
-	}
-	if ok, err := rpc.StorageIntegrityWriterCheck(ctx, "devuser1", "0xb1"); err != nil || !ok {
-		t.Fatalf("writer = %v, %v", ok, err)
+	for _, ask := range []struct {
+		method string
+		params []interface{}
+	}{
+		{"sentio_getStorageIntegrityTableStatus", []interface{}{"devuser1", "t"}},
+		{"sentio_getStorageIntegrityInfo", nil},
+		{"sentio_isDatabaseWriter", []interface{}{"devuser1", "0xb1"}},
+	} {
+		if err := askHosting(ctx, rpc, "devuser1", ask.method, ask.params...); err != nil {
+			t.Fatalf("%s: %v", ask.method, err)
+		}
 	}
 	if addr, id, hosted, err := rpc.DatabaseHosting(ctx, "devuser1"); err != nil || !hosted || id != 2 || addr.Addr() != "127.0.0.1:33001" {
 		t.Fatalf("hosting = %+v %d %v %v", addr, id, hosted, err)
@@ -112,7 +132,7 @@ func TestRpcNetworkState_UnreachableHostingIndexerIsResolvedAgain(t *testing.T) 
 	} {
 		rpc, bootstrap := bootstrapFor(t, tc.port, nil)
 		for range 2 {
-			if _, err := rpc.StorageIntegrityWriterCheck(context.Background(), "devuser1", "0xb1"); err == nil {
+			if err := askHosting(context.Background(), rpc, "devuser1", "sentio_isDatabaseWriter", "devuser1", "0xb1"); err == nil {
 				t.Fatalf("%s: want an error", tc.name)
 			}
 		}
@@ -194,7 +214,7 @@ func TestRpcNetworkState_HostingLookupOlderThanAFailureIsNotKept(t *testing.T) {
 		_, _, _, _ = rpc.DatabaseHosting(context.Background(), "shop")
 	}()
 	<-entered
-	if _, err := rpc.StorageIntegrityWriterCheck(context.Background(), "shop", "0xb1"); err == nil {
+	if err := askHosting(context.Background(), rpc, "shop", "sentio_isDatabaseWriter", "shop", "0xb1"); err == nil {
 		t.Fatal("want an error from the closed port")
 	}
 	close(hold)
@@ -220,8 +240,7 @@ func TestRpcNetworkState_FailureAtThePreviousIndexerKeepsTheNewerAnswer(t *testi
 	rpc.SetClock(func() time.Time { return time.Unix(now.Load(), 0) })
 	failed := make(chan error)
 	go func() {
-		_, err := rpc.StorageIntegrityWriterCheck(context.Background(), "shop", "0xb1")
-		failed <- err
+		failed <- askHosting(context.Background(), rpc, "shop", "sentio_isDatabaseWriter", "shop", "0xb1")
 	}()
 	<-called
 	now.Add(int64(network.HostingTTL / time.Second))
