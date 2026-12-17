@@ -315,7 +315,7 @@ func signStatementV2WithRawHeader(t *testing.T, rawHeader string, payload JWSSta
 	if err != nil {
 		t.Fatal(err)
 	}
-	sig, err := crypto.Sign(keccak256([]byte(input)), key)
+	sig, err := crypto.Sign(Keccak256([]byte(input)), key)
 	if err != nil {
 		t.Fatal(err)
 	}

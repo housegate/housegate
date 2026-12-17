@@ -81,7 +81,7 @@ func TestStatementV3EveryBoundField(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				other := statementV3SignRaw(t, canonicalJWSProtectedHeader, string(raw))
+				other := statementV3SignRaw(t, CanonicalJWSProtectedHeader, string(raw))
 				if _, err := VerifyStatementV3Signature(other, want); err == nil || !strings.Contains(err.Error(), name) {
 					t.Fatalf("signed tamper must name %s: %v", name, err)
 				}
@@ -113,7 +113,7 @@ func statementV3SignRaw(t *testing.T, header, payload string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sig, err := crypto.Sign(keccak256([]byte(input)), key)
+	sig, err := crypto.Sign(Keccak256([]byte(input)), key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestStatementV3CanonicalPayload(t *testing.T) {
 			if payload == canonical {
 				t.Fatal("mutation did not change payload")
 			}
-			token := statementV3SignRaw(t, canonicalJWSProtectedHeader, payload)
+			token := statementV3SignRaw(t, CanonicalJWSProtectedHeader, payload)
 			if _, err := DecodeStatementV3Payload(token); err == nil || !strings.Contains(err.Error(), "payload") {
 				t.Fatalf("decode must refuse payload: %v", err)
 			}
@@ -199,7 +199,7 @@ func TestStatementV3CanonicalHeaderAndBase64(t *testing.T) {
 			}
 		})
 	}
-	token := statementV3SignRaw(t, canonicalJWSProtectedHeader, string(raw))
+	token := statementV3SignRaw(t, CanonicalJWSProtectedHeader, string(raw))
 	parts := strings.Split(token, ".")
 	for index, name := range []string{"header", "payload", "signature"} {
 		variants := []string{parts[index] + "=", parts[index] + "\n"}
@@ -230,11 +230,11 @@ func TestStatementV3PurposeSeparationAndRecoveredAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	query, err := signer.signCompactJWS(JWSPayload{Iat: want.Iat, Purpose: QueryPurpose, QueryHash: want.Binding.SQLHash})
+	query, err := signer.SignCompactJWS(JWSPayload{Iat: want.Iat, Purpose: QueryPurpose, QueryHash: want.Binding.SQLHash})
 	if err != nil {
 		t.Fatal(err)
 	}
-	peer, err := signer.signCompactJWS(JWSPeerPayload{Iat: want.Iat, Exp: want.Iat + 60, Aud: "peer", Purpose: PeerLoginPurpose})
+	peer, err := signer.SignCompactJWS(JWSPeerPayload{Iat: want.Iat, Exp: want.Iat + 60, Aud: "peer", Purpose: PeerLoginPurpose})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestStatementV3FreshnessAndHistoricalVerification(t *testing.T) {
 			payload.Iat = tc.iat
 			// Raw canonical signing permits the zero historical timestamp; the
 			// public signer supplies the current time when iat is omitted.
-			token, err := signer.signCompactJWS(payload)
+			token, err := signer.SignCompactJWS(payload)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -364,7 +364,7 @@ func TestStatementV3CanonicalSignatureIdentity(t *testing.T) {
 	// The v3 refusal is intentional canonical policy, not invalid crypto.
 	for name, alternate := range map[string][]byte{"V_0_1": lowV, "high_S": highS} {
 		t.Run(name, func(t *testing.T) {
-			address, err := recoverAddress(keccak256([]byte(parts[0]+"."+parts[1])), alternate)
+			address, err := RecoverAddress(Keccak256([]byte(parts[0]+"."+parts[1])), alternate)
 			if err != nil || address != want.Binding.ClientAccount {
 				t.Fatalf("alternate is not equivalent: %s, %v", address, err)
 			}
@@ -409,7 +409,7 @@ func TestStatementV3DomainCannotBeOverriddenByWant(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			want := statementV3Payload(t)
 			mutate(&want)
-			token, err := signer.signCompactJWS(want)
+			token, err := signer.SignCompactJWS(want)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -447,13 +447,13 @@ func TestStatementV3GenesisZeroFieldsMustBePresent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token := statementV3SignRaw(t, canonicalJWSProtectedHeader, string(raw))
+	token := statementV3SignRaw(t, CanonicalJWSProtectedHeader, string(raw))
 	if _, err := VerifyStatementV3Signature(token, want); err != nil {
 		t.Fatalf("explicit zeros must survive: %v", err)
 	}
 	for _, field := range []string{`"keeper_shard_id":0,`, `"safe_block_seq":0,`} {
 		mutated := strings.ReplaceAll(string(raw), field, "")
-		token := statementV3SignRaw(t, canonicalJWSProtectedHeader, mutated)
+		token := statementV3SignRaw(t, CanonicalJWSProtectedHeader, mutated)
 		if _, err := VerifyStatementV3Signature(token, want); err == nil || !strings.Contains(err.Error(), "payload") {
 			t.Fatalf("missing zero field %s: %v", field, err)
 		}

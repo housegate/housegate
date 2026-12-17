@@ -51,7 +51,7 @@ func (s *RelaySigner) SignSnapshotQueryControlV2(binding SnapshotQueryControlBin
 }
 
 func (s *RelaySigner) signSnapshotQueryControlV2At(binding SnapshotQueryControlBindingV2, iat int64) (string, error) {
-	return s.signCompactJWS(SnapshotQueryControlPayloadV2{
+	return s.SignCompactJWS(SnapshotQueryControlPayloadV2{
 		Purpose:                       SnapshotQueryControlPurposeV2,
 		Iat:                           iat,
 		SnapshotQueryControlBindingV2: binding,
@@ -86,7 +86,7 @@ func VerifySnapshotQueryControlSignatureV2(token string, want SnapshotQueryContr
 	if field := SnapshotQueryControlBindingV2Mismatch(p.SnapshotQueryControlBindingV2, want); field != "" {
 		return "", fmt.Errorf("snapshot query control token binding mismatch on %s", field)
 	}
-	account, err := recoverAddress(keccak256([]byte(input)), sig)
+	account, err := RecoverAddress(Keccak256([]byte(input)), sig)
 	if err != nil {
 		return "", fmt.Errorf("snapshot query control signature verification failed: %w", err)
 	}

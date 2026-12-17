@@ -328,8 +328,8 @@ func (v *EthValidator) verifyPayloadAndHeader(header JWSHeader, payload JWSPaylo
 }
 
 func (v *EthValidator) recoverAddressFromInput(signingInput string, signature []byte) (string, error) {
-	messageHash := keccak256([]byte(signingInput))
-	return recoverAddress(messageHash, signature)
+	messageHash := Keccak256([]byte(signingInput))
+	return RecoverAddress(messageHash, signature)
 }
 
 // DecodeStatementV2Payload parses the payload of a compact statement token
@@ -339,7 +339,7 @@ func DecodeStatementV2Payload(token string) (JWSStatementPayloadV2, error) {
 	if len(parts) != 3 {
 		return JWSStatementPayloadV2{}, errors.New("invalid statement JWS format: expected 3 parts")
 	}
-	payloadBytes, err := decodeCanonicalRawURL("statement payload", parts[1])
+	payloadBytes, err := DecodeCanonicalRawURL("statement payload", parts[1])
 	if err != nil {
 		return JWSStatementPayloadV2{}, fmt.Errorf("invalid statement payload encoding: %w", err)
 	}
@@ -363,12 +363,12 @@ func (v *EthValidator) ValidateStatementV2(token string, want JWSStatementPayloa
 	if len(parts) != 3 {
 		return "", errors.New("invalid statement JWS format: expected 3 parts")
 	}
-	headerBytes, err := decodeCanonicalRawURL("statement header", parts[0])
+	headerBytes, err := DecodeCanonicalRawURL("statement header", parts[0])
 	if err != nil {
 		return "", fmt.Errorf("invalid statement header encoding: %w", err)
 	}
-	if string(headerBytes) != canonicalJWSProtectedHeader {
-		return "", fmt.Errorf("invalid statement protected header: must be exact canonical %s", canonicalJWSProtectedHeader)
+	if string(headerBytes) != CanonicalJWSProtectedHeader {
+		return "", fmt.Errorf("invalid statement protected header: must be exact canonical %s", CanonicalJWSProtectedHeader)
 	}
 	payload, err := DecodeStatementV2Payload(token)
 	if err != nil {
@@ -393,7 +393,7 @@ func (v *EthValidator) ValidateStatementV2(token string, want JWSStatementPayloa
 	if field := StatementPayloadV2Mismatch(payload, want); field != "" {
 		return "", fmt.Errorf("statement token binding mismatch on %s", field)
 	}
-	signature, err := decodeCanonicalRawURL("statement signature", parts[2])
+	signature, err := DecodeCanonicalRawURL("statement signature", parts[2])
 	if err != nil {
 		return "", fmt.Errorf("invalid statement signature encoding: %w", err)
 	}
@@ -535,7 +535,7 @@ func parsePeerLogin(token string) (JWSPeerPayload, string, error) {
 	if err != nil {
 		return JWSPeerPayload{}, "", fmt.Errorf("invalid signature encoding: %w", err)
 	}
-	recoveredAddr, err := recoverAddress(keccak256([]byte(parts[0]+"."+parts[1])), signature)
+	recoveredAddr, err := RecoverAddress(Keccak256([]byte(parts[0]+"."+parts[1])), signature)
 	if err != nil {
 		return JWSPeerPayload{}, "", fmt.Errorf("peer signature recovery failed: %w", err)
 	}

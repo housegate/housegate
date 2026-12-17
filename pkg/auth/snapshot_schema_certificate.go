@@ -50,7 +50,7 @@ func (s *SnapshotSchemaCertificateSigner) SignSnapshotSchemaCertificateV1(artifa
 	if !validSnapshotSchemaDigest(artifactDigest) {
 		return "", fmt.Errorf("artifact_digest must be a lowercase 0x-prefixed SHA-256 digest")
 	}
-	return s.compact.signCompactJWS(SnapshotSchemaCertificatePayloadV1{
+	return s.compact.SignCompactJWS(SnapshotSchemaCertificatePayloadV1{
 		Purpose:        SnapshotSchemaCertificatePurposeV1,
 		Version:        1,
 		ArtifactDigest: artifactDigest,
@@ -70,14 +70,14 @@ func decodeSnapshotSchemaCertificateV1(token string) (SnapshotSchemaCertificateP
 	if len(parts) != 3 {
 		return payload, "", nil, fmt.Errorf("invalid snapshot schema certificate JWS format: expected 3 parts")
 	}
-	header, err := decodeCanonicalRawURL("snapshot schema certificate header", parts[0])
+	header, err := DecodeCanonicalRawURL("snapshot schema certificate header", parts[0])
 	if err != nil {
 		return payload, "", nil, err
 	}
-	if string(header) != canonicalJWSProtectedHeader {
-		return payload, "", nil, fmt.Errorf("invalid snapshot schema certificate protected header: must be exact canonical %s", canonicalJWSProtectedHeader)
+	if string(header) != CanonicalJWSProtectedHeader {
+		return payload, "", nil, fmt.Errorf("invalid snapshot schema certificate protected header: must be exact canonical %s", CanonicalJWSProtectedHeader)
 	}
-	raw, err := decodeCanonicalRawURL("snapshot schema certificate payload", parts[1])
+	raw, err := DecodeCanonicalRawURL("snapshot schema certificate payload", parts[1])
 	if err != nil {
 		return payload, "", nil, err
 	}
@@ -97,7 +97,7 @@ func decodeSnapshotSchemaCertificateV1(token string) (SnapshotSchemaCertificateP
 	if !validSnapshotSchemaDigest(payload.ArtifactDigest) {
 		return SnapshotSchemaCertificatePayloadV1{}, "", nil, fmt.Errorf("invalid snapshot schema certificate artifact_digest")
 	}
-	signature, err := decodeCanonicalRawURL("snapshot schema certificate signature", parts[2])
+	signature, err := DecodeCanonicalRawURL("snapshot schema certificate signature", parts[2])
 	if err != nil {
 		return SnapshotSchemaCertificatePayloadV1{}, "", nil, err
 	}
@@ -125,7 +125,7 @@ func VerifySnapshotSchemaCertificateV1(token, artifactDigest string) (string, er
 	if payload.ArtifactDigest != artifactDigest {
 		return "", fmt.Errorf("snapshot schema certificate artifact_digest mismatch")
 	}
-	address, err := recoverAddress(keccak256([]byte(signingInput)), signature)
+	address, err := RecoverAddress(Keccak256([]byte(signingInput)), signature)
 	if err != nil {
 		return "", fmt.Errorf("recover snapshot schema certificate signer: %w", err)
 	}
