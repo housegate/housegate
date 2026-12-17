@@ -88,7 +88,7 @@ func TestCLI_InsertSelectRoundtrip(t *testing.T) {
 	bin := testenv.ClickHouseCLI(t)
 	proxy := testenv.StartServerProxy(t, chEnv.Addr)
 
-	table := uniqueTable(t)
+	table := testenv.UniqueTable(t)
 	mustCLI(t, bin, proxy.Addr,
 		fmt.Sprintf("CREATE TABLE %s (v UInt64) ENGINE=Memory", table))
 	t.Cleanup(func() {

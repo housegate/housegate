@@ -1,4 +1,4 @@
-package integration
+package siintegration
 
 import (
 	"bytes"
@@ -80,7 +80,7 @@ func startInlineValuesPair(t *testing.T, networkID string, columns []lthash.Colu
 	if ffi == "" {
 		t.Skip("POLYGLOT_SQL_FFI_PATH is unset; inline VALUES requires the native materializer")
 	}
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func startInlineValuesPair(t *testing.T, networkID string, columns []lthash.Colu
 	table := "inline_" + strings.ReplaceAll(networkID, "-", "_")
 	schema := payloadexec.TableSchema{TableID: siTenantDB + "." + table, Columns: columns}
 	dest := chEnv.Database + "." + table
-	ch := openConn(t, chEnv.Addr)
+	ch := testenv.OpenConn(t, chEnv.Addr)
 	var defs []string
 	for _, c := range columns {
 		defs = append(defs, "`"+c.Name+"` "+c.Type)
@@ -132,7 +132,7 @@ func startInlineValuesPair(t *testing.T, networkID string, columns []lthash.Colu
 		PhysicalDatabase: chEnv.Database, IsStorageIntegrity: true,
 	}})
 	server := testenv.StartServerProxy(t, chEnv.Addr,
-		rewriterOpt, testenv.WithExtraDatabases(siTenantDB), authProxyConfig([]string{signer.Address()}, false),
+		rewriterOpt, testenv.WithExtraDatabases(siTenantDB), testenv.AuthProxyConfig([]string{signer.Address()}, false),
 		testenv.WithDatabasePermission(signer.Address(), siTenantDB, registry.DbAuthWrite), declared,
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			cfg.Rewriter.PhysicalDatabase = chEnv.Database
@@ -142,7 +142,7 @@ func startInlineValuesPair(t *testing.T, networkID string, columns []lthash.Colu
 		}),
 		func(_ *config.Config, opts *housegate.Options) { opts.StorageIntegrityAdmissionConsumer = consumer },
 	)
-	agent := testenv.StartAgentProxy(t, authTestKey1, server.Addr, declared,
+	agent := testenv.StartAgentProxy(t, testenv.AuthTestKey1, server.Addr, declared,
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			cfg.StorageIntegrity.Agent.Enabled = true
 			cfg.StorageIntegrity.Agent.NetworkID = networkID
@@ -170,7 +170,7 @@ func requireInlineAdmissions(t *testing.T, c *inlineLandingConsumer, want int) [
 
 func verifyInlineSignature(t *testing.T, networkID string, schema payloadexec.TableSchema, adm siplugin.Admission) {
 	t.Helper()
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,4 +1,4 @@
-package integration
+package siintegration
 
 import (
 	"context"
@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/housegate/housegate/pkg/integration/testenv"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
 
@@ -16,7 +17,7 @@ func TestPartsPressure_HotPathReadStaysBoundedWithManyParts(t *testing.T) {
 	)
 	ctx := context.Background()
 	conn := openDirectCH(t)
-	suffix := uniqueTable(t)
+	suffix := testenv.UniqueTable(t)
 	unsafeDB := "hg_unsafe_bounded_" + suffix
 	safeDB := "hg_safe_bounded_" + suffix
 	hot, noisy := "db__hot", "db__noisy"
@@ -28,7 +29,7 @@ func TestPartsPressure_HotPathReadStaysBoundedWithManyParts(t *testing.T) {
 		fmt.Sprintf("SYSTEM STOP MERGES %s.%s", unsafeDB, hot),
 		fmt.Sprintf("SYSTEM STOP MERGES %s.%s", safeDB, noisy),
 	} {
-		mustExec(t, conn, query)
+		testenv.MustExec(t, conn, query)
 	}
 	t.Cleanup(func() {
 		_ = conn.Exec(context.Background(), "DROP DATABASE IF EXISTS "+unsafeDB+" SYNC")
@@ -36,10 +37,10 @@ func TestPartsPressure_HotPathReadStaysBoundedWithManyParts(t *testing.T) {
 	})
 
 	for i := 0; i < noisyParts; i++ {
-		mustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 'p%d', %d)", safeDB, noisy, i, i%partitions, i))
+		testenv.MustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 'p%d', %d)", safeDB, noisy, i, i%partitions, i))
 	}
 	for i := 0; i < 200; i++ {
-		mustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 'p%d', %d)", unsafeDB, hot, i, i%partitions, i))
+		testenv.MustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 'p%d', %d)", unsafeDB, hot, i, i%partitions, i))
 	}
 
 	guard := sicore.NewPartsPressureGuard(chMergeConn{conn: conn}, sicore.PartsPressureConfig{

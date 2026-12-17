@@ -26,7 +26,7 @@ func TestRewriterMock_RoundTrips(t *testing.T) {
 	rewriterOpt, mock := testenv.WithRewriterMock(t)
 	proxy := testenv.StartServerProxy(t, chEnv.Addr, rewriterOpt)
 
-	conn := openConn(t, proxy.Addr)
+	conn := testenv.OpenConn(t, proxy.Addr)
 	var v uint8
 	if err := conn.QueryRow(context.Background(), "SELECT 1").Scan(&v); err != nil {
 		t.Fatalf("SELECT 1 through mock-rewriter proxy: %v", err)
@@ -52,12 +52,12 @@ func TestRewriterMock_RoundTrips(t *testing.T) {
 func TestRewriter_RejectionFailsClosed(t *testing.T) {
 	rewriterOpt, mock := testenv.WithRewriterMock(t)
 	proxy := testenv.StartServerProxy(t, chEnv.Addr, rewriterOpt)
-	conn := openConn(t, proxy.Addr)
+	conn := testenv.OpenConn(t, proxy.Addr)
 	ctx := context.Background()
 
 	// The table is managed directly on ClickHouse: DDL through the mock
 	// would need commitgate AccessedTables the mock does not report.
-	direct := openDirectCH(t)
+	direct := testenv.OpenConn(t, chEnv.Addr)
 	const table = "rewriter_rejection_fails_closed"
 	if err := direct.Exec(ctx, "DROP TABLE IF EXISTS "+table); err != nil {
 		t.Fatalf("drop: %v", err)
@@ -113,7 +113,7 @@ func TestRewriter_OutageFollowsFailOpenOnUnavailable(t *testing.T) {
 				testenv.WithConfigMutator(func(c *config.Config) { c.Rewriter.FailOpenOnUnavailable = failOpen }))
 			mock.Stop()
 
-			conn := openConn(t, proxy.Addr)
+			conn := testenv.OpenConn(t, proxy.Addr)
 			deadline := time.Now().Add(5 * time.Second)
 			for {
 				var v uint8
@@ -156,7 +156,7 @@ func TestRewriter_SeenSQLMatchesClient(t *testing.T) {
 	rewriterOpt, mock := testenv.WithRewriterMock(t)
 	proxy := testenv.StartServerProxy(t, chEnv.Addr, rewriterOpt)
 
-	conn := openConn(t, proxy.Addr)
+	conn := testenv.OpenConn(t, proxy.Addr)
 	// Use a distinctive SQL so the assertion is unambiguous even
 	// across version churn — a literal that only this test would
 	// emit means no other plugin can have generated it.

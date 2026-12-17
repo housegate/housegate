@@ -3,7 +3,6 @@ package integration
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 
@@ -14,52 +13,14 @@ import (
 	"github.com/housegate/housegate/pkg/config"
 	"github.com/housegate/housegate/pkg/integration/testenv"
 	"github.com/housegate/housegate/pkg/registry"
-	"github.com/housegate/housegate/pkg/sitable"
 )
-
-func requireNativeLib(t *testing.T) string {
-	t.Helper()
-	lib := os.Getenv("POLYGLOT_SQL_FFI_PATH")
-	if lib == "" {
-		t.Skip("POLYGLOT_SQL_FFI_PATH not set; run `go run ./cmd fetch-rewriter-lib --tag v0.25.0` and pass --test_env")
-	}
-	return lib
-}
-
-// startTableRefProxy starts a server proxy on the native engine whose
-// physical database is phys (created fresh on ClickHouse), with logical
-// database db1 registered and the guard in guardMode. Auth is off, so the
-// session's account is empty; it owns db1 so commitgate admits its DDL.
-func startTableRefProxy(t *testing.T, phys, guardMode string, extra ...testenv.ProxyOption) *testenv.TestProxy {
-	t.Helper()
-	lib := requireNativeLib(t)
-	ctx := context.Background()
-	seed := openConnNoDB(t, chEnv.Addr)
-	for _, q := range []string{"DROP DATABASE IF EXISTS " + phys, "CREATE DATABASE " + phys} {
-		if err := seed.Exec(ctx, q); err != nil {
-			t.Fatalf("seed %q: %v", q, err)
-		}
-	}
-	t.Cleanup(func() { _ = seed.Exec(ctx, "DROP DATABASE IF EXISTS "+phys) })
-	opts := append([]testenv.ProxyOption{
-		testenv.WithExtraDatabases("db1"),
-		testenv.WithDatabasePermission("", "db1", registry.DbAuthOwner),
-		testenv.WithConfigMutator(func(cfg *config.Config) {
-			cfg.Rewriter.Engine = "native"
-			cfg.Rewriter.NativeLibraryPath = lib
-			cfg.Rewriter.PhysicalDatabase = phys
-			cfg.TableRefGuard.Mode = guardMode
-		}),
-	}, extra...)
-	return testenv.StartServerProxy(t, chEnv.Addr, opts...)
-}
 
 // TestTableReference_TenantSourcesResolveEndToEnd: own-table sources and IN
 // operands are rewritten (spec T4); before the hardening the source kept its
 // logical name and ClickHouse could not resolve it.
 func TestTableReference_TenantSourcesResolveEndToEnd(t *testing.T) {
-	proxy := startTableRefProxy(t, "phys_tr1", "enforce")
-	conn := openConn(t, proxy.Addr)
+	proxy := testenv.StartTableRefProxy(t, chEnv.Addr, "phys_tr1", "enforce")
+	conn := testenv.OpenConn(t, proxy.Addr)
 	ctx := context.Background()
 	for _, q := range []string{
 		"CREATE TABLE db1.o (a UInt64) ENGINE = MergeTree ORDER BY a",
@@ -113,8 +74,8 @@ func TestTableReference_RefusalsReachTheClientAsExceptions(t *testing.T) {
 	}
 	for _, mode := range []string{"observe", "enforce"} {
 		t.Run(mode, func(t *testing.T) {
-			proxy := startTableRefProxy(t, phys, mode)
-			conn := openConn(t, proxy.Addr)
+			proxy := testenv.StartTableRefProxy(t, chEnv.Addr, phys, mode)
+			conn := testenv.OpenConn(t, proxy.Addr)
 			ctx := context.Background()
 			for _, tc := range cases {
 				want := tc.engine
@@ -133,63 +94,6 @@ func TestTableReference_RefusalsReachTheClientAsExceptions(t *testing.T) {
 	}
 }
 
-// TestTableReference_StorageIntegrity: an IN operand naming an Active table
-// reads the safe surface; an escaped MV target naming a Pending table is
-// refused by sitablestate (T10). The guard observes so G5 does not answer
-// first.
-func TestTableReference_StorageIntegrity(t *testing.T) {
-	ctx := context.Background()
-	seed := openConnNoDB(t, chEnv.Addr)
-	for _, q := range []string{
-		"CREATE DATABASE IF NOT EXISTS hg_safe",
-		"CREATE DATABASE IF NOT EXISTS hg_unsafe",
-		"DROP TABLE IF EXISTS hg_safe.db1__t",
-		"CREATE TABLE hg_safe.db1__t (_hg_row_id FixedString(32), a UInt64) ENGINE = MergeTree ORDER BY a",
-		"INSERT INTO hg_safe.db1__t VALUES (repeat('a', 32), 1)",
-	} {
-		if err := seed.Exec(ctx, q); err != nil {
-			t.Fatalf("seed %q: %v", q, err)
-		}
-	}
-	// seed is the package's own testcontainers ClickHouse (chEnv), so the
-	// whole-database drops touch nothing outside this test run.
-	t.Cleanup(func() {
-		_ = seed.Exec(ctx, "DROP DATABASE IF EXISTS hg_safe")
-		_ = seed.Exec(ctx, "DROP DATABASE IF EXISTS hg_unsafe")
-	})
-	state := sitable.NewFake(sitable.Ordinary,
-		sitable.Table{ID: "db1.t", Status: sitable.Active},
-		sitable.Table{ID: "db1.p", Status: sitable.Pending},
-	)
-	proxy := startTableRefProxy(t, "phys_tr3", "observe",
-		testenv.WithConfigMutator(func(cfg *config.Config) {
-			enabled := true
-			cfg.StorageIntegrity.Enabled = &enabled
-		}),
-		func(_ *config.Config, opts *housegate.Options) { opts.StorageIntegrityTableState = state },
-	)
-	conn := openConn(t, proxy.Addr)
-	for _, q := range []string{
-		"CREATE TABLE db1.o (a UInt64) ENGINE = MergeTree ORDER BY a",
-		"INSERT INTO db1.o SELECT number + 1 FROM numbers(3)",
-	} {
-		if err := conn.Exec(ctx, q); err != nil {
-			t.Fatalf("%s: %v", q, err)
-		}
-	}
-	var n uint64
-	if err := conn.QueryRow(ctx, "SELECT count() FROM db1.o WHERE a IN db1.t").Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	if n != 1 {
-		t.Fatalf("count = %d, want 1 (only a = 1 is in the safe read)", n)
-	}
-	err := conn.Exec(ctx, "CREATE MATERIALIZED VIEW db1.mv TO db1.`\\x70` AS SELECT a FROM db1.o")
-	if err == nil || !strings.Contains(err.Error(), "the materialized view header cannot be read") {
-		t.Fatalf("err = %v, want the sitablestate unreadable-header refusal", err)
-	}
-}
-
 // TestTableReference_DriverTrafficIsUnaffected: an indexer-signed driver
 // session (SQL_sentio_driver) is ordinary for the guard and the engine; its
 // DDL, INSERT … SELECT, IN-operand reads and physical-name metadata reads
@@ -197,17 +101,17 @@ func TestTableReference_StorageIntegrity(t *testing.T) {
 // the driver a physical-database qualifier.
 func TestTableReference_DriverTrafficIsUnaffected(t *testing.T) {
 	const phys = "phys_trd"
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxy := startTableRefProxy(t, phys, "enforce",
+	proxy := testenv.StartTableRefProxy(t, chEnv.Addr, phys, "enforce",
 		testenv.WithExtraDatabases("drv1"),
-		authProxyConfig([]string{signer.Address()}, false),
+		testenv.AuthProxyConfig([]string{signer.Address()}, false),
 		testenv.WithDatabasePermission(signer.Address(), "drv1", registry.DbAuthOwner),
 		func(_ *config.Config, opts *housegate.Options) { opts.Signer = signer },
 	)
-	conn := openSignedConn(t, proxy.Addr, signer)
+	conn := testenv.OpenSignedConn(t, proxy.Addr, signer)
 	ctx := testenv.WithQuerySettings(context.Background(), clickhouse.Settings{
 		auth.DriverSettingKey: clickhouse.CustomSetting{Value: "1"},
 	})
@@ -246,7 +150,7 @@ func TestTableReference_DriverTrafficIsUnaffected(t *testing.T) {
 // router-only origin that runs no guard at all), so only the host can refuse
 // a qualifier naming the host's physical database.
 func TestTableReference_GuardRunsOnForwardedFromPeerSessions(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +161,7 @@ func TestTableReference_GuardRunsOnForwardedFromPeerSessions(t *testing.T) {
 		physB           = "phys_tr_fwd_b"
 	)
 	ctx := context.Background()
-	seed := openConnNoDB(t, chEnv.Addr)
+	seed := testenv.OpenConnNoDB(t, chEnv.Addr)
 	for _, db := range []string{dbB, physB} {
 		if err := seed.Exec(ctx, "CREATE DATABASE IF NOT EXISTS "+db); err != nil {
 			t.Fatalf("seed %s: %v", db, err)
@@ -270,9 +174,9 @@ func TestTableReference_GuardRunsOnForwardedFromPeerSessions(t *testing.T) {
 	rewriterB, _ := testenv.WithRewriterMock(t)
 	hostB := testenv.StartServerProxy(t, chEnv.Addr,
 		rewriterB,
-		authProxyConfig([]string{signer.Address()}, false),
-		registerPeerSigner(signer.Address()),
-		testenv.WithRelayKey(authTestKey1),
+		testenv.AuthProxyConfig([]string{signer.Address()}, false),
+		testenv.RegisterPeerSigner(signer.Address()),
+		testenv.WithRelayKey(testenv.AuthTestKey1),
 		testenv.WithIndexerID(indexerB),
 		testenv.WithCredentialReplace(),
 		testenv.WithExtraDatabases(dbB),
@@ -281,13 +185,13 @@ func TestTableReference_GuardRunsOnForwardedFromPeerSessions(t *testing.T) {
 		testenv.WithConfigMutator(func(cfg *config.Config) { cfg.Rewriter.PhysicalDatabase = physB }),
 	)
 	originA := testenv.StartServerProxy(t, chEnv.Addr,
-		testenv.WithRelayKey(authTestKey1),
+		testenv.WithRelayKey(testenv.AuthTestKey1),
 		testenv.WithIndexerID(indexerA),
 		testenv.WithPeerAt(indexerB, hostB),
 		testenv.WithExtraDatabases(dbB),
 		testenv.WithLogicalDatabaseAt(dbB, indexerB),
 	)
-	conn := openSignedConnPinnedDB(t, originA.Addr, signer, dbB)
+	conn := testenv.OpenSignedConnPinnedDB(t, originA.Addr, signer, dbB)
 	var one uint8
 	if err := conn.QueryRow(ctx, "SELECT 1").Scan(&one); err != nil || one != 1 {
 		t.Fatalf("SELECT 1 through the forward pivot: %v", err)
@@ -304,8 +208,8 @@ func TestTableReference_GuardRunsOnForwardedFromPeerSessions(t *testing.T) {
 // M5): it made `system.tables` read `phys.system.tables`.
 func TestTableReference_SystemReadsWithAuthOff(t *testing.T) {
 	const phys = "phys_tr_sys"
-	proxy := startTableRefProxy(t, phys, "enforce")
-	conn := openConn(t, proxy.Addr)
+	proxy := testenv.StartTableRefProxy(t, chEnv.Addr, phys, "enforce")
+	conn := testenv.OpenConn(t, proxy.Addr)
 	ctx := context.Background()
 	if err := conn.Exec(ctx, "CREATE TABLE db1.s (a UInt64) ENGINE = MergeTree ORDER BY a"); err != nil {
 		t.Fatal(err)
@@ -328,8 +232,8 @@ func TestTableReference_SystemReadsWithAuthOff(t *testing.T) {
 func TestTableReference_MetadataTablesRefused(t *testing.T) {
 	const phys = "phys_tr_meta"
 	const suffix = "; tenant-filtered metadata reads are tracked in housegate/housegate#218"
-	proxy := startTableRefProxy(t, phys, "enforce")
-	conn := openConn(t, proxy.Addr)
+	proxy := testenv.StartTableRefProxy(t, chEnv.Addr, phys, "enforce")
+	conn := testenv.OpenConn(t, proxy.Addr)
 	ctx := context.Background()
 	if err := conn.Exec(ctx, "CREATE TABLE db1.m (a UInt64) ENGINE = MergeTree ORDER BY a"); err != nil {
 		t.Fatal(err)
@@ -371,9 +275,9 @@ func TestTableReference_MetadataTablesRefused(t *testing.T) {
 // rows into the tenant's table, and the session survives every refusal.
 func TestTableReference_UnmappedDatabaseRefused(t *testing.T) {
 	const phys = "phys_tr_unmapped"
-	proxy := startTableRefProxy(t, phys, "enforce")
+	proxy := testenv.StartTableRefProxy(t, chEnv.Addr, phys, "enforce")
 	ctx := context.Background()
-	seed := openConnNoDB(t, chEnv.Addr)
+	seed := testenv.OpenConnNoDB(t, chEnv.Addr)
 	for _, q := range []string{
 		"DROP TABLE IF EXISTS default.tr336_secret",
 		"CREATE TABLE default.tr336_secret (a UInt64) ENGINE = MergeTree ORDER BY a",
@@ -384,7 +288,7 @@ func TestTableReference_UnmappedDatabaseRefused(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { _ = seed.Exec(ctx, "DROP TABLE IF EXISTS default.tr336_secret") })
-	conn := openConn(t, proxy.Addr)
+	conn := testenv.OpenConn(t, proxy.Addr)
 	if err := conn.Exec(ctx, "CREATE TABLE db1.o (a UInt64) ENGINE = MergeTree ORDER BY a"); err != nil {
 		t.Fatal(err)
 	}
@@ -433,13 +337,13 @@ func TestTableReference_UnmappedDatabaseRefused(t *testing.T) {
 // TABLES stays refused.
 func TestTableReference_ShowTablesLikeLimitFull(t *testing.T) {
 	const phys = "phys_tr_show"
-	proxy := startTableRefProxy(t, phys, "enforce")
+	proxy := testenv.StartTableRefProxy(t, chEnv.Addr, phys, "enforce")
 	ctx := context.Background()
-	seed := openConnNoDB(t, chEnv.Addr)
+	seed := testenv.OpenConnNoDB(t, chEnv.Addr)
 	if err := seed.Exec(ctx, "CREATE TABLE "+phys+".`db2.a_other` (a UInt8) ENGINE = Memory"); err != nil {
 		t.Fatal(err)
 	}
-	conn := openConn(t, proxy.Addr)
+	conn := testenv.OpenConn(t, proxy.Addr)
 	for _, q := range []string{
 		"CREATE TABLE db1.a_x (a UInt64) ENGINE = MergeTree ORDER BY a",
 		"CREATE TABLE db1.ab (a UInt64) ENGINE = Log",

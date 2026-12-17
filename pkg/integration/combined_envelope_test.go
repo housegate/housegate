@@ -49,7 +49,7 @@ import (
 // Stripper sets RouteTarget and the dialer pivots to peer.Addr.
 // PluginChain on the router skips every non-RouteAware plugin.
 func TestCombinedRouteAndPeerEnvelope(t *testing.T) {
-	peerSigner, err := auth.NewRelaySigner(authTestKey1)
+	peerSigner, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
@@ -59,8 +59,8 @@ func TestCombinedRouteAndPeerEnvelope(t *testing.T) {
 	// Peer proxy: auth on + credential replace + indexer ID so it
 	// validates the peer-relay JWS and swaps in real CH credentials.
 	peerProxy := testenv.StartServerProxy(t, chEnv.Addr,
-		authProxyConfig([]string{peerSigner.Address()}, false),
-		registerPeerSigner(peerSigner.Address()),
+		testenv.AuthProxyConfig([]string{peerSigner.Address()}, false),
+		testenv.RegisterPeerSigner(peerSigner.Address()),
 		testenv.WithCredentialReplace(),
 		testenv.WithIndexerID(peerIndexer),
 	)
@@ -74,7 +74,7 @@ func TestCombinedRouteAndPeerEnvelope(t *testing.T) {
 	// rewriter's remote() loopback does, so it runs with that key.
 	router := testenv.StartServerProxy(t, chEnv.Addr,
 		testenv.WithPeerAt(peerIndexer, peerProxy),
-		testenv.WithConfigMutator(func(cfg *config.Config) { cfg.RelayPrivateKeyHex = authTestKey1 }),
+		testenv.WithConfigMutator(func(cfg *config.Config) { cfg.RelayPrivateKeyHex = testenv.AuthTestKey1 }),
 	)
 
 	// Sign a peer-relay JWS with audience = peer's indexer ID so the
@@ -121,20 +121,20 @@ func TestCombinedRouteAndPeerEnvelope(t *testing.T) {
 // trusts, is refused at the router, so a remote caller cannot borrow the
 // router's relay signature.
 func TestCombinedRouteRefusesForeignPeerLogin(t *testing.T) {
-	foreign, err := auth.NewRelaySigner(authTestKey2)
+	foreign, err := auth.NewRelaySigner(testenv.AuthTestKey2)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
 	const peerIndexer uint64 = 42
 	peerProxy := testenv.StartServerProxy(t, chEnv.Addr,
-		authProxyConfig(nil, false),
-		registerPeerSigner(foreign.Address()),
+		testenv.AuthProxyConfig(nil, false),
+		testenv.RegisterPeerSigner(foreign.Address()),
 		testenv.WithCredentialReplace(),
 		testenv.WithIndexerID(peerIndexer),
 	)
 	router := testenv.StartServerProxy(t, chEnv.Addr,
 		testenv.WithPeerAt(peerIndexer, peerProxy),
-		testenv.WithConfigMutator(func(cfg *config.Config) { cfg.RelayPrivateKeyHex = authTestKey1 }),
+		testenv.WithConfigMutator(func(cfg *config.Config) { cfg.RelayPrivateKeyHex = testenv.AuthTestKey1 }),
 	)
 	token, err := foreign.SignPeerLogin(strconv.FormatUint(peerIndexer, 10), 30*time.Second)
 	if err != nil {

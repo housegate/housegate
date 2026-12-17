@@ -10,6 +10,7 @@ import (
 	rewritergo "github.com/housegate/rewriter-go"
 	pb "github.com/housegate/rewriter-proto/gen/pb"
 
+	"github.com/housegate/housegate/pkg/integration/testenv"
 	"github.com/housegate/housegate/pkg/plugins/querysettings"
 )
 
@@ -17,8 +18,8 @@ import (
 // settings sent in the native Query packet are refused before forwarding,
 // with the engines' value rule for the analyzer switch.
 func TestQuerySettings_RefusedInTheQueryPacket(t *testing.T) {
-	proxy := startTableRefProxy(t, "phys_qs", "enforce")
-	conn := openConn(t, proxy.Addr)
+	proxy := testenv.StartTableRefProxy(t, chEnv.Addr, "phys_qs", "enforce")
+	conn := testenv.OpenConn(t, proxy.Addr)
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name     string
@@ -71,14 +72,14 @@ func TestQuerySettings_RefusedInTheQueryPacket(t *testing.T) {
 // every name housegate lists), housegate refuses a value in the Query packet
 // exactly when the engine refuses the same assignment in SQL.
 func TestQuerySettings_MatchTheEngineForEverySetting(t *testing.T) {
-	lib := requireNativeLib(t)
+	lib := testenv.RequireNativeLib(t)
 	ctx := context.Background()
 	svc, err := rewritergo.NewService(lib)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer svc.Close()
-	rows, err := openConnNoDB(t, chEnv.Addr).Query(ctx, "SELECT name FROM system.settings")
+	rows, err := testenv.OpenConnNoDB(t, chEnv.Addr).Query(ctx, "SELECT name FROM system.settings")
 	if err != nil {
 		t.Fatal(err)
 	}

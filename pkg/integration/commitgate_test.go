@@ -82,7 +82,7 @@ func withCommitGateObserver(o commitgate.Observer) testenv.ProxyOption {
 // need ev.AccessedTables populated by the rewriter mock to clear
 // PermissionObserver, which the minimum-viable mock does not do.
 func TestCommitGate_ObservesSelect(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestCommitGate_ObservesSelect(t *testing.T) {
 		withCommitGateObserver(obs),
 	)
 
-	conn := openSignedConn(t, proxy.Addr, signer)
+	conn := testenv.OpenSignedConn(t, proxy.Addr, signer)
 	var v uint8
 	if err := conn.QueryRow(context.Background(), "SELECT 1").Scan(&v); err != nil {
 		t.Fatalf("signed SELECT 1: %v", err)
@@ -146,7 +146,7 @@ func TestCommitGate_ObservesSelect(t *testing.T) {
 func commitGateDDLProxy(t *testing.T, signer *auth.RelaySigner, observers ...commitgate.Observer) (*testenv.TestProxy, *testenv.RewriterMock, string) {
 	t.Helper()
 	rewriterOpt, mock := testenv.WithRewriterMock(t)
-	table := uniqueTable(t)
+	table := testenv.UniqueTable(t)
 	// Mock returns the same AccessedTable for both CREATE and DROP of
 	// this table; PermissionObserver iterates the list and the per-DB
 	// check is identical for both.
@@ -191,7 +191,7 @@ func commitGateDDLProxy(t *testing.T, signer *auth.RelaySigner, observers ...com
 // exists — it pins the success path so a regression on either branch
 // surfaces here as a happy-path failure.
 func TestCommitGate_ObservesCreateTable(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
@@ -200,7 +200,7 @@ func TestCommitGate_ObservesCreateTable(t *testing.T) {
 	}
 	proxy, _, table := commitGateDDLProxy(t, signer, obs)
 
-	conn := openSignedConn(t, proxy.Addr, signer)
+	conn := testenv.OpenSignedConn(t, proxy.Addr, signer)
 	ddl := fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s.%s (id UInt32) ENGINE = Memory", chEnv.Database, table)
 	if err := conn.Exec(context.Background(), ddl); err != nil {
 		t.Fatalf("CREATE TABLE through commitgate chain: %v", err)
@@ -271,7 +271,7 @@ func (o *abortObserver) Fired() int {
 // ClickHouse. We test it on CREATE TABLE because the test fixtures
 // already cover that path (NetworkState entry + AccessedTables wiring).
 func TestCommitGate_AbortWithSuccess(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
@@ -280,7 +280,7 @@ func TestCommitGate_AbortWithSuccess(t *testing.T) {
 	}
 	proxy, _, table := commitGateDDLProxy(t, signer, abort)
 
-	conn := openSignedConn(t, proxy.Addr, signer)
+	conn := testenv.OpenSignedConn(t, proxy.Addr, signer)
 	ddl := fmt.Sprintf("CREATE TABLE %s.%s (id UInt32) ENGINE = Memory", chEnv.Database, table)
 	if err := conn.Exec(context.Background(), ddl); err != nil {
 		t.Fatalf("expected synthetic success for aborted CREATE TABLE: %v", err)
@@ -295,7 +295,7 @@ func TestCommitGate_AbortWithSuccess(t *testing.T) {
 	var count uint64
 	q := fmt.Sprintf("SELECT count() FROM system.tables WHERE database = '%s' AND name = '%s'",
 		chEnv.Database, table)
-	if err := openSignedConn(t, proxy.Addr, signer).QueryRow(context.Background(), q).Scan(&count); err != nil {
+	if err := testenv.OpenSignedConn(t, proxy.Addr, signer).QueryRow(context.Background(), q).Scan(&count); err != nil {
 		t.Fatalf("verify table absence: %v", err)
 	}
 	if count != 0 {
@@ -329,7 +329,7 @@ func (o *rejectObserver) OnStatementException(_ context.Context, _ *commitgate.E
 // surfaces as a clean success); this is how an observer rejects DDL
 // it considers invalid.
 func TestCommitGate_ObserverError(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
@@ -340,7 +340,7 @@ func TestCommitGate_ObserverError(t *testing.T) {
 	}
 	proxy, _, table := commitGateDDLProxy(t, signer, rej)
 
-	conn := openSignedConn(t, proxy.Addr, signer)
+	conn := testenv.OpenSignedConn(t, proxy.Addr, signer)
 	ddl := fmt.Sprintf("CREATE TABLE %s.%s (id UInt32) ENGINE = Memory", chEnv.Database, table)
 	err = conn.Exec(context.Background(), ddl)
 	if err == nil {
@@ -355,7 +355,7 @@ func TestCommitGate_ObserverError(t *testing.T) {
 	var count uint64
 	q := fmt.Sprintf("SELECT count() FROM system.tables WHERE database = '%s' AND name = '%s'",
 		chEnv.Database, table)
-	if err := openSignedConn(t, proxy.Addr, signer).QueryRow(context.Background(), q).Scan(&count); err != nil {
+	if err := testenv.OpenSignedConn(t, proxy.Addr, signer).QueryRow(context.Background(), q).Scan(&count); err != nil {
 		t.Fatalf("verify table absence: %v", err)
 	}
 	if count != 0 {

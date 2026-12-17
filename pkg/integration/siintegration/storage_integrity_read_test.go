@@ -1,4 +1,4 @@
-package integration
+package siintegration
 
 import (
 	"context"
@@ -48,7 +48,7 @@ func TestStorageIntegrityRead_SafeAndUnsafeLatest(t *testing.T) {
 	}
 	ctx := context.Background()
 	const phys = "phys_si"
-	seed := openConnNoDB(t, chEnv.Addr)
+	seed := testenv.OpenConnNoDB(t, chEnv.Addr)
 	for _, q := range []string{
 		"CREATE DATABASE IF NOT EXISTS " + phys,
 		"CREATE DATABASE IF NOT EXISTS hg_safe",
@@ -79,7 +79,7 @@ func TestStorageIntegrityRead_SafeAndUnsafeLatest(t *testing.T) {
 	// The ingress lane needs an allowed signer to pass Config.Validate; reuse
 	// the same key the envelope-v2 agent test signs with rather than weakening
 	// validation. No statement is signed here - this test only reads.
-	ingressSigner, err := auth.NewRelaySigner(authTestKey1)
+	ingressSigner, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestStorageIntegrityRead_SafeAndUnsafeLatest(t *testing.T) {
 			opts.StorageIntegrityAdmissionConsumer = &capturingConsumer{}
 		},
 	)
-	conn := openConn(t, proxy.Addr)
+	conn := testenv.OpenConn(t, proxy.Addr)
 	count := func(mode string) (uint64, error) {
 		qctx := ctx
 		if mode != "" {
@@ -198,10 +198,10 @@ func TestStorageIntegrityRead_SafeAndUnsafeLatest(t *testing.T) {
 // be Exceptions and both physical tables must remain untouched, whether the
 // table-reference guard (enforcing) or the engine (guard observing) refuses.
 func TestStorageIntegrityRead_CriticalStatementsAreRefused(t *testing.T) {
-	lib := requireNativeLib(t)
+	lib := testenv.RequireNativeLib(t)
 	ctx := context.Background()
 	const phys = "phys_si_guard"
-	seed := openConnNoDB(t, chEnv.Addr)
+	seed := testenv.OpenConnNoDB(t, chEnv.Addr)
 	for _, query := range []string{
 		"CREATE DATABASE IF NOT EXISTS " + phys,
 		"CREATE DATABASE IF NOT EXISTS hg_safe",
@@ -275,7 +275,7 @@ func TestStorageIntegrityRead_CriticalStatementsAreRefused(t *testing.T) {
 				cfg.TableRefGuard.Mode = mode
 			}),
 		)
-		conns[mode] = openConn(t, proxy.Addr)
+		conns[mode] = testenv.OpenConn(t, proxy.Addr)
 	}
 
 	for _, tc := range []struct {
@@ -366,11 +366,11 @@ func TestStorageIntegrityRead_HeredocCannotHideAReservedName(t *testing.T) {
 	}
 	ctx := context.Background()
 	const phys = "phys_si_heredoc"
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
-	seed := openConnNoDB(t, chEnv.Addr)
+	seed := testenv.OpenConnNoDB(t, chEnv.Addr)
 	for _, query := range []string{
 		"CREATE DATABASE IF NOT EXISTS " + phys,
 		"CREATE DATABASE IF NOT EXISTS hg_safe",
@@ -392,7 +392,7 @@ func TestStorageIntegrityRead_HeredocCannotHideAReservedName(t *testing.T) {
 
 	proxy := testenv.StartServerProxy(t, chEnv.Addr,
 		testenv.WithExtraDatabases("db1"),
-		authProxyConfig([]string{signer.Address()}, false),
+		testenv.AuthProxyConfig([]string{signer.Address()}, false),
 		testenv.WithDatabasePermission(signer.Address(), "db1", registry.DbAuthOwner),
 		testenv.WithDatabasePermission(signer.Address(), chEnv.Database, registry.DbAuthOwner),
 		// Options.Signer is the host attestation build.go requires before the
@@ -406,7 +406,7 @@ func TestStorageIntegrityRead_HeredocCannotHideAReservedName(t *testing.T) {
 			cfg.StorageIntegrity.Read.DefaultMode = string(rewriter.ReadModeSafe)
 		}),
 	)
-	conn := openSignedConn(t, proxy.Addr, signer)
+	conn := testenv.OpenSignedConn(t, proxy.Addr, signer)
 	maintenance := testenv.WithQuerySettings(ctx, clickhouse.Settings{
 		"SQL_sentio_maintenance": clickhouse.CustomSetting{Value: "1"},
 	})
@@ -478,7 +478,7 @@ func TestStorageIntegrityRead_SessionLevelSetIsRefused(t *testing.T) {
 	}
 	ctx := context.Background()
 	const phys = "phys_si_set"
-	seed := openConnNoDB(t, chEnv.Addr)
+	seed := testenv.OpenConnNoDB(t, chEnv.Addr)
 	for _, q := range []string{
 		"CREATE DATABASE IF NOT EXISTS " + phys,
 		"CREATE DATABASE IF NOT EXISTS hg_safe",
@@ -520,7 +520,7 @@ func TestStorageIntegrityRead_SessionLevelSetIsRefused(t *testing.T) {
 		}),
 	)
 
-	err := openConn(t, withSI.Addr).Exec(ctx, "SET async_insert = 1")
+	err := testenv.OpenConn(t, withSI.Addr).Exec(ctx, "SET async_insert = 1")
 	if err == nil {
 		t.Fatal("an SI-configured deployment must refuse session-level SET: settings_hash commits to the empty user-settings set")
 	}
@@ -528,7 +528,7 @@ func TestStorageIntegrityRead_SessionLevelSetIsRefused(t *testing.T) {
 		t.Fatalf("SET must be refused with Spec I D1's generic catch-all message, got %v", err)
 	}
 
-	if err := openConn(t, withoutSI.Addr).Exec(ctx, "SET async_insert = 1"); err != nil {
+	if err := testenv.OpenConn(t, withoutSI.Addr).Exec(ctx, "SET async_insert = 1"); err != nil {
 		t.Fatalf("without SI configured the legacy pass-through must be unchanged, got %v", err)
 	}
 }

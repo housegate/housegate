@@ -58,17 +58,17 @@ func TestTableReference_SentioDriverPhysicalHelloDatabase(t *testing.T) {
 		phys  = "phys_drv"
 		logic = "p1_0" // NetworkV1: <processorID>_<replica>
 	)
-	indexer, err := auth.NewRelaySigner(authTestKey1)
+	indexer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := startTableRefProxy(t, phys, "enforce",
+	server := testenv.StartTableRefProxy(t, chEnv.Addr, phys, "enforce",
 		testenv.WithExtraDatabases(logic),
-		authProxyConfig([]string{indexer.Address()}, false),
+		testenv.AuthProxyConfig([]string{indexer.Address()}, false),
 		testenv.WithDatabasePermission(indexer.Address(), logic, registry.DbAuthOwner),
 		func(_ *config.Config, opts *housegate.Options) { opts.Signer = indexer },
 	)
-	sidecar := testenv.StartAgentProxy(t, authTestKey1, server.Addr,
+	sidecar := testenv.StartAgentProxy(t, testenv.AuthTestKey1, server.Addr,
 		testenv.WithConfigMutator(func(cfg *config.Config) { cfg.Agent.Driver = true }),
 	)
 	driver, err := clickhouse.Open(&clickhouse.Options{

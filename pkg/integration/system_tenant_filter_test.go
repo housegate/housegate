@@ -24,17 +24,17 @@ import (
 // the Sentio driver reads unchanged.
 func TestSystemTables_TenantRowFilter(t *testing.T) {
 	const phys = "phys_sysflt"
-	alice, err := auth.NewRelaySigner(authTestKey1)
+	alice, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	bob, err := auth.NewRelaySigner(authTestKey2)
+	bob, err := auth.NewRelaySigner(testenv.AuthTestKey2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxy := startTableRefProxy(t, phys, "enforce",
+	proxy := testenv.StartTableRefProxy(t, chEnv.Addr, phys, "enforce",
 		testenv.WithExtraDatabases("alicedb", "bobdb"),
-		authProxyConfig([]string{alice.Address(), bob.Address()}, false),
+		testenv.AuthProxyConfig([]string{alice.Address(), bob.Address()}, false),
 		testenv.WithDatabasePermission(alice.Address(), "alicedb", registry.DbAuthOwner),
 		testenv.WithDatabasePermission(bob.Address(), "bobdb", registry.DbAuthOwner),
 	)
@@ -45,8 +45,8 @@ func TestSystemTables_TenantRowFilter(t *testing.T) {
 		conn clickhouse.Conn
 	}
 	tenants := []tenant{
-		{"alicedb", openSignedConn(t, proxy.Addr, alice)},
-		{"bobdb", openSignedConn(t, proxy.Addr, bob)},
+		{"alicedb", testenv.OpenSignedConn(t, proxy.Addr, alice)},
+		{"bobdb", testenv.OpenSignedConn(t, proxy.Addr, bob)},
 	}
 	for _, tn := range tenants {
 		for _, q := range []string{

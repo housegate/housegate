@@ -1,4 +1,4 @@
-package integration
+package siintegration
 
 import (
 	"context"
@@ -74,8 +74,8 @@ func TestChexecMaterializerInWithStoragePolicyUsesMemberDisk(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	mustExec(t, conn, "CREATE DATABASE hg_rstage")
-	schema := chReplaySchema(uniqueTable(t))
+	testenv.MustExec(t, conn, "CREATE DATABASE hg_rstage")
+	schema := chReplaySchema(testenv.UniqueTable(t))
 	st := materializerStatement(t, schema.TableID, "policy-1")
 	var reference []payloadexec.Row
 	for _, tc := range []struct{ name, policy, database, table string }{

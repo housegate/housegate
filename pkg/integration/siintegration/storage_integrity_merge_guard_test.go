@@ -1,4 +1,4 @@
-package integration
+package siintegration
 
 import (
 	"context"
@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/housegate/housegate/pkg/integration/testenv"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
 
@@ -26,13 +27,13 @@ import (
 func TestMergeGuard_ReleasesOutdatedPartCleanupWithoutMerging(t *testing.T) {
 	ctx := context.Background()
 	conn := openDirectCH(t)
-	suffix := uniqueTable(t)
+	suffix := testenv.UniqueTable(t)
 	safeDB, promoteDB, unsafeDB := "hg_safe_mg_"+suffix, "hg_promote_mg_"+suffix, "hg_unsafe_mg_"+suffix
 	const table = "db__t"
 	const settings = "SETTINGS max_bytes_to_merge_at_max_space_in_pool = 0, old_parts_lifetime = 1"
 	for _, db := range []string{safeDB, promoteDB, unsafeDB} {
-		mustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
-		mustExec(t, conn, fmt.Sprintf("CREATE TABLE %s.%s (_hg_row_id FixedString(32), v Int64) ENGINE = MergeTree ORDER BY _hg_row_id %s", db, table, settings))
+		testenv.MustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
+		testenv.MustExec(t, conn, fmt.Sprintf("CREATE TABLE %s.%s (_hg_row_id FixedString(32), v Int64) ENGINE = MergeTree ORDER BY _hg_row_id %s", db, table, settings))
 	}
 	t.Cleanup(func() {
 		for _, db := range []string{safeDB, promoteDB, unsafeDB} {
@@ -40,12 +41,12 @@ func TestMergeGuard_ReleasesOutdatedPartCleanupWithoutMerging(t *testing.T) {
 		}
 	})
 	// The pre-fix guard's state.
-	mustExec(t, conn, fmt.Sprintf("SYSTEM STOP MERGES %s.%s", safeDB, table))
-	mustExec(t, conn, fmt.Sprintf("SYSTEM STOP MERGES %s.%s", unsafeDB, table))
+	testenv.MustExec(t, conn, fmt.Sprintf("SYSTEM STOP MERGES %s.%s", safeDB, table))
+	testenv.MustExec(t, conn, fmt.Sprintf("SYSTEM STOP MERGES %s.%s", unsafeDB, table))
 
 	// Two promotions, the way the source performs them.
 	for i, v := range []int{7, 8} {
-		mustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), %d)", unsafeDB, table, i+1, v))
+		testenv.MustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), %d)", unsafeDB, table, i+1, v))
 		for _, q := range []string{
 			fmt.Sprintf("ALTER TABLE %s.%s ATTACH PARTITION tuple() FROM %s.%s", promoteDB, table, safeDB, table),
 			fmt.Sprintf("ALTER TABLE %s.%s ATTACH PARTITION tuple() FROM %s.%s", promoteDB, table, unsafeDB, table),
@@ -53,7 +54,7 @@ func TestMergeGuard_ReleasesOutdatedPartCleanupWithoutMerging(t *testing.T) {
 			fmt.Sprintf("ALTER TABLE %s.%s DROP PARTITION tuple()", promoteDB, table),
 			fmt.Sprintf("ALTER TABLE %s.%s DROP PARTITION tuple()", unsafeDB, table),
 		} {
-			mustExec(t, conn, q)
+			testenv.MustExec(t, conn, q)
 		}
 	}
 	// outdated counts the retired data parts: outdated safe parts that hold
@@ -94,7 +95,7 @@ func TestMergeGuard_ReleasesOutdatedPartCleanupWithoutMerging(t *testing.T) {
 
 	// The pinned setting still prevents merges: several small parts stay apart.
 	for i := 0; i < 4; i++ {
-		mustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), %d)", unsafeDB, table, 100+i, i))
+		testenv.MustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), %d)", unsafeDB, table, 100+i, i))
 	}
 	time.Sleep(10 * time.Second)
 	var active, rows uint64
@@ -116,11 +117,11 @@ func TestMergeGuard_ReleasesOutdatedPartCleanupWithoutMerging(t *testing.T) {
 func TestMergeGuard_RefusesRealTableWithoutPinnedSetting(t *testing.T) {
 	ctx := context.Background()
 	conn := openDirectCH(t)
-	db := "hg_safe_mgu_" + uniqueTable(t)
-	mustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
-	mustExec(t, conn, "CREATE TABLE "+db+".db__t (_hg_row_id FixedString(32), v Int64) ENGINE = MergeTree ORDER BY _hg_row_id")
+	db := "hg_safe_mgu_" + testenv.UniqueTable(t)
+	testenv.MustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
+	testenv.MustExec(t, conn, "CREATE TABLE "+db+".db__t (_hg_row_id FixedString(32), v Int64) ENGINE = MergeTree ORDER BY _hg_row_id")
 	t.Cleanup(func() { _ = conn.Exec(context.Background(), "DROP DATABASE IF EXISTS "+db+" SYNC") })
-	mustExec(t, conn, "SYSTEM STOP MERGES "+db+".db__t")
+	testenv.MustExec(t, conn, "SYSTEM STOP MERGES "+db+".db__t")
 
 	guard := sicore.NewMergeGuard(chMergeConn{conn: conn}, []sicore.MergeTable{{Database: db, Table: "db__t"}})
 	if err := guard.AssertStopMerges(ctx); !errors.Is(err, sicore.ErrMergeSettingNotPinned) {

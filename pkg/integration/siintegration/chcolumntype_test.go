@@ -1,10 +1,11 @@
-package integration
+package siintegration
 
 import (
 	"context"
 	"fmt"
 	"testing"
 
+	"github.com/housegate/housegate/pkg/integration/testenv"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 )
 
@@ -20,14 +21,14 @@ import (
 func TestColumnProfileCanonicalSpellingsSurviveClickHouse(t *testing.T) {
 	conn := openDirectCH(t)
 	db := "hg_chcolumntype"
-	mustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
+	testenv.MustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
 	t.Cleanup(func() { _ = conn.Exec(context.Background(), "DROP DATABASE IF EXISTS "+db) })
 
 	for i, declared := range payloadexec.AdmittedColumnTypeVectors() {
 		t.Run(declared, func(t *testing.T) {
 			table := fmt.Sprintf("t_%d", i)
-			mustExec(t, conn, fmt.Sprintf("DROP TABLE IF EXISTS %s.%s", db, table))
-			mustExec(t, conn, fmt.Sprintf(
+			testenv.MustExec(t, conn, fmt.Sprintf("DROP TABLE IF EXISTS %s.%s", db, table))
+			testenv.MustExec(t, conn, fmt.Sprintf(
 				"CREATE TABLE %s.%s (c %s) ENGINE = MergeTree ORDER BY tuple()", db, table, declared))
 			if got := readBackColumnType(t, db, table); got != declared {
 				t.Fatalf("ClickHouse reports %q for declared %q; the canonical spelling and ClickHouse's disagree", got, declared)
@@ -48,7 +49,7 @@ func TestColumnProfileCanonicalSpellingsSurviveClickHouse(t *testing.T) {
 func TestColumnProfileCanonicalizationAgreesWithClickHouse(t *testing.T) {
 	conn := openDirectCH(t)
 	db := "hg_chcolumntype_canon"
-	mustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
+	testenv.MustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
 	t.Cleanup(func() { _ = conn.Exec(context.Background(), "DROP DATABASE IF EXISTS "+db) })
 
 	for i, declared := range []string{
@@ -67,8 +68,8 @@ func TestColumnProfileCanonicalizationAgreesWithClickHouse(t *testing.T) {
 				t.Fatalf("CanonicalColumnType(%q): %v", declared, err)
 			}
 			table := fmt.Sprintf("c_%d", i)
-			mustExec(t, conn, fmt.Sprintf("DROP TABLE IF EXISTS %s.%s", db, table))
-			mustExec(t, conn, fmt.Sprintf(
+			testenv.MustExec(t, conn, fmt.Sprintf("DROP TABLE IF EXISTS %s.%s", db, table))
+			testenv.MustExec(t, conn, fmt.Sprintf(
 				"CREATE TABLE %s.%s (c %s) ENGINE = MergeTree ORDER BY tuple()", db, table, declared))
 			if got := readBackColumnType(t, db, table); got != want {
 				t.Fatalf("declared %q: ClickHouse normalizes to %q, CanonicalColumnType to %q", declared, got, want)

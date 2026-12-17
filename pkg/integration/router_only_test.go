@@ -34,7 +34,7 @@ func TestRouterOnly_ForwardsToPeer(t *testing.T) {
 	// 3) client query through the router. SELECT 1 round-trips the
 	// full chain; anything broken between router and peer surfaces
 	// as a dial / EOF / handshake error.
-	conn := openConn(t, router.Addr)
+	conn := testenv.OpenConn(t, router.Addr)
 	var v uint8
 	if err := conn.QueryRow(context.Background(), "SELECT 1").Scan(&v); err != nil {
 		t.Fatalf("SELECT 1 through router-only proxy: %v", err)

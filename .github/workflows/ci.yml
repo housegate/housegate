@@ -118,8 +118,11 @@ jobs:
     # the canonical type spellings and the client matrix must agree on each.
     # 25.8 runs the whole suite. 26.8 runs the column-type, replay,
     # signed-format and merge-guard tests only: the whole suite exceeds the
-    # target's timeout there (TestPartsPressure_HotPathReadStaysBoundedWithManyParts
-    # alone takes several minutes on 26.8).
+    # timeout of siintegration_test there
+    # (TestPartsPressure_HotPathReadStaysBoundedWithManyParts alone takes
+    # several minutes on 26.8). The filter applies to every target of the step:
+    # all these tests are in siintegration_test, except TestUpstreamGrantsCheck,
+    # which is in integration_test.
     strategy:
       fail-fast: false
       matrix:
@@ -171,7 +174,9 @@ jobs:
       # Integration targets are tagged `manual` so plain `bazel test //...`
       # leaves them alone (docker-less environments would fail). Listing
       # them explicitly bypasses the manual filter; expand this list when
-      # adding new docker-bound integration targets.
+      # adding new docker-bound integration targets. integration_test and
+      # siintegration_test run at the same time, each against its own shared
+      # ClickHouse container; sipressurescale_test is `exclusive`.
       - name: Integration Tests
         run: |
           filter=()
@@ -179,6 +184,7 @@ jobs:
           bazel test "${filter[@]}" \
             --config=ci \
             //pkg/integration:integration_test \
+            //pkg/integration/siintegration:siintegration_test \
             //pkg/integration/testenv:testenv_test \
             //pkg/integration/sipressurescale:sipressurescale_test \
             --test_env=POLYGLOT_SQL_FFI_PATH \

@@ -1,4 +1,4 @@
-package integration
+package siintegration
 
 import (
 	"bytes"
@@ -37,14 +37,14 @@ import (
 func openWritesPair(t *testing.T, key string, consumer siplugin.AdmissionConsumer, grants map[string]registry.DbAuth, serverExtra []testenv.ProxyOption, agentMutate func(*config.Config)) *testenv.TestProxy {
 	t.Helper()
 	const networkID = "itest-open-writes"
-	ch := openConn(t, chEnv.Addr)
+	ch := testenv.OpenConn(t, chEnv.Addr)
 	if err := ch.Exec(context.Background(), "CREATE TABLE IF NOT EXISTS "+siEventsPhysical()+" (id UInt64, region String) ENGINE = MergeTree ORDER BY id"); err != nil {
 		t.Fatal(err)
 	}
 	opts := []testenv.ProxyOption{
 		siTenantMock(t),
 		testenv.WithExtraDatabases(siTenantDB),
-		authProxyConfig(nil, false), // any signer authenticates; authorization is the writer predicate
+		testenv.AuthProxyConfig(nil, false), // any signer authenticates; authorization is the writer predicate
 		withDeclaredSchema(t, networkID),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			cfg.Rewriter.PhysicalDatabase = chEnv.Database
@@ -192,7 +192,7 @@ func requireAdmittedAuditLine(t *testing.T, records func(string) []map[string]an
 // client shape the signed lane admits; Read-only and denylisted signers are
 // refused with 497.
 func TestOpenWrites_WriterInsertsAndOthersAre497(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestOpenWrites_WriterInsertsAndOthersAre497(t *testing.T) {
 	t.Run("writer", func(t *testing.T) {
 		records := captureLogs(t)
 		consumer := &capturingConsumer{}
-		agent := openWritesPair(t, authTestKey1, consumer, writerGrant, nil, nil)
+		agent := openWritesPair(t, testenv.AuthTestKey1, consumer, writerGrant, nil, nil)
 		if err := sendTwoRows(t, agent.Addr); err != nil {
 			t.Fatalf("a non-allowlisted writer must insert: %v", err)
 		}
@@ -217,7 +217,7 @@ func TestOpenWrites_WriterInsertsAndOthersAre497(t *testing.T) {
 		bin := testenv.ClickHouseCLI(t)
 		records := captureLogs(t)
 		consumer := &capturingConsumer{}
-		agent := openWritesPair(t, authTestKey1, consumer, writerGrant, nil, nil)
+		agent := openWritesPair(t, testenv.AuthTestKey1, consumer, writerGrant, nil, nil)
 		// The SQL names the logical database and the session database stays
 		// empty: the CLI copies --database into an unsigned Query setting.
 		out, err := testenv.RunCLIStdin(t, bin, agent.Addr, "", "INSERT INTO "+siTenantDB+".si_events FORMAT CSV", "1,eu\n2,us\n")
@@ -231,10 +231,10 @@ func TestOpenWrites_WriterInsertsAndOthersAre497(t *testing.T) {
 		requireSelfWrite(t, adm, records)
 	})
 	t.Run("writer inline VALUES", func(t *testing.T) {
-		lib := requireNativeLib(t)
+		lib := testenv.RequireNativeLib(t)
 		records := captureLogs(t)
 		consumer := &capturingConsumer{}
-		agent := openWritesPair(t, authTestKey1, consumer, writerGrant, nil, func(cfg *config.Config) {
+		agent := openWritesPair(t, testenv.AuthTestKey1, consumer, writerGrant, nil, func(cfg *config.Config) {
 			cfg.StorageIntegrity.Agent.InlineValues.Enabled = true
 			cfg.Materialize.Enabled = true
 			cfg.Materialize.Engine = rewriter.EngineNative
@@ -263,7 +263,7 @@ func TestOpenWrites_WriterInsertsAndOthersAre497(t *testing.T) {
 			extra := []testenv.ProxyOption{testenv.WithConfigMutator(func(cfg *config.Config) {
 				cfg.StorageIntegrity.Ingress.DeniedAddresses = tc.denied
 			})}
-			agent := openWritesPair(t, authTestKey1, consumer, map[string]registry.DbAuth{signer.Address(): tc.grant}, extra, nil)
+			agent := openWritesPair(t, testenv.AuthTestKey1, consumer, map[string]registry.DbAuth{signer.Address(): tc.grant}, extra, nil)
 			err := sendTwoRows(t, agent.Addr)
 			if err == nil || !strings.Contains(err.Error(), "code: 497") || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "[client_seq unspent]") {
 				t.Fatalf("err = %v, want a marked 497 %q", err, tc.want)
@@ -277,7 +277,7 @@ func TestOpenWrites_WriterInsertsAndOthersAre497(t *testing.T) {
 
 // §9.2 bullet 1: an operator key writes for an owner that is a writer.
 func TestOpenWrites_OperatorForAWriterOwner(t *testing.T) {
-	operator, err := auth.NewRelaySigner(authTestKey1)
+	operator, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +287,7 @@ func TestOpenWrites_OperatorForAWriterOwner(t *testing.T) {
 	operatorRelation := func(_ *config.Config, opts *housegate.Options) {
 		opts.NetworkState.(*network.InMemoryNetworkState).SetOperator(owner, network.AccountAddress(operator.Address()), true)
 	}
-	agent := openWritesPair(t, authTestKey1, consumer, map[string]registry.DbAuth{owner: registry.DbAuthOwner},
+	agent := openWritesPair(t, testenv.AuthTestKey1, consumer, map[string]registry.DbAuth{owner: registry.DbAuthOwner},
 		[]testenv.ProxyOption{operatorRelation},
 		func(cfg *config.Config) { cfg.Agent.Owner = owner })
 	if err := sendTwoRows(t, agent.Addr); err != nil {
@@ -334,12 +334,12 @@ func (c *refuseOnceConsumer) refusedID() string {
 // §9.2 bullet 4: a 252 back-pressure refusal is marked unspent; the agent
 // recycles the seq and the retry reuses it, so no gap range opens.
 func TestOpenWrites_BackpressureRecyclesTheSeq(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	consumer := &refuseOnceConsumer{}
-	agent := openWritesPair(t, authTestKey1, consumer, map[string]registry.DbAuth{signer.Address(): registry.DbAuthWrite}, nil, nil)
+	agent := openWritesPair(t, testenv.AuthTestKey1, consumer, map[string]registry.DbAuth{signer.Address(): registry.DbAuthWrite}, nil, nil)
 	err = sendTwoRows(t, agent.Addr)
 	if err == nil || !strings.Contains(err.Error(), "code: 252") || !strings.Contains(err.Error(), "[client_seq unspent]") {
 		t.Fatalf("first insert err = %v, want the marked 252", err)
@@ -360,12 +360,12 @@ func TestOpenWrites_BackpressureRecyclesTheSeq(t *testing.T) {
 // seq, so the retry signs the next seq instead of reusing it (final review
 // M3 (b)).
 func TestOpenWrites_UnmarkedRefusalBurnsTheSeq(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	consumer := &refuseOnceConsumer{refusal: &chproto.ClientError{Code: chproto.CodeTooManyParts, Message: "storage_integrity: back-pressure: retry later", KeepSession: true}}
-	agent := openWritesPair(t, authTestKey1, consumer, map[string]registry.DbAuth{signer.Address(): registry.DbAuthWrite}, nil, nil)
+	agent := openWritesPair(t, testenv.AuthTestKey1, consumer, map[string]registry.DbAuth{signer.Address(): registry.DbAuthWrite}, nil, nil)
 	err = sendTwoRows(t, agent.Addr)
 	if err == nil || !strings.Contains(err.Error(), "code: 252") || strings.Contains(err.Error(), "[client_seq unspent]") {
 		t.Fatalf("first insert err = %v, want the unmarked 252", err)
@@ -405,12 +405,12 @@ func openConnDB(t *testing.T, addr, database string) clickhouse.Conn {
 // on indexer 2; the session switches, the INSERT succeeds there, and a later
 // unqualified SELECT runs on indexer 2 against the session database.
 func TestOpenWrites_AgentSwitchesToTheHostingIndexer(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	const networkID = "itest-switch"
-	ch := openConn(t, chEnv.Addr)
+	ch := testenv.OpenConn(t, chEnv.Addr)
 	if err := ch.Exec(context.Background(), "CREATE TABLE IF NOT EXISTS "+siEventsPhysical()+" (id UInt64, region String) ENGINE = MergeTree ORDER BY id"); err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +423,7 @@ func TestOpenWrites_AgentSwitchesToTheHostingIndexer(t *testing.T) {
 		return testenv.StartServerProxy(t, chEnv.Addr,
 			rewriterOpt,
 			testenv.WithExtraDatabases(siTenantDB),
-			authProxyConfig(nil, false),
+			testenv.AuthProxyConfig(nil, false),
 			testenv.WithDatabasePermission(signer.Address(), siTenantDB, registry.DbAuthWrite),
 			withDeclaredSchema(t, networkID),
 			testenv.WithConfigMutator(func(cfg *config.Config) {
@@ -437,7 +437,7 @@ func TestOpenWrites_AgentSwitchesToTheHostingIndexer(t *testing.T) {
 	first, firstMock := server(&capturingConsumer{})
 	hostingConsumer := &capturingConsumer{}
 	hosting, hostingMock := server(hostingConsumer)
-	agent := testenv.StartAgentProxyWithSelector(t, authTestKey1,
+	agent := testenv.StartAgentProxyWithSelector(t, testenv.AuthTestKey1,
 		testenv.WithPeerAt(1, first),
 		testenv.WithPeerAt(2, hosting),
 		testenv.WithLogicalDatabaseAt("home", 1),
@@ -493,9 +493,9 @@ func TestOpenWrites_AgentSwitchesToTheHostingIndexer(t *testing.T) {
 // session, exactly like the measured remote() secondary query; the test logs
 // in directly instead of driving a remote() loopback.
 func TestOpenWrites_PeerGuardRefusesGovernedPhysicalReads(t *testing.T) {
-	lib := requireNativeLib(t)
+	lib := testenv.RequireNativeLib(t)
 	const phys = "phys_pg"
-	seed := openConnNoDB(t, chEnv.Addr)
+	seed := testenv.OpenConnNoDB(t, chEnv.Addr)
 	ctx := context.Background()
 	for _, q := range []string{"DROP DATABASE IF EXISTS " + phys, "CREATE DATABASE " + phys,
 		"CREATE TABLE " + phys + ".`pgdb.t` (id UInt64) ENGINE = MergeTree ORDER BY id"} {
@@ -506,9 +506,9 @@ func TestOpenWrites_PeerGuardRefusesGovernedPhysicalReads(t *testing.T) {
 	t.Cleanup(func() { _ = seed.Exec(ctx, "DROP DATABASE IF EXISTS "+phys) })
 	schema := payloadexec.TableSchema{TableID: "pgdb.t", Columns: []lthash.Column{{Name: "id", Type: "UInt64"}}}
 	state := sitable.NewFake(sitable.Ordinary, sitable.Table{ID: "pgdb.t", Status: sitable.Active, Schema: schema, SchemaHash: payloadexec.TableSchemaHash("itest-pg", schema)})
-	// startServerWithInternal runs every listener (RunWith would bind only
+	// testenv.StartServerWithInternal runs every listener (RunWith would bind only
 	// the external one).
-	_, internal := startServerWithInternal(t, chEnv.Addr,
+	_, internal := testenv.StartServerWithInternal(t, chEnv.Addr,
 		testenv.WithExtraDatabases("pgdb"),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			enabled := true

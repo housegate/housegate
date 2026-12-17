@@ -32,7 +32,7 @@ import (
 //     on this for unqualified target resolution. The hello.Database
 //     the test connection uses (chEnv.Database) must surface here.
 func TestRewriter_PassesDynamicArgs(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
@@ -42,7 +42,7 @@ func TestRewriter_PassesDynamicArgs(t *testing.T) {
 	// set, the sessionstate plugin rewrites hello.Database from
 	// chEnv.Database → phys before the proxy hands the hello to CH; if
 	// phys does not exist, CH rejects the handshake with code=81.
-	seedDB := openConnNoDB(t, chEnv.Addr)
+	seedDB := testenv.OpenConnNoDB(t, chEnv.Addr)
 	if err := seedDB.Exec(context.Background(), fmt.Sprintf("CREATE DATABASE IF NOT EXISTS %s", phys)); err != nil {
 		t.Fatalf("seed physical database %s: %v", phys, err)
 	}
@@ -68,7 +68,7 @@ func TestRewriter_PassesDynamicArgs(t *testing.T) {
 		testenv.WithDatabasePermission(signer.Address(), chEnv.Database, registry.DbAuthOwner),
 	)
 
-	conn := openSignedConn(t, proxy.Addr, signer)
+	conn := testenv.OpenSignedConn(t, proxy.Addr, signer)
 	var v uint8
 	if err := conn.QueryRow(context.Background(), "SELECT 1").Scan(&v); err != nil {
 		t.Fatalf("signed SELECT 1: %v", err)
@@ -119,12 +119,12 @@ func TestRewriter_PassesDynamicArgs(t *testing.T) {
 // sends an empty upstream_logical_database_in_context while the physical
 // database stays in protected_databases and the session's physical context.
 func TestRewriter_PhysicalHelloDatabaseSendsNoLogicalContext(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
 	const phys = "phys_hello"
-	seedDB := openConnNoDB(t, chEnv.Addr)
+	seedDB := testenv.OpenConnNoDB(t, chEnv.Addr)
 	if err := seedDB.Exec(context.Background(), "CREATE DATABASE IF NOT EXISTS "+phys); err != nil {
 		t.Fatalf("seed physical database %s: %v", phys, err)
 	}
@@ -133,11 +133,11 @@ func TestRewriter_PhysicalHelloDatabaseSendsNoLogicalContext(t *testing.T) {
 	rewriterOpt, mock := testenv.WithRewriterMock(t)
 	proxy := testenv.StartServerProxy(t, chEnv.Addr,
 		rewriterOpt,
-		authProxyConfig([]string{signer.Address()}, false),
+		testenv.AuthProxyConfig([]string{signer.Address()}, false),
 		testenv.WithConfigMutator(func(cfg *config.Config) { cfg.Rewriter.PhysicalDatabase = phys }),
 		testenv.WithDatabasePermission(signer.Address(), chEnv.Database, registry.DbAuthOwner),
 	)
-	conn := openSignedConnPinnedDB(t, proxy.Addr, signer, phys)
+	conn := testenv.OpenSignedConnPinnedDB(t, proxy.Addr, signer, phys)
 	var v uint8
 	if err := conn.QueryRow(context.Background(), "SELECT 1").Scan(&v); err != nil {
 		t.Fatalf("signed SELECT 1: %v", err)

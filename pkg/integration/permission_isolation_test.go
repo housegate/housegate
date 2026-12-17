@@ -51,7 +51,7 @@ func openDirectConn(t *testing.T) clickhouse.Conn {
 //   - SELECT and DESCRIBE on perm_iso_b → rejected with permission error
 //     (no Read granted; error surfaces before CH is contacted)
 func TestAuth_PermissionIsolationAcrossDatabases(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
@@ -116,10 +116,10 @@ func TestAuth_PermissionIsolationAcrossDatabases(t *testing.T) {
 		rewriterOpt,
 		testenv.WithExtraDatabases(dbA, dbB),
 		testenv.WithDatabasePermission(signer.Address(), dbA, registry.DbAuthRead),
-		authProxyConfig([]string{signer.Address()}, false),
+		testenv.AuthProxyConfig([]string{signer.Address()}, false),
 	)
 
-	conn := openSignedConn(t, proxy.Addr, signer)
+	conn := testenv.OpenSignedConn(t, proxy.Addr, signer)
 
 	// dbA: Read granted → must succeed.
 	var got uint32

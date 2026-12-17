@@ -1,4 +1,4 @@
-package integration
+package siintegration
 
 import (
 	"bytes"
@@ -16,6 +16,7 @@ import (
 	clickhouse "github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 
+	"github.com/housegate/housegate/pkg/integration/testenv"
 	"github.com/housegate/housegate/pkg/lthash"
 	"github.com/housegate/housegate/pkg/replay"
 	"github.com/housegate/housegate/pkg/replay/chexec"
@@ -208,7 +209,7 @@ func assertCHReplaySignature(t *testing.T, signer *payloadexec.Ed25519Signer, at
 func newCHReplayHarness(t *testing.T) (*payloadexec.Executor, replay.SafeSnapshotManifest, *payloadexec.MemSnapshotStore, *payloadexec.MemPayloadStore, *payloadexec.Ed25519Signer, *replay.Verifier, string) {
 	t.Helper()
 	conn := openDirectCH(t)
-	tableID := uniqueTable(t)
+	tableID := testenv.UniqueTable(t)
 	schema := chReplaySchema(tableID)
 	exec := payloadexec.NewWithMaterializer(chReplayNetwork, chexec.NewMaterializer(chReplayNetwork, conn), schema)
 	gen, err := exec.GenesisSnapshot(0, "schema-1", "ch-26.x")
@@ -296,7 +297,7 @@ func TestReplayCHExecutorFraudMismatch(t *testing.T) {
 // post-MVP (Appendix C.5).
 func TestReplayCHExecutorMatchesInProcessRoot(t *testing.T) {
 	conn := openDirectCH(t)
-	tableID := uniqueTable(t)
+	tableID := testenv.UniqueTable(t)
 	// Include a FixedString to exercise the []byte read-back path: row 1 fills
 	// all 32 bytes, row 2 is shorter and must NUL-pad identically on both sides.
 	// The width is 32 because that is the only width the Native decoder handles
@@ -349,7 +350,7 @@ func TestReplayCHExecutorMatchesInProcessRoot(t *testing.T) {
 // scope.
 func TestReplayCHExecutorMultiPartition(t *testing.T) {
 	conn := openDirectCH(t)
-	tableID := uniqueTable(t)
+	tableID := testenv.UniqueTable(t)
 	schema := payloadexec.TableSchema{
 		TableID: tableID,
 		Columns: []lthash.Column{
@@ -412,7 +413,7 @@ func nativeReplayPayload(t *testing.T) []byte {
 // the same state root (executor equivalence, envelope v2 §8).
 func TestReplayCHExecutorNativePayloadMatchesInProcessRoot(t *testing.T) {
 	conn := openDirectCH(t)
-	tableID := uniqueTable(t)
+	tableID := testenv.UniqueTable(t)
 	schema := payloadexec.TableSchema{TableID: tableID, Columns: []lthash.Column{{Name: "user_id", Type: "String"}, {Name: "balance", Type: "UInt64"}}}
 	chE := payloadexec.NewWithMaterializer(chReplayNetwork, chexec.NewMaterializer(chReplayNetwork, conn), schema)
 	inE := payloadexec.NewWithMaterializer(chReplayNetwork, nativepayload.Materializer{NetworkID: chReplayNetwork}, schema)
@@ -553,7 +554,7 @@ func scratchTablesLike(t *testing.T, conn clickhouse.Conn, database, prefix stri
 func TestChexecMaterializer_DefaultScratchIsUnchanged(t *testing.T) {
 	ctx := context.Background()
 	conn := openDirectCH(t)
-	tableID := uniqueTable(t)
+	tableID := testenv.UniqueTable(t)
 	schema := chReplaySchema(tableID)
 	st := materializerStatement(t, tableID, "stmt-1")
 	rec := &stmtRecorder{Conn: conn}
@@ -592,11 +593,11 @@ func TestChexecMaterializerIn_KeepsScratchInItsDatabaseUnderItsPrefix(t *testing
 	ctx := context.Background()
 	conn := openDirectCH(t)
 	const database, prefix = "hg_matin_test", "s3c1-m1_"
-	mustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+database)
+	testenv.MustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+database)
 	t.Cleanup(func() {
 		_ = conn.Exec(context.Background(), "DROP DATABASE IF EXISTS "+database)
 	})
-	tableID := uniqueTable(t)
+	tableID := testenv.UniqueTable(t)
 	schema := chReplaySchema(tableID)
 	st := materializerStatement(t, tableID, "stmt-1")
 

@@ -26,7 +26,7 @@ import (
 // follow-up SELECT against system.processes can pick it out without
 // false matches from other concurrent test traffic.
 func TestCancel_KillsUpstream(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
@@ -34,7 +34,7 @@ func TestCancel_KillsUpstream(t *testing.T) {
 	rewriterOpt, _ := testenv.WithRewriterMock(t)
 	proxy := testenv.StartServerProxy(t, chEnv.Addr,
 		rewriterOpt,
-		authProxyConfig([]string{signer.Address()}, false),
+		testenv.AuthProxyConfig([]string{signer.Address()}, false),
 	)
 
 	// Unique tag inside the SQL — a string literal CH will not optimise
@@ -42,7 +42,7 @@ func TestCancel_KillsUpstream(t *testing.T) {
 	tag := fmt.Sprintf("cancel_test_%d", time.Now().UnixNano())
 	longSQL := fmt.Sprintf("SELECT sleep(3), '%s'", tag)
 
-	conn := openSignedConn(t, proxy.Addr, signer)
+	conn := testenv.OpenSignedConn(t, proxy.Addr, signer)
 	ctx, cancel := context.WithCancel(context.Background())
 
 	// Fire the long query and immediately cancel.
@@ -70,7 +70,7 @@ func TestCancel_KillsUpstream(t *testing.T) {
 	// Now poll system.processes on a fresh signed conn. CH detects the
 	// upstream socket close on the kernel timeout / next write attempt;
 	// in practice this is sub-second. Give it up to 3s.
-	probe := openSignedConn(t, proxy.Addr, signer)
+	probe := testenv.OpenSignedConn(t, proxy.Addr, signer)
 	deadline := time.Now().Add(3 * time.Second)
 	var lastCount uint64
 	// The probe SQL itself contains the tag (because LIKE patterns are

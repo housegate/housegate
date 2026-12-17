@@ -19,18 +19,18 @@ import (
 // home and then renaming or exchanging it across. Views, materialized views
 // and renames within one database keep working.
 func TestViewSameDatabase_EndToEnd(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxy := startTableRefProxy(t, "phys_v330", "enforce",
+	proxy := testenv.StartTableRefProxy(t, chEnv.Addr, "phys_v330", "enforce",
 		testenv.WithExtraDatabases("va1", "va2"),
-		authProxyConfig([]string{signer.Address()}, false),
+		testenv.AuthProxyConfig([]string{signer.Address()}, false),
 		testenv.WithDatabasePermission(signer.Address(), "va1", registry.DbAuthOwner),
 		testenv.WithDatabasePermission(signer.Address(), "va2", registry.DbAuthOwner),
 		func(_ *config.Config, opts *housegate.Options) { opts.Signer = signer },
 	)
-	conn := openSignedConn(t, proxy.Addr, signer)
+	conn := testenv.OpenSignedConn(t, proxy.Addr, signer)
 	// An ordinary signed session: driver sessions (indexer-signed) skip the
 	// commit gate, and the driver only builds views in its own database.
 	ctx := context.Background()

@@ -49,7 +49,7 @@ import (
 // be the same key, which is the simplest way to make the test work
 // without standing up a separate trust list).
 func TestForward_PivotToPeerAtHello(t *testing.T) {
-	peerSigner, err := auth.NewRelaySigner(authTestKey1)
+	peerSigner, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
@@ -74,9 +74,9 @@ func TestForward_PivotToPeerAtHello(t *testing.T) {
 	rewriterB, _ := testenv.WithRewriterMock(t)
 	proxyB := testenv.StartServerProxy(t, chEnv.Addr,
 		rewriterB,
-		authProxyConfig([]string{signerAddr}, false),
-		registerPeerSigner(signerAddr),
-		testenv.WithRelayKey(authTestKey1),
+		testenv.AuthProxyConfig([]string{signerAddr}, false),
+		testenv.RegisterPeerSigner(signerAddr),
+		testenv.WithRelayKey(testenv.AuthTestKey1),
 		testenv.WithIndexerID(indexerB),
 		testenv.WithCredentialReplace(),
 		testenv.WithExtraDatabases(dbB),
@@ -88,7 +88,7 @@ func TestForward_PivotToPeerAtHello(t *testing.T) {
 	// topology has proxyB's address; needs WithRelayKey so it can sign
 	// the __peer__ JWS.
 	proxyA := testenv.StartServerProxy(t, chEnv.Addr,
-		testenv.WithRelayKey(authTestKey1),
+		testenv.WithRelayKey(testenv.AuthTestKey1),
 		testenv.WithIndexerID(indexerA),
 		testenv.WithPeerAt(indexerB, proxyB),
 		testenv.WithExtraDatabases(dbB),
@@ -97,7 +97,7 @@ func TestForward_PivotToPeerAtHello(t *testing.T) {
 
 	// Seed the physical database on CH so the forwarded hello carrying
 	// Database=dbB does not get a "Database doesn't exist" from CH.
-	seed := openConnNoDB(t, chEnv.Addr)
+	seed := testenv.OpenConnNoDB(t, chEnv.Addr)
 	if err := seed.Exec(context.Background(), "CREATE DATABASE IF NOT EXISTS "+dbB); err != nil {
 		t.Fatalf("seed %s: %v", dbB, err)
 	}
@@ -106,7 +106,7 @@ func TestForward_PivotToPeerAtHello(t *testing.T) {
 	// Open against proxyA pinned to dbB. The forward pivot happens at
 	// hello time before any query — if it succeeds, the SELECT below
 	// runs through proxyB and returns 1.
-	conn := openSignedConnPinnedDB(t, proxyA.Addr, peerSigner, dbB)
+	conn := testenv.OpenSignedConnPinnedDB(t, proxyA.Addr, peerSigner, dbB)
 	var v uint8
 	if err := conn.QueryRow(context.Background(), "SELECT 1").Scan(&v); err != nil {
 		t.Fatalf("SELECT 1 via forward-pivot: %v", err)

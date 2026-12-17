@@ -41,25 +41,25 @@ func TestUseDatabaseSwitch(t *testing.T) {
 	// Seed databases + identically-named tables with distinct marker
 	// values, directly on the container so test setup does not
 	// depend on the path we are about to verify.
-	seedDB := openConnNoDB(t, chEnv.Addr)
+	seedDB := testenv.OpenConnNoDB(t, chEnv.Addr)
 	t.Cleanup(func() {
 		if err := seedDB.Close(); err != nil {
 			t.Errorf("close seed connection: %v", err)
 		}
 	})
 	for _, db := range []string{dbA, dbB} {
-		mustExec(t, seedDB, fmt.Sprintf("CREATE DATABASE IF NOT EXISTS %s", db))
+		testenv.MustExec(t, seedDB, fmt.Sprintf("CREATE DATABASE IF NOT EXISTS %s", db))
 		t.Cleanup(func() {
 			if err := seedDB.Exec(context.Background(),
 				fmt.Sprintf("DROP DATABASE IF EXISTS %s", db)); err != nil {
 				t.Errorf("drop database %s: %v", db, err)
 			}
 		})
-		mustExec(t, seedDB, fmt.Sprintf(
+		testenv.MustExec(t, seedDB, fmt.Sprintf(
 			"CREATE TABLE %s.marker (v UInt64) ENGINE=Memory", db))
 	}
-	mustExec(t, seedDB, fmt.Sprintf("INSERT INTO %s.marker VALUES (1)", dbA))
-	mustExec(t, seedDB, fmt.Sprintf("INSERT INTO %s.marker VALUES (2)", dbB))
+	testenv.MustExec(t, seedDB, fmt.Sprintf("INSERT INTO %s.marker VALUES (1)", dbA))
+	testenv.MustExec(t, seedDB, fmt.Sprintf("INSERT INTO %s.marker VALUES (2)", dbB))
 
 	ctx := context.Background()
 	// Keep one database/sql connection lease for the complete sequence;
@@ -108,33 +108,5 @@ func TestUseDatabaseSwitch(t *testing.T) {
 	}
 	if vB != 2 {
 		t.Errorf("after USE %s: v = %d, want 2", dbB, vB)
-	}
-}
-
-// openConnNoDB connects directly to a CH address (not through the proxy)
-// without binding a database — used for test setup that creates the
-// databases the proxy then routes against. The connection closes at test
-// cleanup; cleanups registered after this call (e.g. DROPs on it) run first.
-func openConnNoDB(t *testing.T, chAddr string) clickhouse.Conn {
-	t.Helper()
-	conn, err := clickhouse.Open(&clickhouse.Options{
-		Addr: []string{chAddr},
-		Auth: clickhouse.Auth{
-			Username: chEnv.User,
-			Password: chEnv.Password,
-		},
-		Protocol: clickhouse.Native,
-	})
-	if err != nil {
-		t.Fatalf("clickhouse.Open (no DB): %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	return conn
-}
-
-func mustExec(t *testing.T, conn clickhouse.Conn, sql string) {
-	t.Helper()
-	if err := conn.Exec(context.Background(), sql); err != nil {
-		t.Fatalf("Exec %q: %v", sql, err)
 	}
 }

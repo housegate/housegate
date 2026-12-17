@@ -1,4 +1,4 @@
-package integration
+package siintegration
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 
 	clickhouse "github.com/ClickHouse/clickhouse-go/v2"
 
+	"github.com/housegate/housegate/pkg/integration/testenv"
 	"github.com/housegate/housegate/pkg/lthash"
 	"github.com/housegate/housegate/pkg/replay/chexec"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
@@ -19,12 +20,12 @@ func TestChexecScanParts_MatchesExecutorRowHashing(t *testing.T) {
 	ctx := context.Background()
 	conn := openDirectCH(t)
 	db := "hg_scan_test"
-	table := uniqueTable(t)
+	table := testenv.UniqueTable(t)
 	qualified := db + "." + table
 
-	mustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
-	mustExec(t, conn, fmt.Sprintf("DROP TABLE IF EXISTS %s", qualified))
-	mustExec(t, conn, fmt.Sprintf(`
+	testenv.MustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
+	testenv.MustExec(t, conn, fmt.Sprintf("DROP TABLE IF EXISTS %s", qualified))
+	testenv.MustExec(t, conn, fmt.Sprintf(`
 		CREATE TABLE %s (
 			_hg_row_id FixedString(32),
 			p String,
@@ -32,7 +33,7 @@ func TestChexecScanParts_MatchesExecutorRowHashing(t *testing.T) {
 		) ENGINE = MergeTree
 		PARTITION BY p
 		ORDER BY tuple()`, qualified))
-	mustExec(t, conn, "SYSTEM STOP MERGES "+qualified)
+	testenv.MustExec(t, conn, "SYSTEM STOP MERGES "+qualified)
 	t.Cleanup(func() {
 		_ = conn.Exec(context.Background(), "DROP DATABASE IF EXISTS "+db)
 	})
@@ -133,14 +134,14 @@ func TestChexecScanAllParts_MatchesScanPartsOverEveryActivePart(t *testing.T) {
 	ctx := context.Background()
 	conn := openDirectCH(t)
 	db := "hg_scan_all_test"
-	table := uniqueTable(t)
+	table := testenv.UniqueTable(t)
 	qualified := db + "." + table
 
-	mustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
+	testenv.MustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
 	t.Cleanup(func() {
 		_ = conn.Exec(context.Background(), "DROP DATABASE IF EXISTS "+db)
 	})
-	mustExec(t, conn, fmt.Sprintf(`
+	testenv.MustExec(t, conn, fmt.Sprintf(`
 		CREATE TABLE %s (
 			_hg_row_id FixedString(32),
 			p String,
@@ -148,7 +149,7 @@ func TestChexecScanAllParts_MatchesScanPartsOverEveryActivePart(t *testing.T) {
 		) ENGINE = MergeTree
 		PARTITION BY p
 		ORDER BY tuple()`, qualified))
-	mustExec(t, conn, "SYSTEM STOP MERGES "+qualified)
+	testenv.MustExec(t, conn, "SYSTEM STOP MERGES "+qualified)
 
 	sch := payloadexec.TableSchema{
 		TableID:     "db.scan_all_t",
@@ -204,9 +205,9 @@ func TestChexecScanAllParts_MatchesScanPartsOverEveryActivePart(t *testing.T) {
 	before := sum(scanAll(3))
 
 	// A merge retires both parts of p0; only the merged part stays active.
-	mustExec(t, conn, "SYSTEM START MERGES "+qualified)
-	mustExec(t, conn, "OPTIMIZE TABLE "+qualified+" PARTITION 'p0' FINAL")
-	mustExec(t, conn, "SYSTEM STOP MERGES "+qualified)
+	testenv.MustExec(t, conn, "SYSTEM START MERGES "+qualified)
+	testenv.MustExec(t, conn, "OPTIMIZE TABLE "+qualified+" PARTITION 'p0' FINAL")
+	testenv.MustExec(t, conn, "SYSTEM STOP MERGES "+qualified)
 	if after := sum(scanAll(2)); after != before {
 		t.Fatalf("the rows' accumulator changed across a merge: %.20s… != %.20s…", after, before)
 	}
@@ -219,14 +220,14 @@ func TestChexecScanAllParts_EmptyTableIsEmpty(t *testing.T) {
 	ctx := context.Background()
 	conn := openDirectCH(t)
 	db := "hg_scan_all_test"
-	table := uniqueTable(t)
+	table := testenv.UniqueTable(t)
 	qualified := db + "." + table
 
-	mustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
+	testenv.MustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
 	t.Cleanup(func() {
 		_ = conn.Exec(context.Background(), "DROP DATABASE IF EXISTS "+db)
 	})
-	mustExec(t, conn, "CREATE TABLE "+qualified+" (_hg_row_id FixedString(32), v UInt64) ENGINE = MergeTree ORDER BY tuple()")
+	testenv.MustExec(t, conn, "CREATE TABLE "+qualified+" (_hg_row_id FixedString(32), v UInt64) ENGINE = MergeTree ORDER BY tuple()")
 	sch := payloadexec.TableSchema{TableID: "db.scan_all_empty", Columns: []lthash.Column{{Name: "v", Type: "UInt64"}}}
 
 	got, err := chexec.ScanAllParts(ctx, conn, qualified, sch)
@@ -247,7 +248,7 @@ func TestChexecScanAllParts_EmptyTableIsEmpty(t *testing.T) {
 	if got, err := chexec.ScanAllParts(ctx, conn, qualified, sch); err != nil || len(got) != 1 || got[0].RowCount != 1 {
 		t.Fatalf("ScanAllParts(one row) = %+v, %v; want one part of one row", got, err)
 	}
-	mustExec(t, conn, "TRUNCATE TABLE "+qualified)
+	testenv.MustExec(t, conn, "TRUNCATE TABLE "+qualified)
 	if got, err := chexec.ScanAllParts(ctx, conn, qualified, sch); err != nil || len(got) != 0 {
 		t.Fatalf("ScanAllParts(truncated table) = %+v, %v; want no part and no error", got, err)
 	}
