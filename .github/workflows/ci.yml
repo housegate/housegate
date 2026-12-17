@@ -14,7 +14,7 @@ jobs:
   release-tooling:
     name: Release tooling
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
 
@@ -31,6 +31,25 @@ jobs:
       # step makes that state red instead of invisible.
       - name: Check AGENTS.md files are tracked
         run: ./scripts/check-agents-md-tracked.sh
+
+      # Core packages must not import storage-integrity packages (internal
+      # design doc 2026-12-16-repo-consolidation). The roots are listed in
+      # tools/importrule/si_packages.txt and the files that still cross the
+      # line in tools/importrule/allowlist.txt. This fails on an import from
+      # any other file and on a listed file that no longer needs its line. It
+      # runs in this job, on a GitHub-hosted runner, so that pull requests
+      # from forks are checked too: the Build job skips them.
+      - name: Check the core-to-SI import rule
+        run: bazel run //tools/importrule
+
+      # The rule's two data files move one way only: the allowlist shrinks and
+      # the list of SI roots grows. A pull request that adds an allowlist line
+      # or drops a root fails here.
+      - name: Check the import-rule data files only tighten
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: ./scripts/check-importrule-ratchet.sh "${BASE_SHA}"
 
   build:
     name: Build
