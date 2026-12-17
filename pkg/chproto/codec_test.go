@@ -5,14 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ClickHouse/ch-go/proto"
-
-	"github.com/housegate/housegate/pkg/lthash"
-	"github.com/housegate/housegate/pkg/replay/nativepayload"
-	"github.com/housegate/housegate/pkg/replay/payloadexec"
 )
 
 func putServerHelloTail54470(buf *proto.Buffer, sendChunked, recvChunked string) {
@@ -921,47 +918,115 @@ func TestSplice_DecodedPacket_Errors(t *testing.T) {
 	}
 }
 
-func TestCodec_EncodeClientDataPacket(t *testing.T) {
+// recordingClientDataEncoder is a ClientDataEncoder that records what the
+// codec handed it and returns a canned answer.
+type recordingClientDataEncoder struct {
+	calls    int
+	revision int
+	cols     []proto.InputColumn
+	raw      []byte
+	err      error
+}
+
+func (e *recordingClientDataEncoder) encode(revision int, cols []proto.InputColumn) ([]byte, error) {
+	e.calls++
+	e.revision, e.cols = revision, cols
+	return e.raw, e.err
+}
+
+func TestCodecEncodeClientDataPacket_RefusesNilEncoder(t *testing.T) {
 	cols := []proto.InputColumn{{Name: "v", Data: &proto.ColUInt64{1, 2, 3}}}
 	rw := &readerWriter{r: &bytes.Buffer{}, w: &bytes.Buffer{}}
 	c := NewCodec(rw, DirToUpstream)
-	if raw, err := c.EncodeClientDataPacket(cols); !errors.Is(err, ErrMalformed) || raw != nil {
-		t.Fatalf("without revision raw=%x err=%v", raw, err)
+	c.SetRevision(MaxSupportedRevision)
+	c.SetCompression(proto.CompressionDisabled)
+	raw, err := c.EncodeClientDataPacket(nil, cols)
+	if !errors.Is(err, ErrMalformed) || raw != nil {
+		t.Fatalf("nil encoder raw=%x err=%v, want ErrMalformed", raw, err)
 	}
+	if !strings.Contains(err.Error(), "requires an encoder") {
+		t.Fatalf("err = %v, want it to name the missing encoder", err)
+	}
+	if rw.w.Len() != 0 || rw.r.Len() != 0 {
+		t.Fatal("refusal performed connection I/O")
+	}
+}
+
+func TestCodecEncodeClientDataPacket_RequiresRevision(t *testing.T) {
+	cols := []proto.InputColumn{{Name: "v", Data: &proto.ColUInt64{1, 2, 3}}}
+	enc := &recordingClientDataEncoder{raw: []byte{0x02}}
+	c := NewCodec(&readerWriter{r: &bytes.Buffer{}, w: &bytes.Buffer{}}, DirToUpstream)
+	raw, err := c.EncodeClientDataPacket(enc.encode, cols)
+	if !errors.Is(err, ErrMalformed) || raw != nil {
+		t.Fatalf("without revision raw=%x err=%v, want ErrMalformed", raw, err)
+	}
+	if want := ErrMalformed.Error() + ": EncodeClientDataPacket requires SetRevision first"; err.Error() != want {
+		t.Fatalf("err = %q, want %q", err, want)
+	}
+	if enc.calls != 0 {
+		t.Fatalf("encoder ran %d times before a revision was negotiated", enc.calls)
+	}
+}
+
+func TestCodecEncodeClientDataPacket_RefusesCompression(t *testing.T) {
+	cols := []proto.InputColumn{{Name: "v", Data: &proto.ColUInt64{1, 2, 3}}}
 	for _, rev := range []int{51802, 51902, 51903, 54058, 54453, 54454, MaxSupportedRevision} {
 		t.Run(fmt.Sprint(rev), func(t *testing.T) {
+			enc := &recordingClientDataEncoder{raw: []byte{0x02}}
+			c := NewCodec(&readerWriter{r: &bytes.Buffer{}, w: &bytes.Buffer{}}, DirToUpstream)
 			c.SetRevision(rev)
-			c.SetCompression(proto.CompressionDisabled)
-			raw, err := c.EncodeClientDataPacket(cols)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want, err := nativepayload.EncodeClientDataPacket(rev, cols)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !bytes.Equal(raw, want) {
-				t.Fatalf("got %x want %x", raw, want)
-			}
-			schema := payloadexec.TableSchema{TableID: "db.t", Columns: []lthash.Column{{Name: "v", Type: "UInt64"}}}
-			rows, err := nativepayload.Decode(schema, rev, raw)
-			if err != nil || len(rows) != 3 {
-				t.Fatalf("rows=%v err=%v", rows, err)
-			}
-			for i, row := range rows {
-				if row.Values[0] != uint64(i+1) {
-					t.Fatalf("row %d=%v", i, row)
-				}
-			}
 			c.SetCompression(proto.CompressionEnabled)
-			if raw, err := c.EncodeClientDataPacket(cols); !errors.Is(err, ErrMalformed) || raw != nil {
-				t.Fatalf("compression on raw=%x err=%v", raw, err)
+			raw, err := c.EncodeClientDataPacket(enc.encode, cols)
+			if !errors.Is(err, ErrMalformed) || raw != nil {
+				t.Fatalf("compression on raw=%x err=%v, want ErrMalformed", raw, err)
+			}
+			if want := ErrMalformed.Error() + ": EncodeClientDataPacket cannot compress a signed client Data packet"; err.Error() != want {
+				t.Fatalf("err = %q, want %q", err, want)
+			}
+			if enc.calls != 0 {
+				t.Fatalf("encoder ran %d times on a compressed codec", enc.calls)
 			}
 		})
 	}
+}
+
+func TestCodecEncodeClientDataPacket_PassesRevisionAndColumns(t *testing.T) {
+	cols := []proto.InputColumn{{Name: "v", Data: &proto.ColUInt64{1, 2, 3}}, {Name: "s", Data: &proto.ColStr{}}}
+	rw := &readerWriter{r: &bytes.Buffer{}, w: &bytes.Buffer{}}
+	c := NewCodec(rw, DirToUpstream)
 	c.SetCompression(proto.CompressionDisabled)
-	if raw, err := c.EncodeClientDataPacket(nil); !errors.Is(err, nativepayload.ErrUnsupported) || raw != nil {
-		t.Fatalf("nil columns raw=%x err=%v", raw, err)
+	for _, rev := range []int{51802, 51902, 51903, 54058, 54453, 54454, MaxSupportedRevision} {
+		t.Run(fmt.Sprint(rev), func(t *testing.T) {
+			canned := []byte{0x02, 0x00, byte(rev), byte(rev >> 8)}
+			enc := &recordingClientDataEncoder{raw: canned}
+			c.SetRevision(rev)
+			raw, err := c.EncodeClientDataPacket(enc.encode, cols)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if enc.calls != 1 || enc.revision != rev {
+				t.Fatalf("encoder ran %d times with revision %d, want once with %d", enc.calls, enc.revision, rev)
+			}
+			if len(enc.cols) != len(cols) || &enc.cols[0] != &cols[0] {
+				t.Fatalf("encoder received %d columns, want the caller's %d unchanged", len(enc.cols), len(cols))
+			}
+			if !bytes.Equal(raw, canned) {
+				t.Fatalf("codec returned %x, want the encoder's bytes %x", raw, canned)
+			}
+		})
+	}
+	// The codec adds context to an encoder error and keeps its identity.
+	refused := errors.New("encoder refused the block")
+	enc := &recordingClientDataEncoder{raw: []byte{0x02}, err: refused}
+	raw, err := c.EncodeClientDataPacket(enc.encode, nil)
+	if !errors.Is(err, refused) || raw != nil {
+		t.Fatalf("encoder error raw=%x err=%v, want the encoder's error and no bytes", raw, err)
+	}
+	if want := "encode client data packet: encoder refused the block"; err.Error() != want {
+		t.Fatalf("err = %q, want %q", err, want)
+	}
+	if enc.calls != 1 || enc.cols != nil {
+		t.Fatalf("encoder ran %d times with %d columns, want once with the caller's nil", enc.calls, len(enc.cols))
 	}
 	if rw.w.Len() != 0 || rw.r.Len() != 0 {
 		t.Fatal("encoding performed connection I/O")

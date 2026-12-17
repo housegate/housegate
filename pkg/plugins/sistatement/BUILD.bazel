@@ -76,6 +76,7 @@ go_test(
         "//pkg/plugins/agent",
         "//pkg/registry",
         "//pkg/replay",
+        "//pkg/replay/nativepayload",
         "//pkg/replay/payloadexec",
         "//pkg/storageintegrity",
         "@com_github_clickhouse_ch_go//proto",

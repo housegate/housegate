@@ -12,8 +12,6 @@ import (
 
 	"github.com/ClickHouse/ch-go/compress"
 	"github.com/ClickHouse/ch-go/proto"
-
-	"github.com/housegate/housegate/pkg/replay/nativepayload"
 )
 
 // Codec wraps one side of a ClickHouse TCP connection.
@@ -888,16 +886,29 @@ func (c *Codec) WriteSampleBlock(cols []SampleColumn) error {
 	return nil
 }
 
-// EncodeClientDataPacket frames one non-empty client Data packet carrying cols
+// ClientDataEncoder is the function Codec.EncodeClientDataPacket calls to turn
+// cols into the bytes of one client Data packet at the given protocol
+// revision. The codec holds no encoder and does not inspect the result: the
+// caller supplies the encoder and owns the admitted column types and the
+// block layout.
+type ClientDataEncoder func(revision int, cols []proto.InputColumn) ([]byte, error)
+
+// EncodeClientDataPacket has encode frame one client Data packet carrying cols
 // at the codec's negotiated revision and returns the bytes instead of writing
 // them. It is the rows-bearing counterpart of WriteEmptyDataBlock and
 // WriteSampleBlock: the signed INSERT lanes hash exactly these bytes into
 // payload_hash and then forward them with WriteRawPacket, so the ingress
 // captures byte for byte what was signed.
 //
-// Compression is refused. The storage-integrity signed lane never negotiates
-// it, and a compressed frame would not be the payload the ingress stores.
-func (c *Codec) EncodeClientDataPacket(cols []proto.InputColumn) ([]byte, error) {
+// The codec adds only its own refusals; it returns encode's bytes unchanged
+// and wraps encode's error. A nil encode is refused, and so is a codec without
+// a negotiated revision. Compression is refused: the storage-integrity signed
+// lane never negotiates it, and a compressed frame would not be the payload
+// the ingress stores.
+func (c *Codec) EncodeClientDataPacket(encode ClientDataEncoder, cols []proto.InputColumn) ([]byte, error) {
+	if encode == nil {
+		return nil, fmt.Errorf("%w: EncodeClientDataPacket requires an encoder", ErrMalformed)
+	}
 	rev := c.Revision()
 	if rev == 0 {
 		return nil, fmt.Errorf("%w: EncodeClientDataPacket requires SetRevision first", ErrMalformed)
@@ -905,7 +916,7 @@ func (c *Codec) EncodeClientDataPacket(cols []proto.InputColumn) ([]byte, error)
 	if c.Compression() == proto.CompressionEnabled {
 		return nil, fmt.Errorf("%w: EncodeClientDataPacket cannot compress a signed client Data packet", ErrMalformed)
 	}
-	raw, err := nativepayload.EncodeClientDataPacket(rev, cols)
+	raw, err := encode(rev, cols)
 	if err != nil {
 		return nil, fmt.Errorf("encode client data packet: %w", err)
 	}

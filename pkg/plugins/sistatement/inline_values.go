@@ -144,7 +144,9 @@ func (p *Plugin) evaluateInlineValues(ctx context.Context, qctx *plugin.QueryCon
 	if err != nil {
 		return nil, inlineWrap(err)
 	}
-	plan := &plugin.SynthesizedInsertPlan{SampleColumns: cols}
+	// The relay lane encodes the blocks with this encoder, the one that sizes
+	// them below.
+	plan := &plugin.SynthesizedInsertPlan{SampleColumns: cols, Encode: nativepayload.EncodeClientDataPacket}
 	var payloadBytes uint64
 	for _, block := range blocks {
 		rows, err := validateEvaluatedBlock(block, cols)

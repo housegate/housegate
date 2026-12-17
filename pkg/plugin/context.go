@@ -314,12 +314,17 @@ type DeferredInsertPlan struct {
 // and PayloadBytes are filled by the relay lane before
 // OnQueryInputCompleteStrict, so the signed payload is exactly what goes on
 // the wire. A SampleColumns mismatch against upstream is schema drift.
+//
+// Encode is the packet encoder the relay lane runs on every block, through
+// Codec.EncodeClientDataPacket. The plugin that installs the plan sets it;
+// Relay refuses a plan without one before it reads the client's marker.
 type SynthesizedInsertPlan struct {
 	Blocks        [][]proto.InputColumn
 	SampleColumns []chproto.SampleColumn
 	Rows          uint64
 	PayloadBytes  uint64
 	Packets       [][]byte
+	Encode        chproto.ClientDataEncoder
 }
 
 // Payload returns the concatenation of Packets: the exact bytes the statement

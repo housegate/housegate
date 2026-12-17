@@ -38,6 +38,7 @@ type synthesizedInsertHooks struct {
 	blocks          [][]proto.InputColumn
 	sample          []chproto.SampleColumn
 	skipPlanFor     string // a Query body that must stay on the ordinary path
+	noEncoder       bool   // install the plan without its packet encoder
 	payloadAtStrict []byte
 	strictRan       atomic.Bool
 	inputDone       chan struct{}
@@ -58,6 +59,10 @@ func (h *synthesizedInsertHooks) OnQuery(_ context.Context, qctx *plugin.QueryCo
 		Blocks:        [][]proto.InputColumn{synthesizedBlock()},
 		SampleColumns: cols,
 		Rows:          3,
+		Encode:        nativepayload.EncodeClientDataPacket,
+	}
+	if h.noEncoder {
+		qctx.SynthesizedInsert.Encode = nil
 	}
 	if h.blocks != nil {
 		qctx.SynthesizedInsert.Blocks = h.blocks
@@ -607,6 +612,37 @@ func TestRelay_SynthesizedInsert_AllOwnershipConflicts(t *testing.T) {
 			}
 			h.close(t)
 		})
+	}
+}
+
+// A plan without its packet encoder is a wiring defect of the plugin that
+// installed it. Relay refuses it before it reads the client's marker, so the
+// client gets an Exception and nothing reaches upstream.
+func TestSynthesizedInsert_RefusesPlanWithoutEncoder(t *testing.T) {
+	hooks := newSynthesizedHooks()
+	hooks.noEncoder = true
+	h := newSynthesizedHarness(t, hooks, deferredTestRev, false, false)
+	writeAllConn(t, h.clientProxy, encodeInsertQuery(t, "qid", synthesizedBody))
+	exc := readServerException(t, h.clientProxy)
+	if !strings.Contains(exc.Message, `query "qid": synthesized INSERT plan carries no packet encoder`) {
+		t.Fatalf("exception message = %q, want the missing-encoder refusal", exc.Message)
+	}
+	// The generic refusal code, as for the lane's other wiring refusals.
+	if exc.Code != 403 {
+		t.Fatalf("exception code = %d, want 403", exc.Code)
+	}
+	assertNoUpstreamBytes(t, h.upstreamProxy)
+	select {
+	case err := <-h.loopErr:
+		if err == nil {
+			t.Fatal("the refusal returned nil, want it to close the session")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the refusal did not end the client reader")
+	}
+	strict, inputs, _, aborts, successes := hooks.counts()
+	if strict != 0 || inputs != 0 || aborts != 1 || successes != 0 {
+		t.Fatalf("hooks strict/input/abort/success = %d/%d/%d/%d, want 0/0/1/0", strict, inputs, aborts, successes)
 	}
 }
 
