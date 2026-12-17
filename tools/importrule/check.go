@@ -133,18 +133,25 @@ func Check(root string, cfg Config) (violations []Finding, stale []string, err e
 // checkSymlink refuses a symbolic link that could carry Go sources past the
 // rule. The walk reads files and does not follow links, while the build does:
 // a core package could link a .go file, or a whole directory, whose target
-// imports an SI package. Bazel's own bazel-* links at the root are ignored,
-// and so is a link to any other kind of file.
+// imports an SI package. A link named like a Go source is refused whatever it
+// points to, because the Go tool compiles it by name. The one exception is
+// Bazel's convenience links (bazel-bin, bazel-out, ...): directory links
+// named bazel-* directly in the tree root. A link to any other kind of file
+// is ignored.
 func checkSymlink(path, rel, name string) error {
-	if strings.HasPrefix(name, "bazel-") {
-		return nil
-	}
+	isGo := strings.HasSuffix(name, ".go")
 	target, err := os.Stat(path)
 	if err != nil {
-		// A dangling link holds nothing to build.
+		if isGo {
+			return fmt.Errorf("%s is a symbolic link named like a Go source; the import rule cannot check what it points to, so replace it with the file itself", rel)
+		}
+		// A dangling link to anything else holds nothing to build.
 		return nil
 	}
-	if target.IsDir() || strings.HasSuffix(name, ".go") {
+	if target.IsDir() && rel == name && strings.HasPrefix(name, "bazel-") {
+		return nil
+	}
+	if target.IsDir() || isGo {
 		return fmt.Errorf("%s is a symbolic link to Go sources or to a directory; the import rule cannot check what it points to, so replace it with the files themselves", rel)
 	}
 	return nil

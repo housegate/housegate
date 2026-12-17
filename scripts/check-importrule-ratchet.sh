@@ -40,15 +40,31 @@ entries() {
 
 failed=0
 
+# The rule exists at the base when the base has the list of SI roots. Before
+# that, on the change that introduces the rule, there is nothing to compare.
+rule_at_base=false
+if git cat-file -e "${base}:${si_packages}" 2>/dev/null; then
+  rule_at_base=true
+fi
+
+# The base's allowlist. Once the rule exists, a missing allowlist is an empty
+# one, as the tool reads it: after the last line is removed and the file is
+# deleted, a later change must not bring it back with new lines.
+base_allowlist() {
+  if git cat-file -e "${base}:${allowlist}" 2>/dev/null; then
+    git show "${base}:${allowlist}"
+  fi
+}
+
 # The allowlist only shrinks.
-if ! git cat-file -e "${base}:${allowlist}" 2>/dev/null; then
-  echo "ok: ${allowlist} does not exist at ${base}; nothing to compare"
+if [ "$rule_at_base" = false ] && ! git cat-file -e "${base}:${allowlist}" 2>/dev/null; then
+  echo "ok: the import rule does not exist at ${base}; nothing to compare"
 elif [ ! -f "$allowlist" ]; then
   echo "ok: ${allowlist} is gone; nothing was added"
 else
   added="$(
     LC_ALL=C comm -13 \
-      <(git show "${base}:${allowlist}" | entries) \
+      <(base_allowlist | entries) \
       <(entries < "$allowlist")
   )"
   if [ -n "$added" ]; then
@@ -64,7 +80,7 @@ else
 fi
 
 # The list of SI package roots only grows.
-if ! git cat-file -e "${base}:${si_packages}" 2>/dev/null; then
+if [ "$rule_at_base" = false ]; then
   echo "ok: ${si_packages} does not exist at ${base}; nothing to compare"
 else
   removed="$(

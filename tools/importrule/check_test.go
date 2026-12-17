@@ -360,9 +360,9 @@ func TestCheck_OtherSymlinksAreIgnored(t *testing.T) {
 		"pkg/proxy/relay.go": goFile("proxy", "fmt"),
 	})
 	links := map[string]string{
-		"AGENTS.md":   "CLAUDE.md",         // a link to a file that is not Go source
-		"bazel-out":   "pkg",               // Bazel's convenience links
-		"dangling.go": "does-not-exist.go", // nothing to build
+		"AGENTS.md": "CLAUDE.md",      // a link to a file that is not Go source
+		"bazel-out": "pkg",            // Bazel's convenience link: a directory link in the root
+		"NOTES":     "does-not-exist", // a dangling link that is not named like Go source
 	}
 	for name, target := range links {
 		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
@@ -372,6 +372,38 @@ func TestCheck_OtherSymlinksAreIgnored(t *testing.T) {
 	violations, stale := mustCheck(t, root, testConfig())
 	if len(violations) != 0 || len(stale) != 0 {
 		t.Fatalf("violations = %v, stale = %v, want none", violations, stale)
+	}
+}
+
+// The bazel-* exception covers Bazel's directory links in the tree root and
+// nothing else: a name is not enough to carry a Go source past the rule.
+func TestCheck_BazelNamedSymlinksAreNotExempt(t *testing.T) {
+	tests := []struct {
+		name   string
+		link   string // slash-separated, relative to the root
+		target string
+	}{
+		{"a bazel-named Go file in a package", "pkg/proxy/bazel-bridge.go", "testdata/bridge.txt"},
+		{"a bazel-named Go file in the root", "bazel-bridge.go", "pkg/proxy/testdata/bridge.txt"},
+		{"a bazel-named directory below the root", "pkg/proxy/bazel-bridge", "testdata/bridge"},
+		{"a dangling link named like Go source", "pkg/proxy/later.go", "does-not-exist.go"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeTree(t, map[string]string{
+				"pkg/proxy/testdata/bridge.txt":       goFile("proxy", testModule+"/pkg/sitable"),
+				"pkg/proxy/testdata/bridge/bridge.go": goFile("bridge", testModule+"/pkg/replay"),
+				"pkg/proxy/relay.go":                  goFile("proxy", "fmt"),
+			})
+			link := filepath.Join(root, filepath.FromSlash(tc.link))
+			if err := os.Symlink(tc.target, link); err != nil {
+				t.Skipf("symbolic links are not available: %v", err)
+			}
+			_, _, err := Check(root, testConfig())
+			if err == nil || !strings.Contains(err.Error(), tc.link+" is a symbolic link") {
+				t.Fatalf("Check = %v, want an error naming %s", err, tc.link)
+			}
+		})
 	}
 }
 
