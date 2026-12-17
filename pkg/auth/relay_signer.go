@@ -18,7 +18,12 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 )
 
-const canonicalJWSProtectedHeader = `{"alg":"ES256K","typ":"JWT"}`
+// CanonicalJWSProtectedHeader is the protected header, byte for byte, of every
+// compact JWS that SignCompactJWS produces. A verifier that admits only the
+// canonical profile compares the decoded header segment with this string; the
+// query and peer-login validators of this package parse the header as JSON
+// instead and also accept other spellings of it.
+const CanonicalJWSProtectedHeader = `{"alg":"ES256K","typ":"JWT"}`
 
 // RelaySigner wraps an Ethereum-style private key and produces JWS
 // tokens whose payload binds a query's SQL text.
@@ -66,21 +71,36 @@ func (s *RelaySigner) SignStatementV2(payload JWSStatementPayloadV2) (string, er
 	if payload.Iat == 0 {
 		payload.Iat = time.Now().Unix()
 	}
-	return s.signCompactJWS(payload)
+	return s.SignCompactJWS(payload)
 }
 
-// signCompactJWS is the single compact-JWS construction primitive for every
+// SignCompactJWS is the single compact-JWS construction primitive for every
 // RelaySigner lane (query, statement, and peer login). Keeping the protected
 // header, signing input, Ethereum recovery-byte convention, and encoding in
 // one place prevents a new lane from drifting from the canonical profile.
-func (s *RelaySigner) signCompactJWS(payload any) (string, error) {
-	headerJSON := []byte(canonicalJWSProtectedHeader)
+//
+// The token is three unpadded base64url segments joined by ".":
+// CanonicalJWSProtectedHeader, json.Marshal(payload), and the 65-byte
+// secp256k1 signature R || S || V over Keccak256 of the first two segments
+// with their ".", V stored as 27 or 28. go-ethereum derives the nonce from the
+// key and the hash (RFC 6979), so one key and one payload encoding give one
+// token; the vector tests rely on that.
+//
+// The payload is signed as given. SignCompactJWS adds and checks no purpose,
+// timestamp or audience: a caller that defines a lane owns its payload type,
+// including its purpose claim. That claim separates lanes only where the
+// verifier checks it: a verifier that reads no purpose, as the plain query
+// verifier does, accepts a token whatever purpose it carries. It is exported
+// so that a package outside auth can define such a lane (internal design doc
+// 2026-12-16-repo-consolidation); see CompactSigner.
+func (s *RelaySigner) SignCompactJWS(payload any) (string, error) {
+	headerJSON := []byte(CanonicalJWSProtectedHeader)
 	payloadJSON, err := json.Marshal(payload)
 	if err != nil {
 		return "", fmt.Errorf("marshal JWS payload: %w", err)
 	}
 	signingInput := base64.RawURLEncoding.EncodeToString(headerJSON) + "." + base64.RawURLEncoding.EncodeToString(payloadJSON)
-	sig, err := crypto.Sign(keccak256([]byte(signingInput)), s.privateKey)
+	sig, err := crypto.Sign(Keccak256([]byte(signingInput)), s.privateKey)
 	if err != nil {
 		return "", fmt.Errorf("sign compact JWS: %w", err)
 	}
@@ -95,7 +115,7 @@ func (s *RelaySigner) signToken(sql, purpose string) (string, error) {
 		QueryHash: keccak256Hex([]byte(sql)),
 		Purpose:   purpose,
 	}
-	return s.signCompactJWS(payload)
+	return s.SignCompactJWS(payload)
 }
 
 // SignPeerLogin produces a JWS compact-serialisation token whose
@@ -117,5 +137,5 @@ func (s *RelaySigner) SignPeerLogin(audience string, ttl time.Duration) (string,
 		Aud:     audience,
 		Purpose: PeerLoginPurpose,
 	}
-	return s.signCompactJWS(payload)
+	return s.SignCompactJWS(payload)
 }

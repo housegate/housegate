@@ -109,7 +109,7 @@ func TestSnapshotSchemaCertificateStrictPayloadAndHeader(t *testing.T) {
 		"escaped":       strings.Replace(canonicalPayload, "snapshot-query", `snapshot\u002dquery`, 1),
 	} {
 		t.Run("payload/"+name, func(t *testing.T) {
-			bad := statementV3SignRaw(t, canonicalJWSProtectedHeader, payload)
+			bad := statementV3SignRaw(t, CanonicalJWSProtectedHeader, payload)
 			if _, err := VerifySnapshotSchemaCertificateV1(bad, schemaArtifactDigestVector); err == nil {
 				t.Fatal("malformed payload accepted")
 			}

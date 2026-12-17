@@ -33,7 +33,7 @@ func (s *RelaySigner) SignStatementV3(p JWSStatementPayloadV3) (string, error) {
 	if p.Iat == 0 {
 		p.Iat = time.Now().Unix()
 	}
-	return s.signCompactJWS(p)
+	return s.SignCompactJWS(p)
 }
 
 // DecodeStatementV3Payload checks the canonical compact serialization, including
@@ -51,14 +51,14 @@ func decodeStatementV3(token string) (JWSStatementPayloadV3, string, []byte, err
 	if len(parts) != 3 {
 		return p, "", nil, fmt.Errorf("invalid statement v3 JWS format: expected 3 parts")
 	}
-	header, err := decodeCanonicalRawURL("statement v3 header", parts[0])
+	header, err := DecodeCanonicalRawURL("statement v3 header", parts[0])
 	if err != nil {
 		return p, "", nil, err
 	}
-	if string(header) != canonicalJWSProtectedHeader {
-		return p, "", nil, fmt.Errorf("invalid statement v3 protected header: must be exact canonical %s", canonicalJWSProtectedHeader)
+	if string(header) != CanonicalJWSProtectedHeader {
+		return p, "", nil, fmt.Errorf("invalid statement v3 protected header: must be exact canonical %s", CanonicalJWSProtectedHeader)
 	}
-	raw, err := decodeCanonicalRawURL("statement v3 payload", parts[1])
+	raw, err := DecodeCanonicalRawURL("statement v3 payload", parts[1])
 	if err != nil {
 		return p, "", nil, err
 	}
@@ -76,12 +76,12 @@ func decodeStatementV3(token string) (JWSStatementPayloadV3, string, []byte, err
 	if !bytes.Equal(raw, canonical) {
 		return JWSStatementPayloadV3{}, "", nil, fmt.Errorf("invalid statement v3 payload: noncanonical JSON")
 	}
-	sig, err := decodeCanonicalRawURL("statement v3 signature", parts[2])
+	sig, err := DecodeCanonicalRawURL("statement v3 signature", parts[2])
 	if err != nil {
 		return JWSStatementPayloadV3{}, "", nil, err
 	}
 	// V=27/28 and low-S are the single v3 encoding of a recoverable signature.
-	// Do not narrow recoverAddress: legacy lanes also accept V=0/1.
+	// Do not narrow RecoverAddress: legacy lanes also accept V=0/1.
 	if len(sig) != 65 || (sig[64] != 27 && sig[64] != 28) {
 		return JWSStatementPayloadV3{}, "", nil, fmt.Errorf("invalid statement v3 signature: expected 65 bytes with V=27/28")
 	}
@@ -121,7 +121,7 @@ func verifyStatementV3(token string, want JWSStatementPayloadV3) (string, JWSSta
 	case p.Binding.StatementKind != replay.SnapshotQueryStatementKind:
 		return "", p, fmt.Errorf("invalid statement v3 statement_kind")
 	}
-	account, err := recoverAddress(keccak256([]byte(input)), sig)
+	account, err := RecoverAddress(Keccak256([]byte(input)), sig)
 	if err != nil {
 		return "", p, fmt.Errorf("statement v3 signature verification failed: %w", err)
 	}

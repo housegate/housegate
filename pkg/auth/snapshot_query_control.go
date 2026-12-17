@@ -76,7 +76,7 @@ func (s *RelaySigner) signSnapshotQueryControlAt(binding SnapshotQueryControlBin
 		Iat:                         iat,
 		SnapshotQueryControlBinding: binding,
 	}
-	return s.signCompactJWS(payload)
+	return s.SignCompactJWS(payload)
 }
 
 // DecodeSnapshotQueryControlPayload verifies only compact-JWS canonical
@@ -104,14 +104,14 @@ func decodeSnapshotQueryControlInto(token string, p any) (string, []byte, error)
 	if len(parts) != 3 {
 		return "", nil, fmt.Errorf("invalid snapshot query control JWS format: expected 3 parts")
 	}
-	header, err := decodeCanonicalRawURL("snapshot query control header", parts[0])
+	header, err := DecodeCanonicalRawURL("snapshot query control header", parts[0])
 	if err != nil {
 		return "", nil, err
 	}
-	if string(header) != canonicalJWSProtectedHeader {
-		return "", nil, fmt.Errorf("invalid snapshot query control protected header: must be exact canonical %s", canonicalJWSProtectedHeader)
+	if string(header) != CanonicalJWSProtectedHeader {
+		return "", nil, fmt.Errorf("invalid snapshot query control protected header: must be exact canonical %s", CanonicalJWSProtectedHeader)
 	}
-	raw, err := decodeCanonicalRawURL("snapshot query control payload", parts[1])
+	raw, err := DecodeCanonicalRawURL("snapshot query control payload", parts[1])
 	if err != nil {
 		return "", nil, err
 	}
@@ -125,7 +125,7 @@ func decodeSnapshotQueryControlInto(token string, p any) (string, []byte, error)
 	if !bytes.Equal(raw, canonical) {
 		return "", nil, fmt.Errorf("invalid snapshot query control payload: noncanonical JSON")
 	}
-	sig, err := decodeCanonicalRawURL("snapshot query control signature", parts[2])
+	sig, err := DecodeCanonicalRawURL("snapshot query control signature", parts[2])
 	if err != nil {
 		return "", nil, err
 	}
@@ -156,7 +156,7 @@ func VerifySnapshotQueryControlSignature(token string, want SnapshotQueryControl
 	if field := SnapshotQueryControlBindingMismatch(p.SnapshotQueryControlBinding, want); field != "" {
 		return "", fmt.Errorf("snapshot query control token binding mismatch on %s", field)
 	}
-	account, err := recoverAddress(keccak256([]byte(input)), sig)
+	account, err := RecoverAddress(Keccak256([]byte(input)), sig)
 	if err != nil {
 		return "", fmt.Errorf("snapshot query control signature verification failed: %w", err)
 	}

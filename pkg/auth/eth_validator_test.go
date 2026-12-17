@@ -30,7 +30,7 @@ func generateTestToken(t *testing.T, privKeyHex string, iat time.Time, qhash str
 
 	signingInput := headerB64 + "." + payloadB64
 
-	hash := keccak256([]byte(signingInput))
+	hash := Keccak256([]byte(signingInput))
 	sig, err := crypto.Sign(hash, privateKey)
 	if err != nil {
 		t.Fatalf("failed to sign: %v", err)

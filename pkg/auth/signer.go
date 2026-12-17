@@ -16,6 +16,26 @@ type Signer interface {
 	SignToken(sql string) (string, error)
 }
 
+// CompactSigner signs a caller-defined JSON payload as a compact JWS in this
+// package's canonical profile (RelaySigner.SignCompactJWS describes the
+// encoding). It is the port through which a package outside auth defines a
+// token lane of its own over a signer's key, so that auth need not know the
+// lane's payload type (internal design doc 2026-12-16-repo-consolidation).
+//
+// An implementation signs what it is given. Whoever holds a CompactSigner can
+// therefore mint a token with any claims for that key, the query and
+// peer-login lanes included; hand it only to code that is trusted with the
+// key.
+type CompactSigner interface {
+	// Address returns the lowercase 0x-prefixed Ethereum address that the
+	// signed tokens recover to.
+	Address() string
+
+	// SignCompactJWS returns the compact serialisation of payload under
+	// CanonicalJWSProtectedHeader. It adds no claim to the payload.
+	SignCompactJWS(payload any) (string, error)
+}
+
 // StatementSignerV2 signs storage-integrity statement tokens (agent side).
 type StatementSignerV2 interface {
 	Address() string
@@ -28,8 +48,11 @@ type StatementValidatorV2 interface {
 	ValidateStatementV2(token string, want JWSStatementPayloadV2) (string, error)
 }
 
-// Compile-time guard: *RelaySigner must satisfy Signer.
-var _ Signer = (*RelaySigner)(nil)
+// Compile-time guards: *RelaySigner must satisfy Signer and CompactSigner.
+var (
+	_ Signer        = (*RelaySigner)(nil)
+	_ CompactSigner = (*RelaySigner)(nil)
+)
 
 // PeerSigner produces peer-relay JWS tokens that authenticate one
 // housegate proxy to another at handshake time.

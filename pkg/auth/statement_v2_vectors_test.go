@@ -58,7 +58,7 @@ func TestGenerateStatementV2Vectors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignStatementV2(other): %v", err)
 	}
-	legacyToken, err := signer.signCompactJWS(JWSPayload{
+	legacyToken, err := signer.SignCompactJWS(JWSPayload{
 		Iat:       statementV2LegacyVectorIat,
 		QueryHash: keccak256Hex([]byte("INSERT INTO db.table FORMAT Native")),
 		Purpose:   QueryPurpose,
