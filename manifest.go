@@ -9,10 +9,10 @@ import (
 
 // The two manifests below are the only place that decides in which order the
 // plugins of a chain run (internal design doc 2026-12-16-repo-consolidation).
-// They name every plugin a chain can have; build.go registers the ones that the
-// configuration asks for, in any order, and plugin.Assemble puts them here. The
-// order is a security property: a guard that runs after the plugin it protects
-// protects nothing. The comments say why a plugin is where it is, and
+// They name every plugin a chain can have; build.go and the modules register the
+// ones that the configuration asks for, in any order, and plugin.Assemble puts
+// them here. The order is a security property: a guard that runs after the plugin
+// it protects protects nothing. The comments say why a plugin is where it is, and
 // TestManifest_SecurityOrderInvariants holds the rules.
 //
 // Adding a plugin: .claude/skills/add-housegate-plugin/SKILL.md.
@@ -120,6 +120,22 @@ var agentManifest = plugin.Manifest{
 	plugin.EventQuerySuccess:             {"sistatement"},
 	plugin.EventQueryComplete:            {"sistatement"},
 	plugin.EventClose:                    {"sistatement"},
+}
+
+// serverModuleSlots and agentModuleSlots are the names that a module may
+// register (Options.Modules). Every other name belongs to core, whether or not
+// this process runs the plugin.
+var (
+	serverModuleSlots = []string{"sireserved", "sipeerguard", "lthash", "sitablestate", "si_ingress"}
+	agentModuleSlots  = []string{"si_read_mode", "sistatement"}
+)
+
+// moduleOptionalEvents are the events that a plugin of a module may leave out
+// although the manifest lists it there. sitablestate has no read to end without
+// the host's replica-read counter. Every other event of a module's plugin is
+// part of what it protects.
+var moduleOptionalEvents = map[string][]plugin.Event{
+	"sitablestate": {plugin.EventQueryComplete, plugin.EventClose},
 }
 
 // ServerManifest returns a copy of the ordered plugin names of a server's

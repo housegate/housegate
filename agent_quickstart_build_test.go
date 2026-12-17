@@ -488,7 +488,8 @@ func TestBuildAgent_ExplicitStateDirOpensTheCounterAtBuild(t *testing.T) {
 // with the same state_dir.
 func wiringOptions(t *testing.T, cfg *config.Config, reg registry.Registry, signer string) (sistatement.Options, string, error) {
 	t.Helper()
-	opts, label, err := agentStatementOptions(cfg, Options{Config: cfg}, reg, signer)
+	host := Options{Config: cfg}
+	opts, label, err := agentStatementOptions(cfg, host, agentChainEnv(host, nil, nil, nil, false), reg, signer)
 	if err == nil && opts.Seq != nil {
 		if cerr := opts.Seq.Close(); cerr != nil {
 			t.Fatal(cerr)
@@ -540,7 +541,8 @@ func TestAgentStatementOptions_Wiring(t *testing.T) {
 		cfg.StorageIntegrity.Agent.NetworkID = "testnet-v2"
 		cfg.StorageIntegrity.Agent.Lanes = "off"
 		cfg.StorageIntegrity.Agent.MaxInflightPerLane = 3
-		opts, _, err := agentStatementOptions(cfg, Options{Config: cfg, StorageIntegrityClientLanes: func() bool { return true }}, network.NewInMemoryNetworkState(), signer)
+		host := Options{Config: cfg, StorageIntegrityClientLanes: func() bool { return true }}
+		opts, _, err := agentStatementOptions(cfg, host, agentChainEnv(host, nil, nil, nil, false), network.NewInMemoryNetworkState(), signer)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -626,6 +628,7 @@ func TestAgentStatementOptions_Wiring(t *testing.T) {
 			}
 		}()
 		cfg := agentSIConfig(t)
+		cfg.Agent.Upstream = "" // a pinned agent never switches
 		opts, _, err := wiringOptions(t, cfg, newDiscoveringState("itest-net"), signer)
 		if err != nil {
 			t.Fatal(err)

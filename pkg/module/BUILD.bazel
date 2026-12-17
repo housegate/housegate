@@ -1,0 +1,27 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "module",
+    srcs = ["module.go"],
+    importpath = "github.com/housegate/housegate/pkg/module",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pkg/auth",
+        "//pkg/chproto",
+        "//pkg/config",
+        "//pkg/plugin",
+        "//pkg/plugins/forward",
+        "//pkg/plugins/rewrite",
+        "//pkg/registry",
+        "//pkg/rewriter",
+    ],
+)
+
+go_test(
+    name = "module_test",
+    srcs = ["module_test.go"],
+    deps = [
+        ":module",
+        "//pkg/rewriter",
+    ],
+)

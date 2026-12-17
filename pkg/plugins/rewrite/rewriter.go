@@ -109,8 +109,8 @@ type Plugin struct {
 	// echo gate for every Rewriter implementation, including custom factories.
 	RequiredStorageIntegrityContractVersion pb.StorageIntegrityContractVersion
 
-	// Extension is optional. buildServer sets the storage-integrity extension
-	// exactly when storage_integrity.enabled: OnQuery then takes one table
+	// Extension is optional. The storage-integrity module contributes its
+	// extension exactly when storage_integrity.enabled: OnQuery then takes one table
 	// snapshot per query, and OnException scrubs protocol-owned names from
 	// upstream Exception text. Nil does neither.
 	Extension QueryExtension

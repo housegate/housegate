@@ -7,9 +7,9 @@ import (
 	"math/rand"
 	"net"
 	"os"
-	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +28,7 @@ import (
 	"github.com/housegate/housegate/pkg/endpointtls"
 	"github.com/housegate/housegate/pkg/ffifetch"
 	"github.com/housegate/housegate/pkg/log"
+	"github.com/housegate/housegate/pkg/module"
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/plugins/agent"
@@ -37,18 +38,12 @@ import (
 	"github.com/housegate/housegate/pkg/plugins/credential"
 	"github.com/housegate/housegate/pkg/plugins/forward"
 	indexingusage "github.com/housegate/housegate/pkg/plugins/indexing_usage"
-	lthashplugin "github.com/housegate/housegate/pkg/plugins/lthash"
 	"github.com/housegate/housegate/pkg/plugins/materialize"
 	metricsplugin "github.com/housegate/housegate/pkg/plugins/metrics"
 	"github.com/housegate/housegate/pkg/plugins/querysettings"
 	"github.com/housegate/housegate/pkg/plugins/rewrite"
 	routeplugin "github.com/housegate/housegate/pkg/plugins/route"
 	"github.com/housegate/housegate/pkg/plugins/sessionstate"
-	"github.com/housegate/housegate/pkg/plugins/sipeerguard"
-	"github.com/housegate/housegate/pkg/plugins/sireserved"
-	"github.com/housegate/housegate/pkg/plugins/sistatement"
-	"github.com/housegate/housegate/pkg/plugins/sitablestate"
-	"github.com/housegate/housegate/pkg/plugins/storageintegrity"
 	"github.com/housegate/housegate/pkg/plugins/tablerefguard"
 	"github.com/housegate/housegate/pkg/plugins/usage"
 	"github.com/housegate/housegate/pkg/proxy"
@@ -56,12 +51,10 @@ import (
 	"github.com/housegate/housegate/pkg/replicationproxy"
 	"github.com/housegate/housegate/pkg/reservedns"
 	"github.com/housegate/housegate/pkg/rewriter"
-	"github.com/housegate/housegate/pkg/siauth"
 	"github.com/housegate/housegate/pkg/sinetwork"
 	"github.com/housegate/housegate/pkg/sirewrite"
 	"github.com/housegate/housegate/pkg/sitable"
 	"github.com/housegate/housegate/pkg/sqlmeta"
-	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -112,14 +105,13 @@ func routeRelaySigner(injected auth.Signer, relaySigner auth.Signer, peerSigner 
 // addendum on top of the upstream dial the handshake waits for.
 const clientHandshakeGrace = 30 * time.Second
 
-// setRefusalHooks gives srv the storage-integrity refusal hooks. Every
-// proxy.Server built here needs them, whether or not its process enables
-// storage integrity: without them the server closes the session on each late
-// ingress refusal and never marks a refusal of a signed statement unspent, and
-// reports neither.
-func setRefusalHooks(srv *proxy.Server) {
-	srv.KeepsSessionOnException = sicore.KeepsSessionOnIngressRefusal
-	srv.MarkPreInputRefusal = sicore.MarkUnspentIfSigned
+// setRefusalHooks gives srv the refusal hooks of the modules. Every proxy.Server
+// built here needs them, whether or not its process enables storage integrity:
+// without them the server closes the session on each late ingress refusal and
+// never marks a refusal of a signed statement unspent, and reports neither.
+func setRefusalHooks(srv *proxy.Server, keepsSession func(*chproto.Exception) bool, mark func(*chproto.Query, error) error) {
+	srv.KeepsSessionOnException = keepsSession
+	srv.MarkPreInputRefusal = mark
 }
 
 // clientConnLimits bounds every client connection of a listener: idle_timeout
@@ -510,6 +502,8 @@ type builtServer struct {
 	// metrics Collector (nil when collection is disabled or in agent mode).
 	// Exposed to hosts via Proxy.MetricsRegistry().
 	metricsRegistry *prometheus.Registry
+	// grantsChecker is the upstream grants check that preServe runs, or nil.
+	grantsChecker *chgrants.Checker
 }
 
 // buildServer assembles the full server-mode plugin chain and a
@@ -517,12 +511,17 @@ type builtServer struct {
 // the proxy's request-path; the cmd binary and any library host both
 // reach the same chain through this function.
 //
-// It registers the plugins that the configuration asks for; serverManifest
-// decides the order in which they run.
+// It registers the core plugins that the configuration asks for, and the modules
+// contribute theirs (package module); serverManifest decides the order in which
+// they run.
 //
 // opts.Config must be non-nil; New validates this before calling.
 func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 	cfg := opts.Config
+	mods, err := buildModules(opts, nil)
+	if err != nil {
+		return nil, err
+	}
 
 	// Resolve every dep — opts override > built-from-config.
 	var teardownStack []func()
@@ -651,23 +650,9 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		opts.CommitGateObservers...,
 	)
 
-	siReadState := opts.StorageIntegrityReadState
-	if isNilInterface(siReadState) {
-		siReadState = nil
-	}
-	siState, siStatic, err := resolveStorageIntegrityTableState(opts, reg)
+	modules, siOptions, err := beginServerModules(mods, module.ServerEnv{Config: cfg, NetworkState: reg, IndexerAddress: indexerAddr})
 	if err != nil {
 		return nil, err
-	}
-	siOptions := storageIntegrityRewriterOptions(cfg, siReadState, siState)
-	if siOptions.DefaultReadMode == rewriter.ReadModeUnsafeLatest && siReadState == nil {
-		return nil, fmt.Errorf("storage_integrity.read.default_mode unsafe_latest requires Options.StorageIntegrityReadState (co-located SNode promotion journal); reference binaries can only serve safe reads")
-	}
-	if siOptions.Enabled && siReadState == nil {
-		log.Warn("storage_integrity: no read-state port wired; unsafe_latest reads will be refused")
-	}
-	if warning := storageIntegrityInternalListenWarning(cfg); warning != "" {
-		log.Warnw(warning, "internal_listen", cfg.InternalListen)
 	}
 
 	// A typed-nil injected factory counts as no injection (review L6), so the
@@ -700,11 +685,10 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		return nil, fmt.Errorf("storage_integrity.enabled requires an available SQL rewriter; refusing fail-open startup")
 	}
 	// refuseStartup returns err and closes what has been built so far — the
-	// rewriter factory, the cluster manager and the runtime consumer, as far as
-	// this build made them (the host owns an injected one, which is never in
+	// rewriter factory, the cluster manager and what the modules opened, as far
+	// as this build made them (the host owns an injected one, which is never in
 	// the stack) — so a library host that retries New does not accumulate gRPC
-	// connections or loaded engines. The rewriter probes and the chain assembly
-	// use it.
+	// connections or loaded engines. Every error from here on uses it.
 	refuseStartup := func(err error) (*builtServer, error) {
 		for i := len(teardownStack) - 1; i >= 0; i-- {
 			teardownStack[i]()
@@ -751,7 +735,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		if err != nil {
 			return refuseStartup(err)
 		}
-		log.Infow("storage-integrity rewriter build verified", "table_state", storageIntegrityTableStateLabel(siStatic))
+		log.Info("storage-integrity rewriter build verified")
 	}
 	// Only after every startup probe passed: the series names the engine
 	// that serves, fixed for the process lifetime.
@@ -773,7 +757,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 	} else {
 		m, err := buildClusterManager(cfg)
 		if err != nil {
-			return nil, err
+			return refuseStartup(err)
 		}
 		if m != nil {
 			libCluster = m
@@ -799,7 +783,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 	} else if cfg.CredentialReplaceEnabled && cfg.CkhManagerConfigPath != "" {
 		cp, err := credentials.LoadCkhManagerYAMLProvider(cfg.CkhManagerConfigPath)
 		if err != nil {
-			return nil, fmt.Errorf("load credential provider: %w", err)
+			return refuseStartup(fmt.Errorf("load credential provider: %w", err))
 		}
 		credProvider = cp
 		// Same caller-injected guard as SetClusterManager above: only wire
@@ -859,7 +843,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		var err error
 		concurrencyRedis, err = rf.get(cfg.ConcurrencyLimit.RedisAddr)
 		if err != nil {
-			return nil, fmt.Errorf("concurrency limiter redis: %w", err)
+			return refuseStartup(fmt.Errorf("concurrency limiter redis: %w", err))
 		}
 	}
 
@@ -873,30 +857,6 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		}},
 		{Name: "auth", Plugin: &authplugin.Plugin{Validator: validator, Access: reg}, Events: []plugin.Event{plugin.EventQuery}},
 		{Name: "usage", Plugin: &usage.Plugin{Client: usageClient}, Events: []plugin.Event{plugin.EventQuery}},
-	}
-	if siOptions.Enabled {
-		regs = append(regs, plugin.Registration{Name: "sireserved", Plugin: &sireserved.Plugin{
-			ReservedDatabases:   reservedns.Databases(),
-			ReservedRowIDColumn: rewriter.DefaultReservedRowIDColumn,
-		}, Events: []plugin.Event{plugin.EventQuery}})
-		log.Info("storage-integrity reserved-name guard enabled")
-	}
-	// Spec 2026-10-09 §6.3: on the SI host, a peer-trusted read that names the
-	// ordinary physical table of a governed table fails loudly instead of
-	// reading the empty table. Without a physical database no such table can
-	// exist.
-	if siOptions.Enabled {
-		if physical := cfg.Rewriter.PhysicalDatabase; physical != "" {
-			regs = append(regs, plugin.Registration{
-				Name:   "sipeerguard",
-				Plugin: &sipeerguard.Plugin{PhysicalDatabase: physical, TableState: siState},
-				Events: []plugin.Event{plugin.EventQuery},
-			})
-			log.Infow("storage-integrity peer guard enabled", "physical_database", physical)
-		} else {
-			log.Infow("storage-integrity peer guard off: rewriter.physical_database is empty, so no ordinary physical SI table can exist",
-				"physical_database", physical)
-		}
 	}
 	// Spec 2026-09-26 T9: the lexical table-reference guard runs on ordinary
 	// sessions on every server that forwards to ClickHouse, whether or not a
@@ -955,15 +915,6 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		)
 	}
 
-	if cfg.LtHash.Enabled {
-		regs = append(regs, plugin.Registration{
-			Name:   "lthash",
-			Plugin: lthashplugin.New(lthashplugin.DefaultRegistry),
-			Events: []plugin.Event{plugin.EventQuery, plugin.EventData, plugin.EventQueryComplete, plugin.EventClose},
-		})
-		log.Infow("lthash commitment plugin enabled (MVP)")
-	}
-
 	regs = append(regs, plugin.Registration{
 		Name:   "sessionstate",
 		Plugin: &sessionstate.Plugin{Config: cfg.State, PhysicalDatabase: cfg.Rewriter.PhysicalDatabase},
@@ -999,6 +950,15 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		}
 	}
 
+	contributed, err := contributeServer(modules, pushTeardown)
+	if err != nil {
+		return refuseStartup(err)
+	}
+	if err := requireServerPlugins(cfg, siOptions, contributed.Plugins); err != nil {
+		return refuseStartup(err)
+	}
+	regs = append(regs, contributed.Plugins...)
+
 	forwardPlug := &forward.Plugin{
 		Topology:         reg,
 		Databases:        reg,
@@ -1010,11 +970,9 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		PhysicalDatabase: cfg.Rewriter.PhysicalDatabase,
 		EndpointTLS:      peerTLS,
 		DialTimeout:      cfg.DialTimeout.Duration,
-	}
-	if siOptions.Enabled {
 		// Spec 2026-10-14 §11: a hello or USE of a database this host serves
 		// from its member's copy stays local.
-		forwardPlug.LocalServing = sitable.Serving{State: siState}
+		LocalServing: contributed.LocalServing,
 	}
 	regs = append(regs, plugin.Registration{Name: "forward", Plugin: forwardPlug, Events: []plugin.Event{
 		plugin.EventHello, plugin.EventQuery,
@@ -1036,141 +994,14 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 			PhysicalDatabase:      physicalDB,
 			Observer:              obs,
 			FailOpenOnUnavailable: cfg.Rewriter.FailOpenOnUnavailable && !siOptions.Enabled,
+			Extension:             contributed.RewriteExtension,
 		}
 		if siOptions.Enabled {
 			rewritePlug.RequiredStorageIntegrityContractVersion = rewriter.StorageIntegrityContractV2
-			rewritePlug.Extension = sirewrite.NewQueryExtension(siState)
 		}
 		regs = append(regs, plugin.Registration{Name: "rewrite", Plugin: rewritePlug, Events: []plugin.Event{
 			plugin.EventConn, plugin.EventHello, plugin.EventQuery, plugin.EventException, plugin.EventClose,
 		}})
-	}
-
-	// With the host's replica-read counter, sitablestate also admits each read
-	// only before the host's fence and checks it against the current snapshot of
-	// the state rewrite took the query's snapshot from, and ends it when the
-	// query completes or its session closes (spec 2026-10-14 §11). Without the
-	// counter there is no read to end.
-	if siOptions.Enabled {
-		gate := &sitablestate.Plugin{ReplicaReads: opts.StorageIntegrityReplicaReads}
-		events := []plugin.Event{plugin.EventQuery}
-		if opts.StorageIntegrityReplicaReads != nil {
-			gate.TableState = siState
-			events = append(events, plugin.EventQueryComplete, plugin.EventClose)
-		}
-		regs = append(regs, plugin.Registration{Name: "sitablestate", Plugin: gate, Events: events})
-		log.Infow("storage-integrity table-state gate enabled", "table_state", storageIntegrityTableStateLabel(siStatic))
-	}
-
-	var storageIntegrityMergeGuard *StorageIntegrityMergeSupervisor
-	var storageIntegrityRuntime *StorageIntegrityIngress
-	if cfg.StorageIntegrity.Ingress.Enabled {
-		// Spec 2026-10-09 D17: writes are open to every database writer, so the
-		// ingress cannot start without the host's contract predicate — whether
-		// or not an allowlist is configured. It is resolved before the runtime
-		// consumer is built, so a refusal tears nothing down.
-		ingressWriters, ok := reg.(registry.WriterAccess)
-		if !ok || isNilInterface(ingressWriters) {
-			return nil, errors.New("storage_integrity.ingress requires a registry that implements WriterAccess (contract isDatabaseWriter)")
-		}
-		admissionConsumer := opts.StorageIntegrityAdmissionConsumer
-		if cfg.StorageIntegrity.Runtime.Enabled {
-			if admissionConsumer != nil {
-				return nil, fmt.Errorf("storage_integrity.runtime.enabled cannot be combined with StorageIntegrityAdmissionConsumer")
-			}
-			consumer, guard, err := buildStorageIntegrityRuntimeConsumer(cfg.StorageIntegrity.Runtime, siState, siStatic, opts.StorageIntegrityRuntime)
-			if err != nil {
-				return nil, err
-			}
-			if !isNilInterface(opts.StorageIntegrityWriteMeter) {
-				consumer.SetWriteMeter(opts.StorageIntegrityWriteMeter)
-			}
-			consumer.SetAccountBudgetRetryAfter(cfg.StorageIntegrity.Ingress.AccountBudgetRetryAfter.Duration)
-			admissionConsumer = consumer
-			storageIntegrityMergeGuard = guard
-			storageIntegrityRuntime = consumer
-			pushTeardown(consumer.Close)
-		}
-		if admissionConsumer == nil {
-			return nil, fmt.Errorf("storage_integrity.ingress admission consumer is required when enabled")
-		}
-		ingressCfg := cfg.StorageIntegrity.Ingress
-		// With storage integrity enabled the ingress reads each query's
-		// snapshot; the declared-schema loader serves only the disabled case,
-		// where a rewriter marks the table SI on its own.
-		var ingressSchemas sinetwork.TableSchemas
-		if !siOptions.Enabled {
-			ingressSchemas, err = resolveTableSchemas(opts, reg, "storage_integrity.ingress")
-			if err != nil {
-				return nil, err
-			}
-		}
-		// The indexer address belongs here as much as it does on the
-		// ordinary auth path. The agent sidecar in front of a co-located
-		// indexer runs with -agent-driver and marks every query it signs
-		// with SQL_sentio_driver, and that traffic is exactly what this
-		// ingress admits. Built with an empty address, the validator
-		// refuses the marker outright and the signed INSERT never reaches
-		// the lane.
-		//
-		// Platform operators stay unset deliberately: the ingress is not an
-		// operator surface, so an operator-marked statement is refused
-		// rather than admitted on an allow-list this config does not carry.
-		ingressValidator := auth.NewEthValidator(
-			ingressCfg.AllowedAddresses,
-			ingressCfg.MaxTokenAge.Duration,
-			true,
-			false,
-			indexerAddr,
-			nil,
-		)
-		quotaCfg := ingressCfg.AccountQuota
-		accountQuota, err := storageintegrity.NewAccountQuota(storageintegrity.AccountQuotaConfig{
-			Mode:                storageintegrity.AccountQuotaMode(quotaCfg.Mode),
-			StatementsPerSecond: quotaCfg.StatementsPerSecond,
-			StatementBurst:      float64(quotaCfg.StatementBurst),
-			BytesPerSecond:      float64(quotaCfg.BytesPerSecond),
-			ByteBurst:           float64(quotaCfg.ByteBurst),
-		})
-		if err != nil {
-			return nil, fmt.Errorf("storage_integrity.ingress.account_quota: %w", err)
-		}
-		storageIntegrityIngress := storageintegrity.New(storageintegrity.Config{
-			Enabled:           true,
-			AuthValidator:     siauth.NewValidator(ingressValidator),
-			Purpose:           auth.QueryPurpose,
-			RequestTimeout:    ingressCfg.RequestTimeout.Duration,
-			MaxPayloadBytes:   ingressCfg.MaxPayloadBytes,
-			AdmissionConsumer: admissionConsumer,
-			TableSchemas:      ingressSchemas,
-			NetworkID:         ingressCfg.NetworkID,
-			// Enabled: sitablestate already refuses a query without its
-			// snapshot; the ingress refuses too rather than trust the order.
-			RequireTableSnapshot: siOptions.Enabled,
-			Writers:              ingressWriters,
-			Operators:            reg,
-			DeniedAddresses:      ingressCfg.DeniedAddresses,
-			AllowedAddresses:     ingressCfg.AllowedAddresses,
-			ClientLanesEnabled:   opts.StorageIntegrityClientLanes,
-			AccountQuota:         accountQuota,
-		})
-		regs = append(regs, plugin.Registration{Name: "si_ingress", Plugin: storageIntegrityIngress, Events: []plugin.Event{
-			plugin.EventQuery, plugin.EventStrictData, plugin.EventQueryInputCompleteStrict,
-			plugin.EventQueryInputComplete, plugin.EventQueryAbort, plugin.EventClose,
-		}})
-		log.Infow("storage_integrity ingress enabled",
-			"network_id", ingressCfg.NetworkID,
-			"requires_table_snapshot", storageIntegrityIngress.RequiresTableSnapshot(),
-			"declared_schema_source", storageIntegrityIngress.ResolvesDeclaredSchemas(),
-			"allowed_addresses", len(ingressCfg.AllowedAddresses),
-			"denied_addresses", len(ingressCfg.DeniedAddresses),
-			"max_token_age", ingressCfg.MaxTokenAge.Duration,
-			"request_timeout", ingressCfg.RequestTimeout.Duration,
-			"max_payload_bytes", ingressCfg.MaxPayloadBytes,
-			"runtime_enabled", cfg.StorageIntegrity.Runtime.Enabled,
-			"client_lanes_port", opts.StorageIntegrityClientLanes != nil,
-			"account_quota_mode", accountQuota.Mode(),
-		)
 	}
 
 	if len(opts.CommitGateObservers) > 0 {
@@ -1265,7 +1096,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 	srv := proxy.NewServerWithObserver(chain, dialer, obs)
 	srv.ShutdownTimeout = cfg.ShutdownTimeout.Duration
 	srv.Limits = clientConnLimits(cfg)
-	setRefusalHooks(srv)
+	setRefusalHooks(srv, contributed.KeepsSessionOnException, contributed.MarkPreInputRefusal)
 
 	listeners := []serverListener{
 		{Runner: &proxyServerRunner{server: srv}, ListenAddr: cfg.Listen, Label: "external"},
@@ -1275,7 +1106,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		internalSrv := proxy.NewServerWithObserver(chain, dialer, obs)
 		internalSrv.ShutdownTimeout = cfg.ShutdownTimeout.Duration
 		internalSrv.Limits = clientConnLimits(cfg)
-		setRefusalHooks(internalSrv)
+		setRefusalHooks(internalSrv, contributed.KeepsSessionOnException, contributed.MarkPreInputRefusal)
 		// The internal port is for peer housegates only, but reaching it
 		// proves nothing: only the listener is marked here, and
 		// credential.Plugin refuses any hello on it that is not a valid
@@ -1296,7 +1127,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 			DialTimeout: cfg.ReplicationProxy.Keeper.DialTimeout.Duration,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("build replication keeper listener: %w", err)
+			return refuseStartup(fmt.Errorf("build replication keeper listener: %w", err))
 		}
 		listeners = append(listeners, serverListener{
 			Runner:     serveFuncRunner{serve: keeperSrv.Serve},
@@ -1308,11 +1139,11 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 	if cfg.ReplicationProxy.Interserver.Enabled {
 		interserverPeerAuth, err := buildReplicationInterserverPeerAuth(cfg, peerSigner, peerValidator)
 		if err != nil {
-			return nil, err
+			return refuseStartup(err)
 		}
 		interserverRoutes, err := buildReplicationInterserverRoutes(cfg.ReplicationProxy.Interserver.Routes)
 		if err != nil {
-			return nil, err
+			return refuseStartup(err)
 		}
 		interserverSrv, err := replicationproxy.NewInterserverServer(replicationproxy.InterserverOptions{
 			SelfIndexerID: selfIndexerID,
@@ -1324,7 +1155,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 			WriteTimeout:  cfg.ReplicationProxy.Interserver.WriteTimeout.Duration,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("build replication interserver listener: %w", err)
+			return refuseStartup(fmt.Errorf("build replication interserver listener: %w", err))
 		}
 		listeners = append(listeners, serverListener{
 			Runner:     serveFuncRunner{serve: interserverSrv.Serve},
@@ -1343,17 +1174,15 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 
 	// Upstream grants check (housegate/housegate#341): at startup in
 	// preServe, then every chgrants.RecheckInterval until the run ctx ends.
-	grantsChecker := buildGrantsChecker(cfg, credProvider, !isNilInterface(opts.Cluster))
+	grantsChecker := buildGrantsChecker(cfg, credProvider, !isNilInterface(opts.Cluster), contributed.GrantsReadOnlyDatabases)
 
 	return &builtServer{
 		listeners:       listeners,
 		metricsRegistry: metricsRegistry,
+		grantsChecker:   grantsChecker,
 		preServe: func(ctx context.Context) error {
-			if err := startStorageIntegrityRuntime(ctx, storageIntegrityRuntime, storageIntegrityMergeGuard, siStatic != nil, opts.StorageIntegrityRuntime.RecoveryGate); err != nil {
+			if err := contributed.PreServe(ctx); err != nil {
 				return err
-			}
-			if storageIntegrityMergeGuard != nil {
-				log.Info("storage_integrity merge guard asserted")
 			}
 			if libCluster != nil {
 				libCluster.Start(ctx)
@@ -1437,32 +1266,27 @@ func buildAgentWithMaterializerBuilder(
 	rf *redisFactory,
 	materializerBuilder func(*config.Config) (rewriter.Materializer, error),
 ) (*builtServer, error) {
-	return buildAgentWithBuilders(opts, rf, materializerBuilder,
-		func(dial func(context.Context, string) (net.Conn, error), signer auth.Signer) inlineValuesEvaluator {
-			return sistatement.NewUpstreamValuesEvaluator(dial, signer)
-		})
-}
-
-type inlineValuesEvaluator interface {
-	sistatement.ValuesEvaluator
-	Close() error
+	return buildAgentWithBuilders(opts, rf, materializerBuilder, newUpstreamValuesEvaluator)
 }
 
 func buildAgentWithBuilders(
 	opts Options,
 	rf *redisFactory,
 	materializerBuilder func(*config.Config) (rewriter.Materializer, error),
-	evaluatorBuilder func(func(context.Context, string) (net.Conn, error), auth.Signer) inlineValuesEvaluator,
+	evaluatorBuilder inlineValuesEvaluatorBuilder,
 ) (*builtServer, error) {
 	cfg := opts.Config
+	mods, err := buildModules(opts, evaluatorBuilder)
+	if err != nil {
+		return nil, err
+	}
 	upstreamTLS, err := agentUpstreamTLS(cfg, agentTopology(opts, rf, nil))
 	if err != nil {
 		return nil, err
 	}
-	// Config.Validate already enforces these; the same rule runs here so a host
-	// that constructs the agent directly gets the identical startup refusal.
-	if prereq := errors.Join(cfg.StorageIntegrity.Agent.InlineValuesPrerequisiteErrors(cfg.Materialize.Enabled)...); prereq != nil {
-		return nil, prereq
+	modules, err := beginAgentModules(mods, module.AgentEnv{Config: cfg})
+	if err != nil {
+		return nil, err
 	}
 
 	var signer auth.Signer
@@ -1483,27 +1307,26 @@ func buildAgentWithBuilders(
 			plugin.EventConn, plugin.EventHandshakeComplete, plugin.EventQuery, plugin.EventException,
 		}},
 	}
+	// teardown closes the materializer and then what the modules opened, the
+	// last module first: on a failed build and when the agent stops.
 	var materializerClose func()
-	var evaluatorClose func()
-	// siClose releases the client_seq counter's flock: on a failed build and
-	// at teardown, so a same-process rebuild can reopen it.
-	var siClose func()
-	buildSucceeded := false
-	defer func() {
-		if buildSucceeded {
-			return
-		}
+	var moduleTeardowns []func()
+	teardown := func() {
 		if materializerClose != nil {
 			materializerClose()
 		}
-		if evaluatorClose != nil {
-			evaluatorClose()
+		for _, release := range slices.Backward(moduleTeardowns) {
+			release()
 		}
-		if siClose != nil {
-			siClose()
+	}
+	buildSucceeded := false
+	defer func() {
+		if !buildSucceeded {
+			teardown()
 		}
 	}()
-	inlineEnabled := cfg.StorageIntegrity.Agent.InlineValues.Enabled
+	var materializePlug *materialize.Plugin
+	materializerDegraded := false
 	if cfg.Materialize.Enabled {
 		m, err := materializerBuilder(cfg)
 		switch {
@@ -1513,7 +1336,7 @@ func buildAgentWithBuilders(
 			// server's actionable refusal.
 			log.Warnw("agent: native engine unavailable; inline INSERT ... VALUES is disabled (streaming FORMAT inserts keep working)",
 				"release", cfg.Materialize.NativeLibraryRelease, "err", err)
-			inlineEnabled = false
+			materializerDegraded = true
 		case err != nil:
 			return nil, fmt.Errorf("materialize: %w", err) // startup fail-fast
 		default:
@@ -1521,15 +1344,8 @@ func buildAgentWithBuilders(
 			// Random-pool size (cfg.Materialize.RandomPoolSize) is applied
 			// materializer-side in buildMaterializer, not on the plugin —
 			// don't re-add a PoolSize field here.
-			mp := &materialize.Plugin{Materializer: m, Observer: obs}
-			if cfg.Materialize.Implicit {
-				// The quickstart enabled it for the inline VALUES lane only:
-				// leave every other statement, SELECT and INSERT ... SELECT
-				// included, with its per-row non-deterministic values (final
-				// review I3). An explicit materialize.enabled rewrites all.
-				mp.Scope = sistatement.IsInlineValuesCandidate
-			}
-			regs = append(regs, plugin.Registration{Name: "materialize", Plugin: mp, Events: []plugin.Event{plugin.EventQuery}})
+			materializePlug = &materialize.Plugin{Materializer: m, Observer: obs}
+			regs = append(regs, plugin.Registration{Name: "materialize", Plugin: materializePlug, Events: []plugin.Event{plugin.EventQuery}})
 			scope := "every query"
 			if cfg.Materialize.Implicit {
 				scope = "inline VALUES INSERTs"
@@ -1538,18 +1354,12 @@ func buildAgentWithBuilders(
 				"implicit", cfg.Materialize.Implicit, "scope", scope)
 		}
 	}
-	// Read-mode injection is independent of the SI statement lane (F20): it
-	// only adds the owned setting to SELECT/WITH statements that lack one.
-	if mode := cfg.StorageIntegrity.Agent.ReadMode; mode != "" {
-		regs = append(regs, plugin.Registration{
-			Name:   "si_read_mode",
-			Plugin: &sistatement.ReadModeInjector{Mode: mode},
-			Events: []plugin.Event{plugin.EventQuery},
-		})
-		log.Infow("agent read mode injected on SELECTs", "read_mode", mode)
-	}
 	agentPlug := &agent.Plugin{Signer: signer, Observer: obs, Owner: cfg.Agent.Owner, IsDriver: cfg.Agent.Driver}
-	agentEvents := []plugin.Event{plugin.EventQuery}
+	regs = append(regs,
+		plugin.Registration{Name: "agent", Plugin: agentPlug, Events: []plugin.Event{plugin.EventQuery}},
+		// Joins the chain only when a module enlists it.
+		plugin.Registration{Name: "sessionstate", Plugin: &sessionstate.Plugin{}},
+	)
 
 	// Construct the session selector once, before constructing inline evaluation.
 	// Selection remains per session; a helper reconnects to that selected endpoint.
@@ -1562,87 +1372,30 @@ func buildAgentWithBuilders(
 		return nil, err
 	}
 
-	// The statement id is not final when OnQuery mints SQL_x_auth_token: the SI
-	// plugin reserves client_seq and writes the statement id only at the
-	// strict input-complete boundary (spec 2026-10-09 D16), and the auth token
-	// does not bind the query id. Deferred payload collection can outlive the
-	// auth token's max age, so the same agentPlug instance also refreshes that
-	// token at the strict input-complete boundary. siPlug also joins the
-	// exception chain to recycle a seq the server proved unspent.
-	if cfg.StorageIntegrity.Agent.Enabled {
-		stmtSigner, err := siauth.StatementSignerFor(signer)
-		if err != nil {
-			return nil, fmt.Errorf("storage_integrity.agent: %w", err)
-		}
-		var reg registry.Registry
-		if opts.StorageIntegrityTableSchemas == nil {
-			var err error
-			reg, err = agentNetworkState(opts, rf)
-			if err != nil {
-				return nil, fmt.Errorf("storage_integrity.agent: %w", err)
-			}
-		}
-		siOpts, stateLabel, err := agentStatementOptions(cfg, opts, reg, signer.Address())
-		if err != nil {
-			return nil, err
-		}
-		if seq := siOpts.Seq; seq != nil {
-			// Released on every build error until the plugin owns it.
-			siClose = func() { _ = seq.Close() }
-		}
-		inlineCfg := cfg.StorageIntegrity.Agent.InlineValues
-		var evaluator sistatement.ValuesEvaluator
-		if inlineEnabled {
-			if dialer == nil {
-				return nil, fmt.Errorf("storage_integrity.agent.inline_values requires an upstream dialer")
-			}
-			up := evaluatorBuilder(func(ctx context.Context, address string) (net.Conn, error) {
-				// Never invoke the per-session selector here: the request carries
-				// the exact endpoint selected by this query's current session.
-				codec, err := dialEndpoint(ctx, address, cfg.DialTimeout.Duration, upstreamTLS)
-				if err != nil {
-					return nil, err
-				}
-				return codec.Conn().(net.Conn), nil
-			}, signer)
-			if up != nil {
-				evaluator = up
-				evaluatorClose = func() { _ = up.Close() }
-			}
-			log.Infow("storage_integrity agent inline VALUES enabled",
-				"evaluation_timeout", inlineCfg.EvaluationTimeout.Duration, "max_rows", inlineCfg.MaxRows)
-		}
-		siOpts.Signer = stmtSigner
-		siOpts.Evaluator = evaluator
-		siOpts.InlineValues.Enabled = inlineEnabled
-		siOpts.Observer = sistatement.Metrics{}
-		siPlug, err := sistatement.New(siOpts)
-		if err != nil {
-			return nil, fmt.Errorf("storage_integrity.agent: %w", err)
-		}
-		// The plugin owns the eager counter and every counter its lazy opener
-		// hands out.
-		siClose = func() { _ = siPlug.Close() }
-		agentEvents = append(agentEvents, plugin.EventQueryInputCompleteStrict)
-		regs = append(regs,
-			plugin.Registration{Name: "sessionstate", Plugin: &sessionstate.Plugin{}, Events: []plugin.Event{plugin.EventHello}},
-			plugin.Registration{Name: "sistatement", Plugin: siPlug, Events: []plugin.Event{
-				plugin.EventHandshakeComplete, plugin.EventQuery, plugin.EventStrictData, plugin.EventException,
-				plugin.EventQueryInputCompleteStrict, plugin.EventQueryAbort, plugin.EventQuerySuccess,
-				plugin.EventQueryComplete, plugin.EventClose,
-			}},
-		)
-		log.Infow("storage_integrity agent statement plugin enabled",
-			"network_id", cfg.StorageIntegrity.Agent.NetworkID,
-			"discovery", siOpts.Discovery != nil,
-			"state_dir", stateLabel,
-			"lanes", agentLanesLabel(cfg.StorageIntegrity.Agent.Lanes),
-			"max_inflight_per_lane", siOpts.MaxInflightPerLane,
-			"writer_precheck", siOpts.WriterPrecheck,
-			"upstream_switch", siOpts.Hosting != nil && !siOpts.PinnedUpstream,
-			"max_payload_bytes", cfg.StorageIntegrity.Agent.MaxPayloadBytes)
+	contributed, err := contributeAgent(modules, agentChainEnv(opts, rf, signer, upstreamTLS, materializerDegraded), regs, func(release func()) { moduleTeardowns = append(moduleTeardowns, release) })
+	if err != nil {
+		return nil, err
 	}
-	regs = append(regs, plugin.Registration{Name: "agent", Plugin: agentPlug, Events: agentEvents})
+	if err := requireAgentPlugins(cfg, contributed.Plugins); err != nil {
+		return nil, err
+	}
+	if contributed.UpstreamFailover != nil && cfg.Agent.Upstream != "" {
+		return nil, errors.New("a module sets UpstreamFailover, but agent.upstream pins the agent to one upstream")
+	}
+	if materializePlug != nil && cfg.Materialize.Implicit {
+		// The quickstart enabled it for the inline VALUES lane only: leave
+		// every other statement, SELECT and INSERT ... SELECT included, with
+		// its per-row non-deterministic values (final review I3). An explicit
+		// materialize.enabled rewrites all.
+		if contributed.MaterializeScope == nil {
+			return nil, errors.New("materialize: an implicit materializer needs a module that sets MaterializeScope; without one it would rewrite every statement")
+		}
+		materializePlug.Scope = contributed.MaterializeScope
+	}
+	regs = slices.DeleteFunc(regs, func(reg plugin.Registration) bool {
+		return reg.Name == "sessionstate" && len(reg.Events) == 0
+	})
+	regs = append(regs, contributed.Plugins...)
 
 	chain, err := plugin.Assemble(agentManifest, regs)
 	if err != nil {
@@ -1652,18 +1405,12 @@ func buildAgentWithBuilders(
 	srv := proxy.NewServerWithObserver(chain, dialer, obs)
 	srv.ShutdownTimeout = cfg.ShutdownTimeout.Duration
 	srv.Limits = clientConnLimits(cfg)
-	setRefusalHooks(srv)
-	failover, err := buildAgentReplicaFailover(opts, rf)
-	if err != nil {
-		return nil, err
-	}
-	if failover != nil {
-		srv.UpstreamFailover = failover
+	setRefusalHooks(srv, contributed.KeepsSessionOnException, contributed.MarkPreInputRefusal)
+	if contributed.UpstreamFailover != nil {
+		srv.UpstreamFailover = contributed.UpstreamFailover
 		// Failover runs only without a pinned upstream, so its candidates
 		// are advertised addresses dialed like every discovered upstream.
 		srv.FailoverTLS = upstreamTLS
-		log.Infow("agent replica read failover enabled: a read its owner refuses as quarantined, or a session whose owner cannot be reached, moves to a host serving the owner's copy",
-			"network_state_source", cfg.NetworkState.Source)
 	}
 
 	built := &builtServer{
@@ -1671,20 +1418,28 @@ func buildAgentWithBuilders(
 			{Runner: &proxyServerRunner{server: srv}, ListenAddr: cfg.Listen, Label: "agent"},
 		},
 		preServe: func(context.Context) error { return nil },
-		teardown: func() {
-			if materializerClose != nil {
-				materializerClose()
-			}
-			if evaluatorClose != nil {
-				evaluatorClose()
-			}
-			if siClose != nil {
-				siClose()
-			}
-		},
+		teardown: teardown,
 	}
 	buildSucceeded = true
 	return built, nil
+}
+
+// agentChainEnv is what the modules of an agent contribute with. upstreamTLS is
+// the configuration the agent dials its own upstream with.
+func agentChainEnv(opts Options, rf *redisFactory, signer auth.Signer, upstreamTLS *endpointtls.Config, materializerDegraded bool) module.AgentChainEnv {
+	return module.AgentChainEnv{
+		NetworkState:     func() (registry.Registry, error) { return agentNetworkState(opts, rf) },
+		HostNetworkState: opts.NetworkState != nil,
+		Signer:           signer,
+		DialUpstream: func(ctx context.Context, address string) (*chproto.Codec, error) {
+			// upstreamTLS is agent.upstream_tls then, which may be plaintext.
+			if pinned := opts.Config.Agent.Upstream; pinned != "" && address != pinned {
+				return nil, fmt.Errorf("dial %s: agent.upstream pins the agent to %s", address, pinned)
+			}
+			return dialEndpoint(ctx, address, opts.Config.DialTimeout.Duration, upstreamTLS)
+		},
+		MaterializerDegraded: materializerDegraded,
+	}
 }
 
 // agentNetworkState resolves the agent's registry. A host-injected registry
@@ -1743,86 +1498,6 @@ const agentTableStatusCacheTTL = 5 * time.Second
 // entry would turn one transient failure into a minute of refusals.
 const agentTableStatusFailureTTL = 5 * time.Second
 
-// agentStatementOptions resolves the agent's SI statement plugin options from
-// the config and the agent registry (spec 2026-10-09 §6.4): the status source
-// (cached when the registry both answers it and supports discovery, i.e.
-// RpcNetworkState), network-id discovery,
-// the client_seq store (opened here for an explicit state_dir, lazily per
-// network otherwise; the caller owns an opened Options.Seq and must close it
-// if the plugin is never built), the advisory writer pre-check (off for
-// the driver sidecar), and the upstream switch to the hosting indexer. reg is
-// nil when the host injects the declared schemas; discovery and the switch
-// then stay off. The caller sets Signer, Evaluator and Observer.
-func agentStatementOptions(cfg *config.Config, opts Options, reg registry.Registry, signerAddress string) (sistatement.Options, string, error) {
-	agentCfg := cfg.StorageIntegrity.Agent
-	upstreamTLS, err := agentUpstreamTLS(cfg, agentTopology(opts, nil, reg))
-	if err != nil {
-		return sistatement.Options{}, "", err
-	}
-	statuses, fromRegistry, err := resolveAgentTableStatuses(opts, reg)
-	if err != nil {
-		return sistatement.Options{}, "", err
-	}
-	discovery := sinetwork.PortsOf(reg).Discovery
-	if discovery != nil && fromRegistry {
-		statuses = sinetwork.NewCachedTableStatuses(statuses, agentTableStatusCacheTTL, agentTableStatusFailureTTL, nil)
-	}
-	pinned := cfg.Agent.Upstream != ""
-	var hosting registry.DatabaseHosting
-	if h, ok := reg.(registry.DatabaseHosting); ok && !isNilInterface(h) {
-		hosting = h
-	} else if !pinned {
-		log.Warnw("storage_integrity agent: the network state does not resolve database hosting (registry.DatabaseHosting), so the upstream switch to the indexer hosting an SI INSERT's database is disabled; such an INSERT runs on the session's upstream and the server decides",
-			"network_state", fmt.Sprintf("%T", reg))
-	}
-	lanes, err := sistatement.ParseLaneMode(agentCfg.Lanes)
-	if err != nil {
-		return sistatement.Options{}, "", fmt.Errorf("storage_integrity.agent: %w", err)
-	}
-	// Last fallible step: on success the caller owns an eagerly opened Seq.
-	seq, openSeq, laneDir, stateLabel, err := agentSeqOpener(agentCfg.StateDir, signerAddress, lanes, defaultAgentStateBase)
-	if err != nil {
-		return sistatement.Options{}, "", fmt.Errorf("storage_integrity.agent: %w", err)
-	}
-	dialTimeout := cfg.DialTimeout.Duration
-	return sistatement.Options{
-		Statuses:      statuses,
-		Discovery:     discovery,
-		NetworkID:     agentCfg.NetworkID,
-		KeeperShardID: agentCfg.KeeperShardID,
-		Seq:           seq,
-		OpenSeq:       openSeq,
-		Lanes:         lanes,
-		// Unset means the default 16; only a plugin built directly (unit
-		// tests) runs unbounded.
-		MaxInflightPerLane: agentCfg.EffectiveMaxInflightPerLane(),
-		LaneDir:            laneDir,
-		// Task 13's host port, reused in agent mode: "client lanes are active
-		// on this host's network". The plugin reads it only without RPC
-		// discovery; with discovery the hosting indexer's
-		// client_lanes_enabled decides.
-		ClientLanesEnabled: opts.StorageIntegrityClientLanes,
-		WriterPrecheck:     !cfg.Agent.Driver,
-		MaxPayloadBytes:    agentCfg.MaxPayloadBytes,
-		Owner:              cfg.Agent.Owner,
-		IsDriver:           cfg.Agent.Driver,
-		InlineValues: sistatement.InlineValuesOptions{
-			Enabled:           agentCfg.InlineValues.Enabled,
-			EvaluationTimeout: agentCfg.InlineValues.EvaluationTimeout.Duration,
-			MaxRows:           agentCfg.InlineValues.MaxRows,
-		},
-		Hosting: hosting,
-		// dialRaw wraps the conn in configuredAddressConn: the plugin compares
-		// its UpstreamAddress with the hosting indexer's address, so without it
-		// every INSERT would switch again.
-		Dial: func(ctx context.Context, address string) (*chproto.Codec, error) {
-			return dialEndpoint(ctx, address, dialTimeout, upstreamTLS)
-		},
-		PinnedUpstream: pinned,
-		SwitchTimeout:  agentSwitchTimeout(dialTimeout),
-	}, stateLabel, nil
-}
-
 // agentSwitchTimeout bounds one upstream switch: the hosting lookups, the
 // dial and the replayed handshake. It is 10s, or the dial timeout plus 5s
 // when that is longer.
@@ -1834,77 +1509,6 @@ func agentSwitchTimeout(dialTimeout time.Duration) time.Duration {
 func defaultAgentStateBase() (string, bool) {
 	home, _ := os.UserHomeDir()
 	return config.DefaultAgentStateBase(runtime.GOOS, os.Getenv, home)
-}
-
-// agentSeqOpener resolves the legacy client_seq store, the client lane
-// directory and a label for logs (plan decision P4).
-//
-// An explicit state_dir keeps one <state_dir>/<signer>.seq for every network
-// (unchanged from Plan A1) and each network's client lanes for each key in
-// <state_dir>/<network_id>/<signer>/lanes, mirroring the default base, so
-// neither two networks nor two keys ever share a lane directory (controller
-// ruling C3 as revised by final review m3: a shared pool lets a foreign key
-// drain a lane's free list into up to 64 gap ranges and abandon a lane other
-// keys use). With lanes off (the driver sidecar) the
-// counter is opened here, at build: a directory that cannot be created or a
-// counter another process holds (its flock admits a single opener) stops
-// startup instead of refusing every SI INSERT later (final review I2); the
-// caller owns the returned counter until the plugin takes it as Options.Seq.
-// With lanes auto the counter is opened lazily, at the first statement that
-// uses the legacy lane, and then shared by every network; at build the state
-// directory is only created and probed for writing (a temp file is created,
-// fsynced and removed), so a missing, uncreatable or read-only directory
-// still stops startup (final review m1). A process that
-// writes on a client lane must never take the legacy lock, or a second agent
-// sharing the state directory (spec 2026-10-09 §6.5, §9.2) could not start;
-// the per-lane flock is that mode's guard against two processes sharing a
-// sequence (preflight F1).
-//
-// Without a state_dir the counter and the lanes live in
-// <base>/si/<network_id>/<signer>/, already scoped by network, and are opened
-// at the first SI write for that network. A failed lazy open is not
-// remembered, so a later INSERT retries it. The plugin closes what it opened.
-func agentSeqOpener(stateDir, signer string, lanes sistatement.LaneMode, defaultBase func() (string, bool)) (*sistatement.SeqCounter, func(string) (*sistatement.SeqCounter, error), func(string) (string, error), string, error) {
-	if strings.TrimSpace(stateDir) != "" {
-		laneDir := func(networkID string) (string, error) {
-			if err := validNetworkDirName(networkID); err != nil {
-				return "", err
-			}
-			return filepath.Join(stateDir, networkID, strings.ToLower(signer)), nil
-		}
-		if lanes == sistatement.LaneModeOff {
-			seq, err := sistatement.OpenSeqCounter(stateDir, signer)
-			if err != nil {
-				return nil, nil, nil, "", fmt.Errorf("open client_seq counter in state_dir %s: %w", stateDir, err)
-			}
-			return seq, nil, laneDir, stateDir, nil
-		}
-		// Nothing is locked at build, but a state directory that cannot be
-		// created or written still stops startup.
-		if err := probeWritableDir(stateDir); err != nil {
-			return nil, nil, nil, "", err
-		}
-		return nil, sharedSeqOpener(func() (*sistatement.SeqCounter, error) {
-			return sistatement.OpenSeqCounter(stateDir, signer)
-		}), laneDir, stateDir, nil
-	}
-	base, ok := defaultBase()
-	if !ok {
-		return nil, nil, nil, "", fmt.Errorf("state_dir is required on %s (no default state directory)", runtime.GOOS)
-	}
-	siDir := func(networkID string) (string, error) {
-		if err := validNetworkDirName(networkID); err != nil {
-			return "", err
-		}
-		return config.AgentSIStateDir(base, networkID, signer), nil
-	}
-	return nil, func(networkID string) (*sistatement.SeqCounter, error) {
-		dir, err := siDir(networkID)
-		if err != nil {
-			return nil, err
-		}
-		return sistatement.OpenSeqCounter(dir, signer)
-	}, siDir, filepath.Join(base, "si"), nil
 }
 
 // probeWritableDir creates dir when missing and proves the agent can write
@@ -1936,30 +1540,6 @@ func validNetworkDirName(networkID string) error {
 		return fmt.Errorf("network id %q cannot name a state directory", networkID)
 	}
 	return nil
-}
-
-// sharedSeqOpener opens one counter at its first successful call and returns
-// it for every network: an explicit state_dir has a single
-// <state_dir>/<signer>.seq, whose flock a second open in this process would
-// find held. A failed open is not remembered.
-func sharedSeqOpener(open func() (*sistatement.SeqCounter, error)) func(string) (*sistatement.SeqCounter, error) {
-	var (
-		mu     sync.Mutex
-		opened *sistatement.SeqCounter
-	)
-	return func(string) (*sistatement.SeqCounter, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		if opened != nil {
-			return opened, nil
-		}
-		c, err := open()
-		if err != nil {
-			return nil, err
-		}
-		opened = c
-		return c, nil
-	}
 }
 
 // agentLanesLabel describes storage_integrity.agent.lanes for the startup log.
@@ -2037,12 +1617,11 @@ func buildAgentDialer(opts Options, rf *redisFactory, signerAddress, routingAcco
 // answers replica-host discovery, which only the RPC source does: a pinned
 // upstream, a YAML file and a host-injected in-memory state keep every relay
 // exactly as before.
-func buildAgentReplicaFailover(opts Options, rf *redisFactory) (proxy.UpstreamFailover, error) {
-	cfg := opts.Config
-	if cfg.Agent.Upstream != "" || (opts.NetworkState == nil && !cfg.NetworkState.IsRpcSource()) {
+func buildAgentReplicaFailover(cfg *config.Config, env module.AgentChainEnv) (plugin.UpstreamFailover, error) {
+	if cfg.Agent.Upstream != "" || (!env.HostNetworkState && !cfg.NetworkState.IsRpcSource()) {
 		return nil, nil
 	}
-	reg, err := agentNetworkState(opts, rf)
+	reg, err := env.NetworkState()
 	if err != nil {
 		return nil, err
 	}
