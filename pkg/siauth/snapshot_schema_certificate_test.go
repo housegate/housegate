@@ -1,4 +1,4 @@
-package auth
+package siauth
 
 import (
 	"encoding/base64"
@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/housegate/housegate/pkg/auth"
 	"golang.org/x/crypto/sha3"
 )
 
@@ -109,7 +110,7 @@ func TestSnapshotSchemaCertificateStrictPayloadAndHeader(t *testing.T) {
 		"escaped":       strings.Replace(canonicalPayload, "snapshot-query", `snapshot\u002dquery`, 1),
 	} {
 		t.Run("payload/"+name, func(t *testing.T) {
-			bad := statementV3SignRaw(t, CanonicalJWSProtectedHeader, payload)
+			bad := statementV3SignRaw(t, auth.CanonicalJWSProtectedHeader, payload)
 			if _, err := VerifySnapshotSchemaCertificateV1(bad, schemaArtifactDigestVector); err == nil {
 				t.Fatal("malformed payload accepted")
 			}

@@ -3,10 +3,10 @@ package snapshotquery
 import (
 	"fmt"
 
-	"github.com/housegate/housegate/pkg/auth"
 	"github.com/housegate/housegate/pkg/lthash"
 	"github.com/housegate/housegate/pkg/replay"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/siauth"
 )
 
 // Limits is the exact authenticated query-profile resource contract.
@@ -54,7 +54,7 @@ func ValidateAuthenticatedSchemaProfile(manifest replay.SafeSnapshotManifest, pi
 	if err != nil {
 		return ValidatedSchemaProfile{}, fmt.Errorf("schema artifact: %w", err)
 	}
-	authority, err := auth.VerifySnapshotSchemaCertificateV1(authenticated.AuthorityJWS, innerDigest)
+	authority, err := siauth.VerifySnapshotSchemaCertificateV1(authenticated.AuthorityJWS, innerDigest)
 	if err != nil {
 		return ValidatedSchemaProfile{}, fmt.Errorf("schema certificate: %w", err)
 	}

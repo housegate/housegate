@@ -1,8 +1,10 @@
-package auth
+package siauth
 
 import (
 	"fmt"
 	"time"
+
+	"github.com/housegate/housegate/pkg/auth"
 )
 
 // SnapshotQueryControlPurposeV2 domain-separates the track-aware
@@ -46,12 +48,12 @@ type SnapshotQueryControlValidatorV2 interface {
 }
 
 // SignSnapshotQueryControlV2 signs a canonical v2 reservation-control binding.
-func (s *RelaySigner) SignSnapshotQueryControlV2(binding SnapshotQueryControlBindingV2) (string, error) {
+func (s *Signer) SignSnapshotQueryControlV2(binding SnapshotQueryControlBindingV2) (string, error) {
 	return s.signSnapshotQueryControlV2At(binding, time.Now().Unix())
 }
 
-func (s *RelaySigner) signSnapshotQueryControlV2At(binding SnapshotQueryControlBindingV2, iat int64) (string, error) {
-	return s.SignCompactJWS(SnapshotQueryControlPayloadV2{
+func (s *Signer) signSnapshotQueryControlV2At(binding SnapshotQueryControlBindingV2, iat int64) (string, error) {
+	return s.compact.SignCompactJWS(SnapshotQueryControlPayloadV2{
 		Purpose:                       SnapshotQueryControlPurposeV2,
 		Iat:                           iat,
 		SnapshotQueryControlBindingV2: binding,
@@ -86,7 +88,7 @@ func VerifySnapshotQueryControlSignatureV2(token string, want SnapshotQueryContr
 	if field := SnapshotQueryControlBindingV2Mismatch(p.SnapshotQueryControlBindingV2, want); field != "" {
 		return "", fmt.Errorf("snapshot query control token binding mismatch on %s", field)
 	}
-	account, err := RecoverAddress(Keccak256([]byte(input)), sig)
+	account, err := auth.RecoverAddress(auth.Keccak256([]byte(input)), sig)
 	if err != nil {
 		return "", fmt.Errorf("snapshot query control signature verification failed: %w", err)
 	}
@@ -98,8 +100,8 @@ func VerifySnapshotQueryControlSignatureV2(token string, want SnapshotQueryContr
 
 // ValidateSnapshotQueryControlV2 adds the ingress freshness and allowlist
 // policies to pure v2 verification. Like v1 it never follows
-// EthValidator.Enabled or AllowNoAuth.
-func (v *EthValidator) ValidateSnapshotQueryControlV2(token string, want SnapshotQueryControlBindingV2) (string, error) {
+// auth.EthValidator.Enabled or AllowNoAuth.
+func (v *Validator) ValidateSnapshotQueryControlV2(token string, want SnapshotQueryControlBindingV2) (string, error) {
 	account, err := VerifySnapshotQueryControlSignatureV2(token, want)
 	if err != nil {
 		return "", err
@@ -108,10 +110,10 @@ func (v *EthValidator) ValidateSnapshotQueryControlV2(token string, want Snapsho
 	if err != nil {
 		return "", err
 	}
-	if err := snapshotQueryControlFreshness(p.Iat, time.Now().Unix(), v.MaxTokenAge); err != nil {
+	if err := snapshotQueryControlFreshness(p.Iat, time.Now().Unix(), v.eth.MaxTokenAge); err != nil {
 		return "", err
 	}
-	if len(v.AllowedAddresses) > 0 && !v.AllowedAddresses[account] {
+	if len(v.eth.AllowedAddresses) > 0 && !v.eth.AllowedAddresses[account] {
 		return "", fmt.Errorf("snapshot query control signer %s not in allowlist", account)
 	}
 	return account, nil
@@ -130,6 +132,6 @@ func SnapshotQueryControlBindingV2Mismatch(got, want SnapshotQueryControlBinding
 }
 
 var (
-	_ SnapshotQueryControlSignerV2    = (*RelaySigner)(nil)
-	_ SnapshotQueryControlValidatorV2 = (*EthValidator)(nil)
+	_ SnapshotQueryControlSignerV2    = (*Signer)(nil)
+	_ SnapshotQueryControlValidatorV2 = (*Validator)(nil)
 )

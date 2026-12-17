@@ -1,4 +1,4 @@
-package auth
+package siauth
 
 import (
 	"encoding/base64"
@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/housegate/housegate/pkg/auth"
 )
 
 const statementV2TestKey = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -32,20 +33,20 @@ func statementV2Fixture(account string) JWSStatementPayloadV2 {
 }
 
 func TestStatementV2_SignAndValidateRoundTrip(t *testing.T) {
-	signer, err := NewRelaySigner(statementV2TestKey)
+	signer, err := auth.NewRelaySigner(statementV2TestKey)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
 	want := statementV2Fixture(signer.Address())
 	want.Iat = time.Now().Unix()
-	token, err := signer.SignStatementV2(want)
+	token, err := NewSigner(signer).SignStatementV2(want)
 	if err != nil {
 		t.Fatalf("SignStatementV2: %v", err)
 	}
 	if strings.Count(token, ".") != 2 {
 		t.Fatalf("token is not compact JWS: %q", token)
 	}
-	validator := NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
+	validator := NewValidator(auth.NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil))
 	got, err := validator.ValidateStatementV2(token, want)
 	if err != nil {
 		t.Fatalf("ValidateStatementV2: %v", err)
@@ -56,11 +57,11 @@ func TestStatementV2_SignAndValidateRoundTrip(t *testing.T) {
 }
 
 func TestStatementV2_SignerForcesPurposeAndFillsIat(t *testing.T) {
-	signer, _ := NewRelaySigner(statementV2TestKey)
+	signer, _ := auth.NewRelaySigner(statementV2TestKey)
 	p := statementV2Fixture(signer.Address())
 	p.Iat = 0
 	p.Purpose = "wrong"
-	token, err := signer.SignStatementV2(p)
+	token, err := NewSigner(signer).SignStatementV2(p)
 	if err != nil {
 		t.Fatalf("SignStatementV2: %v", err)
 	}
@@ -77,11 +78,11 @@ func TestStatementV2_SignerForcesPurposeAndFillsIat(t *testing.T) {
 }
 
 func TestStatementV2_EveryBoundFieldMismatchRejects(t *testing.T) {
-	signer, _ := NewRelaySigner(statementV2TestKey)
-	validator := NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
+	signer, _ := auth.NewRelaySigner(statementV2TestKey)
+	validator := NewValidator(auth.NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil))
 	base := statementV2Fixture(signer.Address())
 	base.Iat = time.Now().Unix()
-	token, err := signer.SignStatementV2(base)
+	token, err := NewSigner(signer).SignStatementV2(base)
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}
@@ -110,8 +111,8 @@ func TestStatementV2_EveryBoundFieldMismatchRejects(t *testing.T) {
 }
 
 func TestStatementV2_PurposeMismatchRejects(t *testing.T) {
-	signer, _ := NewRelaySigner(statementV2TestKey)
-	validator := NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
+	signer, _ := auth.NewRelaySigner(statementV2TestKey)
+	validator := NewValidator(auth.NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil))
 	want := statementV2Fixture(signer.Address())
 	// A legacy query token in the statement slot must be rejected on purpose.
 	legacy, err := signer.SignToken("SELECT 1")
@@ -124,11 +125,11 @@ func TestStatementV2_PurposeMismatchRejects(t *testing.T) {
 }
 
 func TestStatementV2_RejectsNonCanonicalProtectedHeader(t *testing.T) {
-	signer, _ := NewRelaySigner(statementV2TestKey)
-	validator := NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
+	signer, _ := auth.NewRelaySigner(statementV2TestKey)
+	validator := NewValidator(auth.NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil))
 	want := statementV2Fixture(signer.Address())
 	want.Iat = time.Now().Unix()
-	for name, header := range map[string]JWSHeader{
+	for name, header := range map[string]auth.JWSHeader{
 		"legacy algorithm alias": {Alg: "secp256k1", Typ: "JWT"},
 		"missing type":           {Alg: "ES256K"},
 		"wrong type":             {Alg: "ES256K", Typ: "JOSE"},
@@ -143,8 +144,8 @@ func TestStatementV2_RejectsNonCanonicalProtectedHeader(t *testing.T) {
 }
 
 func TestStatementV2_RejectsCanonicalFieldsInNonCanonicalProtectedJSON(t *testing.T) {
-	signer, _ := NewRelaySigner(statementV2TestKey)
-	validator := NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
+	signer, _ := auth.NewRelaySigner(statementV2TestKey)
+	validator := NewValidator(auth.NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil))
 	want := statementV2Fixture(signer.Address())
 	want.Iat = time.Now().Unix()
 	tests := map[string]string{
@@ -165,11 +166,11 @@ func TestStatementV2_RejectsCanonicalFieldsInNonCanonicalProtectedJSON(t *testin
 }
 
 func TestStatementV2_RejectsNonCanonicalBase64URLSegments(t *testing.T) {
-	signer, _ := NewRelaySigner(statementV2TestKey)
-	validator := NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
+	signer, _ := auth.NewRelaySigner(statementV2TestKey)
+	validator := NewValidator(auth.NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil))
 	want := statementV2Fixture(signer.Address())
 	want.Iat = time.Now().Unix()
-	token, err := signer.SignStatementV2(want)
+	token, err := NewSigner(signer).SignStatementV2(want)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,12 +214,12 @@ func TestStatementV2_RejectsNonCanonicalBase64URLSegments(t *testing.T) {
 	}
 }
 
-func statementTokenWithPadBits(t *testing.T, signer *RelaySigner, base JWSStatementPayloadV2) (JWSStatementPayloadV2, []string) {
+func statementTokenWithPadBits(t *testing.T, signer *auth.RelaySigner, base JWSStatementPayloadV2) (JWSStatementPayloadV2, []string) {
 	t.Helper()
 	for i := 0; i < 4; i++ {
 		candidate := base
 		candidate.StatementID += strings.Repeat("x", i)
-		token, err := signer.SignStatementV2(candidate)
+		token, err := NewSigner(signer).SignStatementV2(candidate)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -254,14 +255,14 @@ func nonCanonicalPadBitAlias(segment string) (string, bool) {
 }
 
 func TestRelaySigner_AllCompactJWSLanesUseCanonicalProtectedHeader(t *testing.T) {
-	signer, _ := NewRelaySigner(statementV2TestKey)
+	signer, _ := auth.NewRelaySigner(statementV2TestKey)
 	statement := statementV2Fixture(signer.Address())
 	statement.Iat = time.Now().Unix()
 	queryToken, err := signer.SignToken("SELECT 1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	statementToken, err := signer.SignStatementV2(statement)
+	statementToken, err := NewSigner(signer).SignStatementV2(statement)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,18 +284,18 @@ func TestRelaySigner_AllCompactJWSLanesUseCanonicalProtectedHeader(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			var header JWSHeader
+			var header auth.JWSHeader
 			if err := json.Unmarshal(raw, &header); err != nil {
 				t.Fatal(err)
 			}
-			if header != (JWSHeader{Alg: "ES256K", Typ: "JWT"}) {
+			if header != (auth.JWSHeader{Alg: "ES256K", Typ: "JWT"}) {
 				t.Fatalf("protected header = %+v", header)
 			}
 		})
 	}
 }
 
-func signStatementV2WithHeader(t *testing.T, header JWSHeader, payload JWSStatementPayloadV2) string {
+func signStatementV2WithHeader(t *testing.T, header auth.JWSHeader, payload JWSStatementPayloadV2) string {
 	t.Helper()
 	headerJSON, err := json.Marshal(header)
 	if err != nil {
@@ -315,7 +316,7 @@ func signStatementV2WithRawHeader(t *testing.T, rawHeader string, payload JWSSta
 	if err != nil {
 		t.Fatal(err)
 	}
-	sig, err := crypto.Sign(Keccak256([]byte(input)), key)
+	sig, err := crypto.Sign(auth.Keccak256([]byte(input)), key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,23 +325,23 @@ func signStatementV2WithRawHeader(t *testing.T, rawHeader string, payload JWSSta
 }
 
 func TestStatementV2_RecoveredAddressNotInAllowlistRejects(t *testing.T) {
-	signer, _ := NewRelaySigner(statementV2TestKey)
-	other, _ := NewRelaySigner("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
-	validator := NewEthValidator([]string{other.Address()}, time.Minute, true, false, "", nil)
+	signer, _ := auth.NewRelaySigner(statementV2TestKey)
+	other, _ := auth.NewRelaySigner("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	validator := NewValidator(auth.NewEthValidator([]string{other.Address()}, time.Minute, true, false, "", nil))
 	want := statementV2Fixture(signer.Address())
 	want.Iat = time.Now().Unix()
-	token, _ := signer.SignStatementV2(want)
+	token, _ := NewSigner(signer).SignStatementV2(want)
 	if _, err := validator.ValidateStatementV2(token, want); err == nil || !strings.Contains(err.Error(), "allowlist") {
 		t.Fatalf("expected allowlist rejection, got %v", err)
 	}
 }
 
 func TestStatementV2_ExpiredIatRejects(t *testing.T) {
-	signer, _ := NewRelaySigner(statementV2TestKey)
-	validator := NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
+	signer, _ := auth.NewRelaySigner(statementV2TestKey)
+	validator := NewValidator(auth.NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil))
 	want := statementV2Fixture(signer.Address())
 	want.Iat = time.Now().Add(-2 * time.Minute).Unix()
-	token, _ := signer.SignStatementV2(want)
+	token, _ := NewSigner(signer).SignStatementV2(want)
 	if _, err := validator.ValidateStatementV2(token, want); err == nil || !strings.Contains(err.Error(), "expired") {
 		t.Fatalf("expected expiry rejection, got %v", err)
 	}
@@ -374,13 +375,13 @@ func TestStatementPayloadV2MismatchReportsStatementKind(t *testing.T) {
 }
 
 func TestStatementKindIsSignedAndRoundTrips(t *testing.T) {
-	signer, err := NewRelaySigner(statementV2TestKey)
+	signer, err := auth.NewRelaySigner(statementV2TestKey)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
 	payload := statementV2Fixture(signer.Address())
 	payload.StatementKind = 1
-	token, err := signer.SignStatementV2(payload)
+	token, err := NewSigner(signer).SignStatementV2(payload)
 	if err != nil {
 		t.Fatalf("SignStatementV2: %v", err)
 	}
@@ -391,7 +392,7 @@ func TestStatementKindIsSignedAndRoundTrips(t *testing.T) {
 	if decoded.StatementKind != 1 {
 		t.Fatalf("decoded statement_kind = %d, want 1", decoded.StatementKind)
 	}
-	validator := NewEthValidator([]string{signer.Address()}, 100*365*24*time.Hour, true, false, "", nil)
+	validator := NewValidator(auth.NewEthValidator([]string{signer.Address()}, 100*365*24*time.Hour, true, false, "", nil))
 	want := payload
 	want.StatementKind = 0 // an operator claiming a different kind
 	if _, err := validator.ValidateStatementV2(token, want); err == nil {

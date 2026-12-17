@@ -17,6 +17,7 @@ import (
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/replay"
+	"github.com/housegate/housegate/pkg/siauth"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
 
@@ -39,7 +40,7 @@ type Grant struct {
 	Reservation replay.SnapshotQueryReservation
 }
 type ReservationPort interface {
-	AcquireSnapshotQuery(context.Context, auth.SnapshotQueryControlBinding, string) (Grant, error)
+	AcquireSnapshotQuery(context.Context, siauth.SnapshotQueryControlBinding, string) (Grant, error)
 }
 type Catalog struct{ ReadSet replay.SnapshotReadSet }
 type CatalogPort interface {
@@ -89,7 +90,7 @@ type Sequence interface {
 }
 type StatementSigner interface {
 	Address() string
-	SignStatementV3(auth.JWSStatementPayloadV3) (string, error)
+	SignStatementV3(siauth.JWSStatementPayloadV3) (string, error)
 }
 
 // Journal owns durable request identity and the exact cancel/forward records.
@@ -320,7 +321,7 @@ type Options struct {
 	Reservations    ReservationPort
 	Catalog         CatalogPort
 	Analyzer        Analyzer
-	ControlSigner   auth.SnapshotQueryControlSigner
+	ControlSigner   siauth.SnapshotQueryControlSigner
 	StatementSigner StatementSigner
 	Sequence        Sequence
 	Journal         Journal
@@ -641,7 +642,7 @@ func (p *Plugin) prepare(ctx context.Context, state *operationState) (plugin.Pre
 	if err := p.opts.Journal.BeginSnapshotQuery(ctx, op); err != nil {
 		return plugin.PreparedAgentQuery{}, fmt.Errorf("sisnapshotquery: persist request: %w", err)
 	}
-	control := auth.SnapshotQueryControlBinding{Operation: auth.SnapshotQueryControlOperationAcquire, NetworkID: p.opts.NetworkID, KeeperShardID: p.opts.KeeperShardID, ClientAccount: p.opts.ControlSigner.Address(), StatementID: op.RequestID, RequestID: op.RequestID}
+	control := siauth.SnapshotQueryControlBinding{Operation: siauth.SnapshotQueryControlOperationAcquire, NetworkID: p.opts.NetworkID, KeeperShardID: p.opts.KeeperShardID, ClientAccount: p.opts.ControlSigner.Address(), StatementID: op.RequestID, RequestID: op.RequestID}
 	token, err := p.opts.ControlSigner.SignSnapshotQueryControl(control)
 	if err != nil {
 		return plugin.PreparedAgentQuery{}, err
@@ -685,7 +686,7 @@ func (p *Plugin) prepare(ctx context.Context, state *operationState) (plugin.Pre
 	if err != nil {
 		return plugin.PreparedAgentQuery{}, err
 	}
-	userJWS, err := p.opts.StatementSigner.SignStatementV3(auth.JWSStatementPayloadV3{Binding: input.Binding, InputRoot: root})
+	userJWS, err := p.opts.StatementSigner.SignStatementV3(siauth.JWSStatementPayloadV3{Binding: input.Binding, InputRoot: root})
 	if err != nil {
 		return plugin.PreparedAgentQuery{}, err
 	}

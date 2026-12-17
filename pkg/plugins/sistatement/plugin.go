@@ -23,13 +23,14 @@ import (
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/replay"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/siauth"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
 
 // Options wires the plugin. KeeperShardID must be zero in v1; InlineValues
 // defaults off and Observer is optional.
 type Options struct {
-	Signer auth.StatementSignerV2
+	Signer siauth.StatementSignerV2
 	// Statuses answers each INSERT target's storage-integrity status (spec
 	// 2026-09-24 §10.2): RpcNetworkState in production. When nil, Schemas is
 	// adapted: a declared table is Active, every other table Ordinary.
@@ -103,7 +104,7 @@ type Options struct {
 
 // Plugin is the agent-mode storage-integrity statement plugin. See doc.go.
 type Plugin struct {
-	signer        auth.StatementSignerV2
+	signer        siauth.StatementSignerV2
 	account       string // lowercase 0x
 	owner         string
 	isDriver      bool
@@ -729,7 +730,7 @@ func (p *Plugin) OnQueryInputCompleteStrict(ctx context.Context, qctx *plugin.Qu
 	if err != nil {
 		return err
 	}
-	token, err := p.signer.SignStatementV2(auth.JWSStatementPayloadV2{
+	token, err := p.signer.SignStatementV2(siauth.JWSStatementPayloadV2{
 		NetworkID:      st.networkID,
 		KeeperShardID:  p.keeperShardID,
 		StatementID:    statementID,

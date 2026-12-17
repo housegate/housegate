@@ -26,6 +26,7 @@ import (
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/plugins/sistatement"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/siauth"
 )
 
 // Spec 2026-10-09 §6.5: a client_seq reserved by the real sistatement plugin
@@ -212,7 +213,7 @@ func newPresendFixtureWith(t *testing.T, site presendSite, inline, laned bool) *
 	}
 	t.Cleanup(func() { _ = seq.Close() })
 	metrics := &presendSeqMetrics{}
-	opts := sistatement.Options{Signer: signer, Schemas: ns, NetworkID: presendNetworkID, Seq: seq, MaxPayloadBytes: 1 << 20, Observer: metrics}
+	opts := sistatement.Options{Signer: siauth.NewSigner(signer), Schemas: ns, NetworkID: presendNetworkID, Seq: seq, MaxPayloadBytes: 1 << 20, Observer: metrics}
 	var laneDir string
 	if laned {
 		laneDir = t.TempDir()

@@ -21,6 +21,7 @@ import (
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/registry"
+	"github.com/housegate/housegate/pkg/siauth"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
 
@@ -89,7 +90,7 @@ func newLanedFixture(t *testing.T, edit func(*Options)) *lanedFixture {
 	laneDir := t.TempDir()
 	metrics := &lanedMetrics{}
 	opts := Options{
-		Signer: signer, Schemas: ns, NetworkID: testNetworkID, Seq: legacy, MaxPayloadBytes: 1 << 20, Observer: metrics,
+		Signer: siauth.NewSigner(signer), Schemas: ns, NetworkID: testNetworkID, Seq: legacy, MaxPayloadBytes: 1 << 20, Observer: metrics,
 		Lanes:              LaneModeAuto,
 		ClientLanesEnabled: func() bool { return true },
 		LaneDir:            func(string) (string, error) { return laneDir, nil },

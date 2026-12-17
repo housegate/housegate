@@ -1,4 +1,4 @@
-package auth
+package siauth
 
 import (
 	"encoding/base64"
@@ -11,15 +11,16 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/housegate/housegate/pkg/auth"
 )
 
 func TestStatementV3RoundTrip(t *testing.T) {
-	signer, err := NewRelaySigner(statementV2TestKey)
+	signer, err := auth.NewRelaySigner(statementV2TestKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := statementV3Payload(t)
-	token, err := signer.SignStatementV3(want)
+	token, err := NewSigner(signer).SignStatementV3(want)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,9 +37,9 @@ func TestStatementV3RoundTrip(t *testing.T) {
 // Walk the complete frozen struct so a newly added field cannot silently lack
 // tamper coverage. Nested pin fields get their own named refusal.
 func TestStatementV3EveryBoundField(t *testing.T) {
-	signer, _ := NewRelaySigner(statementV2TestKey)
+	signer, _ := auth.NewRelaySigner(statementV2TestKey)
 	want := statementV3Payload(t)
-	token, err := signer.SignStatementV3(want)
+	token, err := NewSigner(signer).SignStatementV3(want)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +82,7 @@ func TestStatementV3EveryBoundField(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				other := statementV3SignRaw(t, CanonicalJWSProtectedHeader, string(raw))
+				other := statementV3SignRaw(t, auth.CanonicalJWSProtectedHeader, string(raw))
 				if _, err := VerifyStatementV3Signature(other, want); err == nil || !strings.Contains(err.Error(), name) {
 					t.Fatalf("signed tamper must name %s: %v", name, err)
 				}
@@ -113,7 +114,7 @@ func statementV3SignRaw(t *testing.T, header, payload string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sig, err := crypto.Sign(Keccak256([]byte(input)), key)
+	sig, err := crypto.Sign(auth.Keccak256([]byte(input)), key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +170,7 @@ func TestStatementV3CanonicalPayload(t *testing.T) {
 			if payload == canonical {
 				t.Fatal("mutation did not change payload")
 			}
-			token := statementV3SignRaw(t, CanonicalJWSProtectedHeader, payload)
+			token := statementV3SignRaw(t, auth.CanonicalJWSProtectedHeader, payload)
 			if _, err := DecodeStatementV3Payload(token); err == nil || !strings.Contains(err.Error(), "payload") {
 				t.Fatalf("decode must refuse payload: %v", err)
 			}
@@ -199,7 +200,7 @@ func TestStatementV3CanonicalHeaderAndBase64(t *testing.T) {
 			}
 		})
 	}
-	token := statementV3SignRaw(t, CanonicalJWSProtectedHeader, string(raw))
+	token := statementV3SignRaw(t, auth.CanonicalJWSProtectedHeader, string(raw))
 	parts := strings.Split(token, ".")
 	for index, name := range []string{"header", "payload", "signature"} {
 		variants := []string{parts[index] + "=", parts[index] + "\n"}
@@ -224,17 +225,17 @@ func TestStatementV3CanonicalHeaderAndBase64(t *testing.T) {
 }
 
 func TestStatementV3PurposeSeparationAndRecoveredAccount(t *testing.T) {
-	signer, _ := NewRelaySigner(statementV2TestKey)
+	signer, _ := auth.NewRelaySigner(statementV2TestKey)
 	want := statementV3Payload(t)
-	v2, err := signer.SignStatementV2(statementV2Fixture(signer.Address()))
+	v2, err := NewSigner(signer).SignStatementV2(statementV2Fixture(signer.Address()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	query, err := signer.SignCompactJWS(JWSPayload{Iat: want.Iat, Purpose: QueryPurpose, QueryHash: want.Binding.SQLHash})
+	query, err := signer.SignCompactJWS(auth.JWSPayload{Iat: want.Iat, Purpose: auth.QueryPurpose, QueryHash: want.Binding.SQLHash})
 	if err != nil {
 		t.Fatal(err)
 	}
-	peer, err := signer.SignCompactJWS(JWSPeerPayload{Iat: want.Iat, Exp: want.Iat + 60, Aud: "peer", Purpose: PeerLoginPurpose})
+	peer, err := signer.SignCompactJWS(auth.JWSPeerPayload{Iat: want.Iat, Exp: want.Iat + 60, Aud: "peer", Purpose: auth.PeerLoginPurpose})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,8 +246,8 @@ func TestStatementV3PurposeSeparationAndRecoveredAccount(t *testing.T) {
 			}
 		})
 	}
-	other, _ := NewRelaySigner("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
-	token, err := other.SignStatementV3(want)
+	other, _ := auth.NewRelaySigner("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	token, err := NewSigner(other).SignStatementV3(want)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +256,7 @@ func TestStatementV3PurposeSeparationAndRecoveredAccount(t *testing.T) {
 	}
 	// Changing only iat preserves bound input identity but still invalidates the
 	// signature. Pure replay ignores freshness, never cryptographic integrity.
-	token, _ = signer.SignStatementV3(want)
+	token, _ = NewSigner(signer).SignStatementV3(want)
 	parts := strings.Split(token, ".")
 	want.Iat++
 	raw, _ := json.Marshal(want)
@@ -266,9 +267,9 @@ func TestStatementV3PurposeSeparationAndRecoveredAccount(t *testing.T) {
 }
 
 func TestStatementV3FreshnessAndHistoricalVerification(t *testing.T) {
-	signer, _ := NewRelaySigner(statementV2TestKey)
+	signer, _ := auth.NewRelaySigner(statementV2TestKey)
 	want := statementV3Payload(t)
-	validator := NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
+	validator := NewValidator(auth.NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil))
 	now := time.Now().Unix()
 	for _, tc := range []struct {
 		name    string
@@ -304,12 +305,12 @@ func TestStatementV3FreshnessAndHistoricalVerification(t *testing.T) {
 }
 
 func TestStatementV3AdmissionAllowlistAndSignerDefaults(t *testing.T) {
-	signer, _ := NewRelaySigner(statementV2TestKey)
+	signer, _ := auth.NewRelaySigner(statementV2TestKey)
 	want := statementV3Payload(t)
 	want.Iat = 0
 	want.Purpose = "caller-supplied-purpose"
 	before := time.Now().Unix()
-	token, err := signer.SignStatementV3(want)
+	token, err := NewSigner(signer).SignStatementV3(want)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +331,7 @@ func TestStatementV3AdmissionAllowlistAndSignerDefaults(t *testing.T) {
 		{"open", nil, false}, {"denied", []string{"0x0000000000000000000000000000000000000001"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			validator := NewEthValidator(tc.addresses, time.Minute, false, true, "", nil)
+			validator := NewValidator(auth.NewEthValidator(tc.addresses, time.Minute, false, true, "", nil))
 			_, err := validator.ValidateStatementV3(token, want)
 			if tc.denied {
 				if err == nil || !strings.Contains(err.Error(), "allowlist") {
@@ -364,7 +365,7 @@ func TestStatementV3CanonicalSignatureIdentity(t *testing.T) {
 	// The v3 refusal is intentional canonical policy, not invalid crypto.
 	for name, alternate := range map[string][]byte{"V_0_1": lowV, "high_S": highS} {
 		t.Run(name, func(t *testing.T) {
-			address, err := RecoverAddress(Keccak256([]byte(parts[0]+"."+parts[1])), alternate)
+			address, err := auth.RecoverAddress(auth.Keccak256([]byte(parts[0]+"."+parts[1])), alternate)
 			if err != nil || address != want.Binding.ClientAccount {
 				t.Fatalf("alternate is not equivalent: %s, %v", address, err)
 			}
@@ -399,7 +400,7 @@ func TestStatementV3CanonicalSignatureIdentity(t *testing.T) {
 }
 
 func TestStatementV3DomainCannotBeOverriddenByWant(t *testing.T) {
-	signer, _ := NewRelaySigner(statementV2TestKey)
+	signer, _ := auth.NewRelaySigner(statementV2TestKey)
 	for name, mutate := range map[string]func(*JWSStatementPayloadV3){
 		"purpose":          func(p *JWSStatementPayloadV3) { p.Purpose = StatementPurposeV2 },
 		"envelope_version": func(p *JWSStatementPayloadV3) { p.Binding.EnvelopeVersion = 2 },
@@ -421,10 +422,10 @@ func TestStatementV3DomainCannotBeOverriddenByWant(t *testing.T) {
 }
 
 func TestStatementV3HistoricalSignatureDoesNotAuthorizeCurrentProfile(t *testing.T) {
-	signer, _ := NewRelaySigner(statementV2TestKey)
+	signer, _ := auth.NewRelaySigner(statementV2TestKey)
 	historical := statementV3Payload(t)
 	historical.Binding.QueryProfileID = "historical"
-	token, err := signer.SignStatementV3(historical)
+	token, err := NewSigner(signer).SignStatementV3(historical)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,13 +448,13 @@ func TestStatementV3GenesisZeroFieldsMustBePresent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token := statementV3SignRaw(t, CanonicalJWSProtectedHeader, string(raw))
+	token := statementV3SignRaw(t, auth.CanonicalJWSProtectedHeader, string(raw))
 	if _, err := VerifyStatementV3Signature(token, want); err != nil {
 		t.Fatalf("explicit zeros must survive: %v", err)
 	}
 	for _, field := range []string{`"keeper_shard_id":0,`, `"safe_block_seq":0,`} {
 		mutated := strings.ReplaceAll(string(raw), field, "")
-		token := statementV3SignRaw(t, CanonicalJWSProtectedHeader, mutated)
+		token := statementV3SignRaw(t, auth.CanonicalJWSProtectedHeader, mutated)
 		if _, err := VerifyStatementV3Signature(token, want); err == nil || !strings.Contains(err.Error(), "payload") {
 			t.Fatalf("missing zero field %s: %v", field, err)
 		}

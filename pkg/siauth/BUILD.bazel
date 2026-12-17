@@ -1,0 +1,60 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+# Exposes the frozen v3 identity fixture to other packages' tests (currently
+# pkg/replay/snapshotquery) without granting them the whole testdata glob.
+# Do not modify the fixture itself; see statement_v3_vectors_test.go.
+filegroup(
+    name = "snapshot_query_identity_fixture",
+    srcs = ["testdata/snapshot_query_identity_v1.json"],
+    visibility = ["//pkg/replay/snapshotquery:__pkg__"],
+)
+
+# The client-lane statement JWS vectors are read by pkg/storageintegrity's
+# lane-grammar test (spec 2026-10-09 D10).
+exports_files(["testdata/statement_jws_v2_lanes.json"])
+
+go_library(
+    name = "siauth",
+    srcs = [
+        "shared_vectors.go",
+        "signer.go",
+        "snapshot_query_control.go",
+        "snapshot_query_control_v2.go",
+        "snapshot_schema_certificate.go",
+        "statement_v2.go",
+        "statement_v3.go",
+        "validator.go",
+    ],
+    importpath = "github.com/housegate/housegate/pkg/siauth",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pkg/auth",
+        "//pkg/log",
+        "//pkg/replay",
+        "@com_github_ethereum_go_ethereum//crypto",
+    ],
+)
+
+go_test(
+    name = "siauth_test",
+    srcs = [
+        "signer_test.go",
+        "snapshot_query_control_test.go",
+        "snapshot_query_control_v2_test.go",
+        "snapshot_schema_certificate_test.go",
+        "statement_v2_lane_vectors_test.go",
+        "statement_v2_test.go",
+        "statement_v2_vectors_test.go",
+        "statement_v3_test.go",
+        "statement_v3_vectors_test.go",
+        "validator_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":siauth"],
+    deps = [
+        "//pkg/auth",
+        "//pkg/replay",
+        "@com_github_ethereum_go_ethereum//crypto",
+        "@org_golang_x_crypto//sha3",
+    ],
+)

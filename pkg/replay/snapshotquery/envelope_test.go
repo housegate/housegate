@@ -6,14 +6,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/housegate/housegate/pkg/auth"
 	"github.com/housegate/housegate/pkg/replay"
+	"github.com/housegate/housegate/pkg/siauth"
 )
 
-// The identity fixture is owned by pkg/auth (see its statement_v3_vectors_test.go)
-// and exposed cross-package through the //pkg/auth:snapshot_query_identity_fixture
+// The identity fixture is owned by pkg/siauth (see its statement_v3_vectors_test.go)
+// and exposed cross-package through the //pkg/siauth:snapshot_query_identity_fixture
 // filegroup. Never modify it here; it is a frozen, hash-pinned wire vector.
-const envelopeIdentityFixturePath = "../../auth/testdata/snapshot_query_identity_v1.json"
+const envelopeIdentityFixturePath = "../../siauth/testdata/snapshot_query_identity_v1.json"
 
 type envelopeIdentityFixture struct {
 	Account    string                    `json:"account"`
@@ -116,8 +116,8 @@ func flipOneHexDigit(t *testing.T, digest string) string {
 // VerifyEnvelope's contract. Every case but the last is reachable through the
 // exported VerifyEnvelope with the real production signature verifier; the
 // last case authenticates against a deliberately mismatched injected
-// verifier because auth.VerifyStatementV3Signature's own internal binding
-// check (see pkg/auth/statement_v3.go's StatementPayloadV3Mismatch) already
+// verifier because siauth.VerifyStatementV3Signature's own internal binding
+// check (see pkg/siauth/statement_v3.go's StatementPayloadV3Mismatch) already
 // guarantees the recovered account matches envelope.Input.Binding.ClientAccount
 // whenever it reports success — so this last defensive step can only be
 // exercised directly, not through envelope tampering alone.
@@ -152,7 +152,7 @@ func TestVerifyEnvelopeRefusals(t *testing.T) {
 		},
 		"client_account does not match recovered signer": {
 			envelope: replay.SnapshotQueryEnvelope{Input: f.Input, InputRoot: f.InputRoot, UserJWS: f.Identities[0].UserJWS},
-			verify: func(string, auth.JWSStatementPayloadV3) (string, error) {
+			verify: func(string, siauth.JWSStatementPayloadV3) (string, error) {
 				return mismatchedAccount, nil
 			},
 			wantStep: "client_account does not match signature",

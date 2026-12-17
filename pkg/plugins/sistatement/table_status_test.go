@@ -17,6 +17,7 @@ import (
 	"github.com/housegate/housegate/pkg/log"
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/siauth"
 )
 
 // scriptedStatuses answers every lookup with one status (or error) and
@@ -62,7 +63,7 @@ func newStatusPlugin(t *testing.T, statuses registry.TableStatuses, inline bool,
 		t.Fatal(err)
 	}
 	metrics := &statusMetrics{}
-	opts := Options{Signer: signer, Statuses: statuses, NetworkID: testNetworkID, Seq: seq, MaxPayloadBytes: 1 << 20, Observer: metrics}
+	opts := Options{Signer: siauth.NewSigner(signer), Statuses: statuses, NetworkID: testNetworkID, Seq: seq, MaxPayloadBytes: 1 << 20, Observer: metrics}
 	if inline {
 		opts.Evaluator = ev
 		opts.InlineValues = InlineValuesOptions{Enabled: true, EvaluationTimeout: 5 * time.Second, MaxRows: 1000}

@@ -27,6 +27,7 @@ import (
 	"github.com/housegate/housegate/pkg/replay"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/schemaregistry"
+	"github.com/housegate/housegate/pkg/siauth"
 	"github.com/housegate/housegate/pkg/sitable"
 	"github.com/housegate/housegate/pkg/sqlident"
 	"github.com/housegate/housegate/pkg/sqlmeta"
@@ -691,7 +692,7 @@ func (p *Plugin) admissionFromState(ctx context.Context, state *admissionState) 
 	if err != nil {
 		return Admission{}, fmt.Errorf("storage_integrity admission %s: %w", admission.StatementID, err)
 	}
-	want := auth.JWSStatementPayloadV2{
+	want := siauth.JWSStatementPayloadV2{
 		NetworkID:      p.networkID,
 		KeeperShardID:  0,
 		StatementID:    admission.StatementID,
@@ -706,7 +707,7 @@ func (p *Plugin) admissionFromState(ctx context.Context, state *admissionState) 
 		RowIDProfileID: payloadexec.RowIDProfileID,
 		StatementKind:  kindCode,
 	}
-	validator, ok := p.authValidator.(auth.StatementValidatorV2)
+	validator, ok := p.authValidator.(siauth.StatementValidatorV2)
 	if !ok {
 		return Admission{}, errors.New("storage_integrity auth validator does not support envelope v2 statement tokens")
 	}

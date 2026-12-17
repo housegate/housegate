@@ -1,10 +1,12 @@
-package auth
+package siauth
 
 import (
 	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/housegate/housegate/pkg/auth"
 )
 
 func snapshotQueryControlFixture(account string) SnapshotQueryControlBinding {
@@ -21,12 +23,12 @@ func snapshotQueryControlFixture(account string) SnapshotQueryControlBinding {
 }
 
 func TestSnapshotQueryControlFixedCanonicalVector(t *testing.T) {
-	signer, err := NewRelaySigner(statementV2TestKey)
+	signer, err := auth.NewRelaySigner(statementV2TestKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	binding := snapshotQueryControlFixture(signer.Address())
-	token, err := signer.signSnapshotQueryControlAt(binding, 1789550000)
+	token, err := NewSigner(signer).signSnapshotQueryControlAt(binding, 1789550000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,9 +55,9 @@ func TestSnapshotQueryControlFixedCanonicalVector(t *testing.T) {
 }
 
 func TestSnapshotQueryControlBindsEveryFieldAndOperation(t *testing.T) {
-	signer, _ := NewRelaySigner(statementV2TestKey)
+	signer, _ := auth.NewRelaySigner(statementV2TestKey)
 	binding := snapshotQueryControlFixture(signer.Address())
-	token, err := signer.SignSnapshotQueryControl(binding)
+	token, err := NewSigner(signer).SignSnapshotQueryControl(binding)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +84,7 @@ func TestSnapshotQueryControlBindsEveryFieldAndOperation(t *testing.T) {
 		t.Run("unknown operation "+operation, func(t *testing.T) {
 			bad := binding
 			bad.Operation = operation
-			badToken, err := signer.SignSnapshotQueryControl(bad)
+			badToken, err := NewSigner(signer).SignSnapshotQueryControl(bad)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -94,10 +96,10 @@ func TestSnapshotQueryControlBindsEveryFieldAndOperation(t *testing.T) {
 }
 
 func TestSnapshotQueryControlValidatesSignerAccountAndFreshness(t *testing.T) {
-	signer, _ := NewRelaySigner(statementV2TestKey)
+	signer, _ := auth.NewRelaySigner(statementV2TestKey)
 	binding := snapshotQueryControlFixture(signer.Address())
-	validator := NewEthValidator([]string{signer.Address()}, time.Minute, false, true, "", nil)
-	token, err := signer.SignSnapshotQueryControl(binding)
+	validator := NewValidator(auth.NewEthValidator([]string{signer.Address()}, time.Minute, false, true, "", nil))
+	token, err := NewSigner(signer).SignSnapshotQueryControl(binding)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +109,7 @@ func TestSnapshotQueryControlValidatesSignerAccountAndFreshness(t *testing.T) {
 
 	wrongAccount := binding
 	wrongAccount.ClientAccount = "0x0000000000000000000000000000000000000001"
-	wrongToken, err := signer.SignSnapshotQueryControl(wrongAccount)
+	wrongToken, err := NewSigner(signer).SignSnapshotQueryControl(wrongAccount)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +117,7 @@ func TestSnapshotQueryControlValidatesSignerAccountAndFreshness(t *testing.T) {
 		t.Fatalf("wrong account accepted: %v", err)
 	}
 
-	expired, err := signer.signSnapshotQueryControlAt(binding, time.Now().Add(-2*time.Minute).Unix())
+	expired, err := NewSigner(signer).signSnapshotQueryControlAt(binding, time.Now().Add(-2*time.Minute).Unix())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,12 +127,12 @@ func TestSnapshotQueryControlValidatesSignerAccountAndFreshness(t *testing.T) {
 }
 
 func TestSnapshotQueryControlAllowsZeroFenceOnlyAsExactValue(t *testing.T) {
-	signer, _ := NewRelaySigner(statementV2TestKey)
+	signer, _ := auth.NewRelaySigner(statementV2TestKey)
 	for _, operation := range []string{SnapshotQueryControlOperationAcquire, SnapshotQueryControlOperationLookup, SnapshotQueryControlOperationRelease} {
 		t.Run(operation, func(t *testing.T) {
 			binding := snapshotQueryControlFixture(signer.Address())
 			binding.Operation, binding.ReservationID, binding.FencingGeneration = operation, "", 0
-			token, err := signer.SignSnapshotQueryControl(binding)
+			token, err := NewSigner(signer).SignSnapshotQueryControl(binding)
 			if err != nil {
 				t.Fatal(err)
 			}

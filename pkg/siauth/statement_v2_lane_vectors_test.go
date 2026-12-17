@@ -1,4 +1,4 @@
-package auth
+package siauth
 
 import (
 	"crypto/sha256"
@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/housegate/housegate/pkg/auth"
 )
 
 // statementV2LaneVector is one client-lane statement-JWS conformance vector
@@ -52,7 +54,7 @@ func TestGenerateStatementV2LaneVectors(t *testing.T) {
 	if os.Getenv("HOUSEGATE_WRITE_LANE_VECTORS") != "1" {
 		t.Skip("set HOUSEGATE_WRITE_LANE_VECTORS=1 to regenerate testdata/statement_jws_v2_lanes.json")
 	}
-	signer, err := NewRelaySigner(statementV2TestKey)
+	signer, err := auth.NewRelaySigner(statementV2TestKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +63,7 @@ func TestGenerateStatementV2LaneVectors(t *testing.T) {
 		p := statementV2Fixture(account)
 		p.Purpose = StatementPurposeV2
 		p.StatementID = flat
-		token, err := signer.SignStatementV2(p)
+		token, err := NewSigner(signer).SignStatementV2(p)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -109,7 +111,7 @@ func TestStatementV2LaneVectors(t *testing.T) {
 	if len(file.Vectors) != 6 {
 		t.Fatalf("expected exactly 6 lane vectors, got %d", len(file.Vectors))
 	}
-	validator := NewEthValidator([]string{file.SignerAddress}, 100*365*24*time.Hour, true, false, "", nil)
+	validator := NewValidator(auth.NewEthValidator([]string{file.SignerAddress}, 100*365*24*time.Hour, true, false, "", nil))
 	for _, vec := range file.Vectors {
 		t.Run(vec.Name, func(t *testing.T) {
 			want := vec.Payload

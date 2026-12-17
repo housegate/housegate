@@ -3,8 +3,8 @@ package snapshotquery
 import (
 	"fmt"
 
-	"github.com/housegate/housegate/pkg/auth"
 	"github.com/housegate/housegate/pkg/replay"
+	"github.com/housegate/housegate/pkg/siauth"
 )
 
 // VerifyEnvelope performs the v3 envelope check shared by every caller that
@@ -20,7 +20,7 @@ import (
 // job's reservation, block assignment or historical policy — those remain
 // the caller's responsibility (see Verifier.Verify and validateJob).
 func VerifyEnvelope(envelope replay.SnapshotQueryEnvelope) (account string, err error) {
-	account, _, err = verifyEnvelope(envelope, auth.VerifyStatementV3Signature)
+	account, _, err = verifyEnvelope(envelope, siauth.VerifyStatementV3Signature)
 	return account, err
 }
 
@@ -41,7 +41,7 @@ func verifyEnvelope(envelope replay.SnapshotQueryEnvelope, verify statementV3Sig
 	if root != envelope.InputRoot {
 		return "", "", fmt.Errorf("input_root mismatch")
 	}
-	want := auth.JWSStatementPayloadV3{Purpose: auth.StatementPurposeV3, Binding: in.Binding, InputRoot: root}
+	want := siauth.JWSStatementPayloadV3{Purpose: siauth.StatementPurposeV3, Binding: in.Binding, InputRoot: root}
 	account, err := verify(envelope.UserJWS, want)
 	if err != nil {
 		return "", "", fmt.Errorf("verify statement signature: %w", err)

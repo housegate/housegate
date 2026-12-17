@@ -16,6 +16,7 @@ import (
 	"github.com/housegate/housegate/pkg/lthash"
 	"github.com/housegate/housegate/pkg/replay"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/siauth"
 )
 
 // All historical/read/use ports remain non-authoritative test fixtures. The
@@ -48,7 +49,7 @@ func TestConsumerSignatureAndRootsRefuseBeforeHistory(t *testing.T) {
 		"purpose": func(t *testing.T, f *executionFixture) {
 			p := strings.Split(f.job.Statement.Envelope.UserJWS, ".")
 			raw, _ := base64.RawURLEncoding.DecodeString(p[1])
-			raw = bytes.Replace(raw, []byte(auth.StatementPurposeV3), []byte("housegate-statement-v2"), 1)
+			raw = bytes.Replace(raw, []byte(siauth.StatementPurposeV3), []byte("housegate-statement-v2"), 1)
 			p[1] = base64.RawURLEncoding.EncodeToString(raw)
 			f.job.Statement.Envelope.UserJWS = strings.Join(p, ".")
 		},
@@ -57,7 +58,7 @@ func TestConsumerSignatureAndRootsRefuseBeforeHistory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			f.job.Statement.Envelope.UserJWS, err = s.SignStatementV3(auth.JWSStatementPayloadV3{Iat: 1, Binding: f.job.Statement.Envelope.Input.Binding, InputRoot: f.job.Statement.Envelope.InputRoot})
+			f.job.Statement.Envelope.UserJWS, err = siauth.NewSigner(s).SignStatementV3(siauth.JWSStatementPayloadV3{Iat: 1, Binding: f.job.Statement.Envelope.Input.Binding, InputRoot: f.job.Statement.Envelope.InputRoot})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -166,9 +167,9 @@ func TestConsumerExactVerificationOrderAndMissingRoute(t *testing.T) {
 		return result, nil
 	})
 	d, _ := NewCompositeExecutor(nil, []QueryRoute{{QueryProfileKey{f.job.ExecutorProfileID, f.job.QueryProfileID}, ex}})
-	v, err := newVerifier(VerifierOptions{d, signer, f.policy}, func(token string, want auth.JWSStatementPayloadV3) (string, error) {
+	v, err := newVerifier(VerifierOptions{d, signer, f.policy}, func(token string, want siauth.JWSStatementPayloadV3) (string, error) {
 		events = append(events, "signature")
-		return auth.VerifyStatementV3Signature(token, want)
+		return siauth.VerifyStatementV3Signature(token, want)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -553,7 +554,7 @@ func signConsumerJob(t *testing.T, f *executionFixture) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.job.Statement.Envelope.UserJWS, err = signer.SignStatementV3(auth.JWSStatementPayloadV3{Iat: 1, Binding: *b, InputRoot: f.job.Statement.Envelope.InputRoot})
+	f.job.Statement.Envelope.UserJWS, err = siauth.NewSigner(signer).SignStatementV3(siauth.JWSStatementPayloadV3{Iat: 1, Binding: *b, InputRoot: f.job.Statement.Envelope.InputRoot})
 	if err != nil {
 		t.Fatal(err)
 	}

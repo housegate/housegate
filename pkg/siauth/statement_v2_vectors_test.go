@@ -1,4 +1,4 @@
-package auth
+package siauth
 
 import (
 	"crypto/sha256"
@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/housegate/housegate/pkg/auth"
 )
 
 type statementV2Vector struct {
@@ -40,28 +42,28 @@ func TestGenerateStatementV2Vectors(t *testing.T) {
 	if os.Getenv("HOUSEGATE_WRITE_VECTORS") != "1" {
 		t.Skip("set HOUSEGATE_WRITE_VECTORS=1 to regenerate testdata/statement_jws_v2.json")
 	}
-	signer, err := NewRelaySigner(statementV2TestKey)
+	signer, err := auth.NewRelaySigner(statementV2TestKey)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
-	other, err := NewRelaySigner("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	other, err := auth.NewRelaySigner("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
 	valid := statementV2Fixture(signer.Address()) // Iat fixed at 1755000000
 	valid.Purpose = StatementPurposeV2
-	validToken, err := signer.SignStatementV2(valid)
+	validToken, err := NewSigner(signer).SignStatementV2(valid)
 	if err != nil {
 		t.Fatalf("SignStatementV2: %v", err)
 	}
-	wrongSignerToken, err := other.SignStatementV2(valid)
+	wrongSignerToken, err := NewSigner(other).SignStatementV2(valid)
 	if err != nil {
 		t.Fatalf("SignStatementV2(other): %v", err)
 	}
-	legacyToken, err := signer.SignCompactJWS(JWSPayload{
+	legacyToken, err := signer.SignCompactJWS(auth.JWSPayload{
 		Iat:       statementV2LegacyVectorIat,
-		QueryHash: keccak256Hex([]byte("INSERT INTO db.table FORMAT Native")),
-		Purpose:   QueryPurpose,
+		QueryHash: "0x" + hex.EncodeToString(auth.Keccak256([]byte("INSERT INTO db.table FORMAT Native"))),
+		Purpose:   auth.QueryPurpose,
 	})
 	if err != nil {
 		t.Fatalf("sign legacy query token: %v", err)
@@ -120,7 +122,7 @@ func TestStatementV2Vectors(t *testing.T) {
 	if err := json.Unmarshal(raw, &file); err != nil {
 		t.Fatalf("decode vectors: %v", err)
 	}
-	validator := NewEthValidator([]string{file.SignerAddress}, 100*365*24*time.Hour, true, false, "", nil)
+	validator := NewValidator(auth.NewEthValidator([]string{file.SignerAddress}, 100*365*24*time.Hour, true, false, "", nil))
 	if len(file.Vectors) != 17 {
 		t.Fatalf("expected exactly 17 vectors, got %d", len(file.Vectors))
 	}

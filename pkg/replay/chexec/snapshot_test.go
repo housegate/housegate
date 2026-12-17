@@ -12,11 +12,11 @@ import (
 	clickhouse "github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 
-	"github.com/housegate/housegate/pkg/auth"
 	"github.com/housegate/housegate/pkg/lthash"
 	"github.com/housegate/housegate/pkg/replay"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/replay/snapshotquery"
+	"github.com/housegate/housegate/pkg/siauth"
 )
 
 const snapshotTestKey = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -318,7 +318,7 @@ func newRestoreFixture(t *testing.T, rowCount uint64) restoreFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	signer, err := auth.NewSnapshotSchemaCertificateSigner(snapshotTestKey)
+	signer, err := siauth.NewSnapshotSchemaCertificateSigner(snapshotTestKey)
 	if err != nil {
 		t.Fatal(err)
 	}

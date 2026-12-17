@@ -24,6 +24,7 @@ import (
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/replay"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/siauth"
 	"github.com/housegate/housegate/pkg/sqlmeta"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 	pb "github.com/sentioxyz/arbiter-proto/gen/pb"
@@ -1136,8 +1137,8 @@ func newV2Ingress(t *testing.T) (*Plugin, *auth.RelaySigner, string) {
 
 // v2Statement builds the expected token payload the way the agent does and
 // signs it; the ingress must recompute the same expectation from its capture.
-func v2Statement(_ *auth.RelaySigner, statementID, sql, schemaHash string, payload []byte, revision uint32) auth.JWSStatementPayloadV2 {
-	return auth.JWSStatementPayloadV2{
+func v2Statement(_ *auth.RelaySigner, statementID, sql, schemaHash string, payload []byte, revision uint32) siauth.JWSStatementPayloadV2 {
+	return siauth.JWSStatementPayloadV2{
 		NetworkID: "testnet-v2", KeeperShardID: 0, StatementID: statementID,
 		SQLHash: replay.DigestString(sql), SettingsHash: sicore.EmptySettingsHash, SchemaHash: schemaHash,
 		PayloadHash: replay.DigestBytes(payload), PayloadLength: uint64(len(payload)),
@@ -1146,9 +1147,9 @@ func v2Statement(_ *auth.RelaySigner, statementID, sql, schemaHash string, paylo
 	}
 }
 
-func withStatementToken(t *testing.T, qctx *plugin.QueryContext, signer *auth.RelaySigner, payload auth.JWSStatementPayloadV2) {
+func withStatementToken(t *testing.T, qctx *plugin.QueryContext, signer *auth.RelaySigner, payload siauth.JWSStatementPayloadV2) {
 	t.Helper()
-	token, err := signer.SignStatementV2(payload)
+	token, err := siauth.NewSigner(signer).SignStatementV2(payload)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1423,7 +1424,7 @@ func newSignedIngressWithoutV2Config(t *testing.T, cfg Config) (*Plugin, *auth.R
 	}
 	validator := auth.NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
 	cfg.Enabled = true
-	cfg.AuthValidator = validator
+	cfg.AuthValidator = siauth.NewValidator(validator)
 	cfg.Purpose = auth.QueryPurpose
 	if cfg.Writers == nil {
 		cfg.Writers = allowAllWriters{}

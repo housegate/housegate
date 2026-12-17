@@ -3,6 +3,7 @@ pkg/replay
 pkg/sitable
 pkg/schemaregistry
 pkg/storageintegrity
+pkg/siauth
 pkg/plugins/lthash
 pkg/plugins/sipeerguard
 pkg/plugins/sireserved

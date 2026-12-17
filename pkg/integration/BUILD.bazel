@@ -97,6 +97,7 @@ go_test(
         "//pkg/rewriter",
         "//pkg/route",
         "//pkg/schemaregistry",
+        "//pkg/siauth",
         "//pkg/sitable",
         "//pkg/sqlmeta",
         "//pkg/storageintegrity",
