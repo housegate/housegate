@@ -5,6 +5,7 @@ import (
 
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/sqlsurface"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
 
@@ -79,5 +80,5 @@ func sampleColumnsFor(schema payloadexec.TableSchema, listed []string) ([]chprot
 // matchUse returns (database, true, nil) for a standalone USE statement and
 // preserves parser errors that the signed lane must reject fail-closed.
 func matchUse(sql string) (string, bool, error) {
-	return sicore.ParseUseDatabaseStrict(sql)
+	return sqlsurface.ParseUseDatabaseStrict(sql)
 }

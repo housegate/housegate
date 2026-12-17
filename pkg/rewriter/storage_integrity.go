@@ -11,7 +11,7 @@ import (
 	pb "github.com/housegate/rewriter-proto/gen/pb"
 
 	"github.com/housegate/housegate/pkg/sitable"
-	sicore "github.com/housegate/housegate/pkg/storageintegrity"
+	"github.com/housegate/housegate/pkg/sqlsurface"
 )
 
 // ReadModeSettingKey is the per-query ClickHouse custom setting that selects
@@ -263,7 +263,7 @@ func requireNoReplicaUnderUnsafeLatest(snap sitable.Snapshot, ids []string) erro
 }
 
 // localizeReplicaServedUse drops the remote mapping of the target of a bare
-// USE (the form forward.Plugin routes, sicore.ParseUseDatabase) when the
+// USE (the form forward.Plugin routes, sqlsurface.ParseUseDatabase) when the
 // query's snapshot serves that database from a member's copy (spec 2026-10-14
 // §11): forward.Plugin kept the session on this host, and both engines refuse
 // a USE of a remote-mapped database. A USE names no table, so no read loses
@@ -272,7 +272,7 @@ func localizeReplicaServedUse(sql string, snap sitable.Snapshot, logicalToRemote
 	if len(logicalToRemote) == 0 || snap == nil {
 		return
 	}
-	db, ok := sicore.ParseUseDatabase(sql)
+	db, ok := sqlsurface.ParseUseDatabase(sql)
 	if ok && slices.Contains(sitable.ServedDatabases(snap), db) {
 		delete(logicalToRemote, db)
 	}

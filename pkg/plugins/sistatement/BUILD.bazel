@@ -36,6 +36,7 @@ go_library(
         "//pkg/replay/nativepayload",
         "//pkg/replay/payloadexec",
         "//pkg/sqlident",
+        "//pkg/sqlsurface",
         "//pkg/storageintegrity",
         "@com_github_clickhouse_ch_go//proto",
     ],

@@ -11,7 +11,7 @@ import (
 	"github.com/housegate/housegate/pkg/endpointtls"
 	"github.com/housegate/housegate/pkg/log"
 	"github.com/housegate/housegate/pkg/plugin"
-	sicore "github.com/housegate/housegate/pkg/storageintegrity"
+	"github.com/housegate/housegate/pkg/sqlsurface"
 )
 
 // The failover port of spec 2026-10-14 §11 (Plan S3-C4 K46), defined in
@@ -76,7 +76,7 @@ const (
 // failoverUse and its target for a standalone USE, and failoverOther for
 // everything else, an unreadable statement included.
 func classifyFailoverStatement(sql string) (failoverStatement, string) {
-	words, err := sicore.LeadingKeywords(sql, 1)
+	words, err := sqlsurface.LeadingKeywords(sql, 1)
 	if err != nil || len(words) == 0 {
 		return failoverOther, ""
 	}
@@ -84,11 +84,11 @@ func classifyFailoverStatement(sql string) (failoverStatement, string) {
 	case "SELECT":
 		return failoverRead, ""
 	case "WITH":
-		if sicore.WithListLeadsASelect(sql) {
+		if sqlsurface.WithListLeadsASelect(sql) {
 			return failoverRead, ""
 		}
 	case "USE":
-		if db, ok, err := sicore.ParseUseDatabaseStrict(sql); err == nil && ok && db != "" {
+		if db, ok, err := sqlsurface.ParseUseDatabaseStrict(sql); err == nil && ok && db != "" {
 			return failoverUse, db
 		}
 	}

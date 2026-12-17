@@ -19,7 +19,7 @@ go_library(
         "//pkg/plugin",
         "//pkg/registry",
         "//pkg/sitable",
-        "//pkg/storageintegrity",
+        "//pkg/sqlsurface",
     ],
 )
 

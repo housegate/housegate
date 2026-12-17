@@ -5,6 +5,7 @@ import (
 
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/plugin"
+	"github.com/housegate/housegate/pkg/sqlsurface"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
 
@@ -26,7 +27,7 @@ func (r *ReadModeInjector) OnQuery(_ context.Context, qctx *plugin.QueryContext)
 			return nil
 		}
 	}
-	words, err := sicore.LeadingKeywords(qctx.Query.Body, 1)
+	words, err := sqlsurface.LeadingKeywords(qctx.Query.Body, 1)
 	if err != nil || len(words) == 0 || (words[0] != "SELECT" && words[0] != "WITH") {
 		return nil
 	}

@@ -10,7 +10,7 @@ import (
 	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/log"
 	"github.com/housegate/housegate/pkg/registry"
-	sicore "github.com/housegate/housegate/pkg/storageintegrity"
+	"github.com/housegate/housegate/pkg/sqlsurface"
 )
 
 // defaultSwitchTimeout bounds the hosting lookups, the dial and the replayed
@@ -57,7 +57,7 @@ type hostingEntry struct {
 // An unreadable statement counts as stateful too: refusing a later switch is
 // safe.
 func holdsServerState(sql string) bool {
-	words, err := sicore.LeadingKeywords(sql, 4)
+	words, err := sqlsurface.LeadingKeywords(sql, 4)
 	if err != nil {
 		return true
 	}

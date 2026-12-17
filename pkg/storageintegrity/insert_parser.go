@@ -6,8 +6,12 @@ import (
 	"strings"
 
 	"github.com/housegate/housegate/pkg/sqlident"
+	"github.com/housegate/housegate/pkg/sqlsurface"
 )
 
+// ErrBackslashEscapedIdentifier, ErrNestedBlockComment and ErrBareHash are
+// declared by the lexer this parser runs on, sqlsurface.Scanner. Each name
+// here is that same value, so errors.Is matches under either name.
 var (
 	// ErrNotInsert means the first SQL token is not INSERT.
 	ErrNotInsert = errors.New("storage_integrity: statement is not an INSERT")
@@ -18,16 +22,18 @@ var (
 	// bytes depend on ClickHouse's C-style escape table. The SI lane supports
 	// doubled quote escaping and fails closed rather than risk signing a
 	// different structured target from the table ClickHouse executes against.
-	ErrBackslashEscapedIdentifier = errors.New("storage_integrity: backslash-escaped quoted identifiers are not supported on the SI lane")
+	ErrBackslashEscapedIdentifier = sqlsurface.ErrBackslashEscapedIdentifier
 	// ErrNestedBlockComment rejects a block comment that opens another one.
 	// ClickHouse nests block comments, so "/* /* */ x */" is one comment there
 	// while a first-"*/" scanner resumes at x; measured on 26.8, that let
 	// INSERT INTO t /* /* */ (a) -- */ (b) VALUES (7) write b while the
 	// scanner read a. The SI lane refuses rather than model nesting.
-	ErrNestedBlockComment = errors.New("storage_integrity: nested block comments are not supported on the SI lane")
+	ErrNestedBlockComment = sqlsurface.ErrNestedBlockComment
 	// ErrBareHash rejects a # that opens no ClickHouse comment: only "# " and
-	// "#!" do, and ClickHouse refuses any other # as a syntax error.
-	ErrBareHash = errors.New("storage_integrity: # that is not followed by a space or ! opens no ClickHouse comment")
+	// "#!" do, and ClickHouse refuses any other # as a syntax error. It is
+	// sqlsurface.ErrScannerBareHash, not sqlsurface.ErrBareHash, which
+	// sqlsurface.Scan reports under another text.
+	ErrBareHash = sqlsurface.ErrScannerBareHash
 )
 
 // InsertTarget is the decoded, structured target of an INSERT. Database and
@@ -85,15 +91,15 @@ func ResolveInsertTarget(sql, sessionDatabase string) (InsertTarget, error) {
 }
 
 func parseInsertTarget(sql string) (insertTargetParse, error) {
-	s := storageScanner{sql: sql}
-	word, ok, err := s.bareWord()
+	s := sqlsurface.Scanner{SQL: sql}
+	word, ok, err := s.BareWord()
 	if err != nil {
 		return insertTargetParse{}, err
 	}
 	if !ok || !strings.EqualFold(word, "INSERT") {
 		return insertTargetParse{}, ErrNotInsert
 	}
-	word, ok, err = s.bareWord()
+	word, ok, err = s.BareWord()
 	if err != nil {
 		return insertTargetParse{}, err
 	}
@@ -101,10 +107,10 @@ func parseInsertTarget(sql string) (insertTargetParse, error) {
 		return insertTargetParse{}, fmt.Errorf("storage_integrity: INSERT requires INTO followed by a table target")
 	}
 
-	if err := s.skip(); err != nil {
+	if err := s.Skip(); err != nil {
 		return insertTargetParse{}, err
 	}
-	first, quoted, ok, err := s.identifier()
+	first, quoted, ok, err := s.Identifier()
 	if err != nil {
 		return insertTargetParse{}, err
 	}
@@ -115,7 +121,7 @@ func parseInsertTarget(sql string) (insertTargetParse, error) {
 		return insertTargetParse{}, ErrInsertIntoFunction
 	}
 	if !quoted && strings.EqualFold(first, "TABLE") {
-		first, quoted, ok, err = s.identifier()
+		first, quoted, ok, err = s.Identifier()
 		if err != nil {
 			return insertTargetParse{}, err
 		}
@@ -127,12 +133,12 @@ func parseInsertTarget(sql string) (insertTargetParse, error) {
 		}
 	}
 
-	if err := s.skip(); err != nil {
+	if err := s.Skip(); err != nil {
 		return insertTargetParse{}, err
 	}
 	target := InsertTarget{Table: first}
-	if s.take('.') {
-		second, _, ok, err := s.identifier()
+	if s.Take('.') {
+		second, _, ok, err := s.Identifier()
 		if err != nil {
 			return insertTargetParse{}, err
 		}
@@ -142,14 +148,14 @@ func parseInsertTarget(sql string) (insertTargetParse, error) {
 		target.Database = first
 		target.Table = second
 		target.ExplicitDatabase = true
-		if err := s.skip(); err != nil {
+		if err := s.Skip(); err != nil {
 			return insertTargetParse{}, err
 		}
-		if s.take('.') {
+		if s.Take('.') {
 			return insertTargetParse{}, fmt.Errorf("storage_integrity: INSERT target must have at most database.table segments")
 		}
 	}
-	return insertTargetParse{target: target, end: s.pos}, nil
+	return insertTargetParse{target: target, end: s.Pos}, nil
 }
 
 // InsertColumnList decodes the optional column list immediately following the
@@ -159,16 +165,16 @@ func InsertColumnList(sql string) ([]string, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	s := storageScanner{sql: sql, pos: parsed.end}
-	if err := s.skip(); err != nil {
+	s := sqlsurface.Scanner{SQL: sql, Pos: parsed.end}
+	if err := s.Skip(); err != nil {
 		return nil, false, err
 	}
-	if !s.take('(') {
+	if !s.Take('(') {
 		return nil, false, nil
 	}
 	var cols []string
 	for {
-		name, _, ok, err := s.identifier()
+		name, _, ok, err := s.Identifier()
 		if err != nil {
 			return nil, true, err
 		}
@@ -176,13 +182,13 @@ func InsertColumnList(sql string) ([]string, bool, error) {
 			return nil, true, fmt.Errorf("storage_integrity: empty column name in INSERT column list")
 		}
 		cols = append(cols, name)
-		if err := s.skip(); err != nil {
+		if err := s.Skip(); err != nil {
 			return nil, true, err
 		}
 		switch {
-		case s.take(','):
+		case s.Take(','):
 			continue
-		case s.take(')'):
+		case s.Take(')'):
 			return cols, true, nil
 		default:
 			return nil, true, fmt.Errorf("storage_integrity: expected ',' or ')' in INSERT column list")
@@ -198,45 +204,45 @@ func InlineInsertSettingKeys(sql string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := storageScanner{sql: sql, pos: parsed.end}
+	s := sqlsurface.Scanner{SQL: sql, Pos: parsed.end}
 	depth := 0
 	for {
-		if err := s.skip(); err != nil {
+		if err := s.Skip(); err != nil {
 			return nil, err
 		}
-		if s.pos >= len(sql) {
+		if s.Pos >= len(sql) {
 			return nil, nil
 		}
-		switch sql[s.pos] {
+		switch sql[s.Pos] {
 		case '\'', '"', '`':
-			if err := s.skipQuoted(sql[s.pos]); err != nil {
+			if err := s.SkipQuoted(sql[s.Pos]); err != nil {
 				return nil, err
 			}
 		case '(':
 			depth++
-			s.pos++
+			s.Pos++
 		case ')':
 			if depth > 0 {
 				depth--
 			}
-			s.pos++
+			s.Pos++
 		default:
-			if isStorageIdentStart(sql[s.pos]) {
-				word := s.takeBareWord()
+			if sqlsurface.IsIdentifierStartByte(sql[s.Pos]) {
+				word := s.TakeBareWord()
 				if depth == 0 && strings.EqualFold(word, "SETTINGS") {
 					return parseInlineSettings(&s)
 				}
 				continue
 			}
-			s.pos++
+			s.Pos++
 		}
 	}
 }
 
-func parseInlineSettings(s *storageScanner) ([]string, error) {
+func parseInlineSettings(s *sqlsurface.Scanner) ([]string, error) {
 	var keys []string
 	for {
-		key, _, ok, err := s.identifier()
+		key, _, ok, err := s.Identifier()
 		if err != nil {
 			return nil, err
 		}
@@ -244,55 +250,55 @@ func parseInlineSettings(s *storageScanner) ([]string, error) {
 			return nil, fmt.Errorf("storage_integrity: malformed inline SETTINGS clause: setting name is required")
 		}
 		keys = append(keys, key)
-		if err := s.skip(); err != nil {
+		if err := s.Skip(); err != nil {
 			return nil, err
 		}
-		if !s.take('=') {
+		if !s.Take('=') {
 			return nil, fmt.Errorf("storage_integrity: malformed inline SETTINGS clause for %q: '=' is required", key)
 		}
 		haveValue := false
 		depth := 0
 		for {
-			if err := s.skip(); err != nil {
+			if err := s.Skip(); err != nil {
 				return nil, err
 			}
-			if s.pos >= len(s.sql) {
+			if s.Pos >= len(s.SQL) {
 				if !haveValue {
 					return nil, fmt.Errorf("storage_integrity: malformed inline SETTINGS value for %q", key)
 				}
 				return keys, nil
 			}
-			ch := s.sql[s.pos]
+			ch := s.SQL[s.Pos]
 			switch ch {
 			case '\'', '"', '`':
-				if err := s.skipQuoted(ch); err != nil {
+				if err := s.SkipQuoted(ch); err != nil {
 					return nil, err
 				}
 				haveValue = true
 			case '(', '[', '{':
 				depth++
 				haveValue = true
-				s.pos++
+				s.Pos++
 			case ')', ']', '}':
 				if depth > 0 {
 					depth--
 				}
 				haveValue = true
-				s.pos++
+				s.Pos++
 			case ',':
 				if depth != 0 {
 					haveValue = true
-					s.pos++
+					s.Pos++
 					continue
 				}
 				if !haveValue {
 					return nil, fmt.Errorf("storage_integrity: malformed inline SETTINGS value for %q", key)
 				}
-				s.pos++
+				s.Pos++
 				goto nextSetting
 			default:
-				if isStorageIdentStart(ch) {
-					word := s.takeBareWord()
+				if sqlsurface.IsIdentifierStartByte(ch) {
+					word := s.TakeBareWord()
 					if depth == 0 && haveValue && isInsertPayloadSourceKeyword(word) {
 						return keys, nil
 					}
@@ -300,7 +306,7 @@ func parseInlineSettings(s *storageScanner) ([]string, error) {
 					continue
 				}
 				haveValue = true
-				s.pos++
+				s.Pos++
 			}
 		}
 	nextSetting:
@@ -309,223 +315,4 @@ func parseInlineSettings(s *storageScanner) ([]string, error) {
 
 func isInsertPayloadSourceKeyword(word string) bool {
 	return strings.EqualFold(word, "FORMAT") || strings.EqualFold(word, "VALUES") || strings.EqualFold(word, "SELECT") || strings.EqualFold(word, "WITH")
-}
-
-// ParseUseDatabase returns the decoded database for a standalone USE command.
-// It accepts comments and quoted ClickHouse identifiers, including doubled
-// quote escapes. Parse failures are collapsed to no-match for non-SI callers;
-// correctness-critical callers must use ParseUseDatabaseStrict.
-func ParseUseDatabase(sql string) (string, bool) {
-	db, ok, _ := ParseUseDatabaseStrict(sql)
-	return db, ok
-}
-
-// ParseUseDatabaseStrict is the error-bearing form used by the SI signed lane.
-// In particular, it preserves ErrBackslashEscapedIdentifier so an ambiguous
-// USE cannot be forwarded while the agent silently retains a different session
-// database for the next unqualified INSERT.
-func ParseUseDatabaseStrict(sql string) (string, bool, error) {
-	s := storageScanner{sql: sql}
-	word, ok, err := s.bareWord()
-	if err != nil {
-		return "", false, err
-	}
-	if !ok || !strings.EqualFold(word, "USE") {
-		return "", false, nil
-	}
-	db, _, ok, err := s.identifier()
-	if err != nil {
-		return "", false, err
-	}
-	if !ok || db == "" {
-		return "", false, nil
-	}
-	if err := s.skip(); err != nil {
-		return "", false, err
-	}
-	if s.take(';') {
-		if err := s.skip(); err != nil {
-			return "", false, err
-		}
-	}
-	if s.pos != len(sql) {
-		return "", false, nil
-	}
-	return db, true, nil
-}
-
-// LeadingKeywords returns up to n leading bare words of sql, upper-cased,
-// skipping comments and whitespace with the lexer ParseUseDatabaseStrict
-// uses. It stops at the first token that is not a bare word; a lexer error
-// (an unterminated or nested block comment, a bare '#') is returned.
-func LeadingKeywords(sql string, n int) ([]string, error) {
-	s := storageScanner{sql: sql}
-	var out []string
-	for len(out) < n {
-		word, ok, err := s.bareWord()
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			break
-		}
-		out = append(out, strings.ToUpper(word))
-	}
-	return out, nil
-}
-
-type storageScanner struct {
-	sql string
-	pos int
-}
-
-func (s *storageScanner) skip() error {
-	for s.pos < len(s.sql) {
-		switch {
-		case isStorageSpace(s.sql[s.pos]):
-			s.pos++
-		case s.sql[s.pos] == '#':
-			if !strings.HasPrefix(s.sql[s.pos:], "# ") && !strings.HasPrefix(s.sql[s.pos:], "#!") {
-				return fmt.Errorf("%w at SQL byte %d", ErrBareHash, s.pos)
-			}
-			s.skipLineComment(2)
-		case s.pos+1 < len(s.sql) && s.sql[s.pos] == '-' && s.sql[s.pos+1] == '-':
-			s.skipLineComment(2)
-		case s.pos+1 < len(s.sql) && s.sql[s.pos] == '/' && s.sql[s.pos+1] == '*':
-			if err := s.skipBlockComment(); err != nil {
-				return err
-			}
-		default:
-			return nil
-		}
-	}
-	return nil
-}
-
-// skipBlockComment consumes the block comment at s.pos in ClickHouse's own
-// scan order -- an opener is matched before a closer, so "/*/" opens -- and
-// refuses the first nested opener instead of tracking depth.
-func (s *storageScanner) skipBlockComment() error {
-	start := s.pos
-	for i := s.pos + 2; i+1 < len(s.sql); i++ {
-		switch {
-		case s.sql[i] == '/' && s.sql[i+1] == '*':
-			return fmt.Errorf("%w at SQL byte %d", ErrNestedBlockComment, i)
-		case s.sql[i] == '*' && s.sql[i+1] == '/':
-			s.pos = i + 2
-			return nil
-		}
-	}
-	return fmt.Errorf("storage_integrity: unterminated SQL block comment at SQL byte %d", start)
-}
-
-// skipLineComment consumes a line comment through, not including, its \n.
-// Measured on ClickHouse 26.8, \n is the only terminator: \r, \v, \f, NUL
-// and Unicode line separators are comment text.
-func (s *storageScanner) skipLineComment(prefix int) {
-	s.pos += prefix
-	for s.pos < len(s.sql) && s.sql[s.pos] != '\n' {
-		s.pos++
-	}
-}
-
-func (s *storageScanner) bareWord() (string, bool, error) {
-	if err := s.skip(); err != nil {
-		return "", false, err
-	}
-	if s.pos >= len(s.sql) || !isStorageIdentStart(s.sql[s.pos]) {
-		return "", false, nil
-	}
-	return s.takeBareWord(), true, nil
-}
-
-func (s *storageScanner) takeBareWord() string {
-	start := s.pos
-	s.pos++
-	for s.pos < len(s.sql) && isStorageIdentPart(s.sql[s.pos]) {
-		s.pos++
-	}
-	return s.sql[start:s.pos]
-}
-
-func (s *storageScanner) identifier() (value string, quoted bool, ok bool, err error) {
-	if err := s.skip(); err != nil {
-		return "", false, false, err
-	}
-	if s.pos >= len(s.sql) {
-		return "", false, false, nil
-	}
-	if s.sql[s.pos] != '`' && s.sql[s.pos] != '"' {
-		if !isStorageIdentStart(s.sql[s.pos]) {
-			return "", false, false, nil
-		}
-		return s.takeBareWord(), false, true, nil
-	}
-	quote := s.sql[s.pos]
-	s.pos++
-	var b strings.Builder
-	for s.pos < len(s.sql) {
-		ch := s.sql[s.pos]
-		if ch == '\\' {
-			return "", true, false, fmt.Errorf("%w at SQL byte %d", ErrBackslashEscapedIdentifier, s.pos)
-		}
-		if ch == quote {
-			if s.pos+1 < len(s.sql) && s.sql[s.pos+1] == quote {
-				b.WriteByte(quote)
-				s.pos += 2
-				continue
-			}
-			s.pos++
-			if b.Len() == 0 {
-				return "", true, false, fmt.Errorf("storage_integrity: empty quoted identifier")
-			}
-			return b.String(), true, true, nil
-		}
-		b.WriteByte(ch)
-		s.pos++
-	}
-	return "", true, false, fmt.Errorf("storage_integrity: unterminated quoted identifier")
-}
-
-func (s *storageScanner) skipQuoted(quote byte) error {
-	if s.pos >= len(s.sql) || s.sql[s.pos] != quote {
-		return fmt.Errorf("storage_integrity: internal quoted-token cursor mismatch")
-	}
-	s.pos++
-	for s.pos < len(s.sql) {
-		if s.sql[s.pos] == '\\' && s.pos+1 < len(s.sql) {
-			s.pos += 2
-			continue
-		}
-		if s.sql[s.pos] == quote {
-			if s.pos+1 < len(s.sql) && s.sql[s.pos+1] == quote {
-				s.pos += 2
-				continue
-			}
-			s.pos++
-			return nil
-		}
-		s.pos++
-	}
-	return fmt.Errorf("storage_integrity: unterminated quoted SQL token")
-}
-
-func (s *storageScanner) take(ch byte) bool {
-	if s.pos < len(s.sql) && s.sql[s.pos] == ch {
-		s.pos++
-		return true
-	}
-	return false
-}
-
-func isStorageSpace(ch byte) bool {
-	return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f'
-}
-
-func isStorageIdentStart(ch byte) bool {
-	return ch == '_' || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
-}
-
-func isStorageIdentPart(ch byte) bool {
-	return isStorageIdentStart(ch) || (ch >= '0' && ch <= '9')
 }
