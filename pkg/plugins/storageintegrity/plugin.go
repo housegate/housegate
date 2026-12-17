@@ -28,6 +28,7 @@ import (
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/schemaregistry"
 	"github.com/housegate/housegate/pkg/siauth"
+	"github.com/housegate/housegate/pkg/sinetwork"
 	"github.com/housegate/housegate/pkg/sitable"
 	"github.com/housegate/housegate/pkg/sitable/querysnapshot"
 	"github.com/housegate/housegate/pkg/sqlident"
@@ -60,7 +61,7 @@ type Config struct {
 	// table so the ingress can compute its own schema_hash expectation
 	// (fail closed when unresolvable). NetworkID is the genesis network id
 	// every statement token must carry.
-	TableSchemas registry.TableSchemas
+	TableSchemas sinetwork.TableSchemas
 	NetworkID    string
 
 	// RequireTableSnapshot is set when storage integrity is enabled: every

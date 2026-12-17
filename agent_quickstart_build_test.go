@@ -28,8 +28,10 @@ import (
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/plugins/sistatement"
+	"github.com/housegate/housegate/pkg/proxy"
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/sinetwork"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
 
@@ -46,17 +48,17 @@ func newDiscoveringState(networkID string) *discoveringState {
 	return &discoveringState{InMemoryNetworkState: network.NewInMemoryNetworkState(), networkID: networkID}
 }
 
-func (d *discoveringState) StorageIntegrityInfo(context.Context, string) (registry.StorageIntegrityInfo, error) {
-	return registry.StorageIntegrityInfo{Enabled: true, NetworkID: d.networkID, ServerUnixTime: time.Now().Unix()}, nil
+func (d *discoveringState) StorageIntegrityInfo(context.Context, string) (sinetwork.StorageIntegrityInfo, error) {
+	return sinetwork.StorageIntegrityInfo{Enabled: true, NetworkID: d.networkID, ServerUnixTime: time.Now().Unix()}, nil
 }
 
 func (*discoveringState) StorageIntegrityWriterCheck(context.Context, string, string) (bool, error) {
 	return true, nil
 }
 
-func (d *discoveringState) StorageIntegrityTableStatus(ctx context.Context, database, table string) (registry.TableStatus, error) {
+func (d *discoveringState) StorageIntegrityTableStatus(ctx context.Context, database, table string) (sinetwork.TableStatus, error) {
 	d.statusCalls.Add(1)
-	return registry.TableStatusesFromSchemas(d.InMemoryNetworkState).StorageIntegrityTableStatus(ctx, database, table)
+	return sinetwork.TableStatusesFromSchemas(inMemorySchemas(d.InMemoryNetworkState)).StorageIntegrityTableStatus(ctx, database, table)
 }
 
 // statusOnlyState answers per-table status but not discovery.
@@ -65,9 +67,37 @@ type statusOnlyState struct {
 	statusCalls atomic.Int32
 }
 
-func (s *statusOnlyState) StorageIntegrityTableStatus(ctx context.Context, database, table string) (registry.TableStatus, error) {
+func (s *statusOnlyState) StorageIntegrityTableStatus(ctx context.Context, database, table string) (sinetwork.TableStatus, error) {
 	s.statusCalls.Add(1)
-	return registry.TableStatusesFromSchemas(s.InMemoryNetworkState).StorageIntegrityTableStatus(ctx, database, table)
+	return sinetwork.TableStatusesFromSchemas(inMemorySchemas(s.InMemoryNetworkState)).StorageIntegrityTableStatus(ctx, database, table)
+}
+
+// inMemorySchemas is ns as the declared-schema source a host injects through
+// Options.StorageIntegrityTableSchemas.
+func inMemorySchemas(ns *network.InMemoryNetworkState) sinetwork.TableSchemas {
+	return &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}
+}
+
+// answersFromRPCState reports whether statuses are rpc's own answers.
+func answersFromRPCState(statuses sinetwork.TableStatuses, rpc *network.RpcNetworkState) bool {
+	d, ok := statuses.(*sinetwork.RPCDiscovery)
+	return ok && d.RpcNetworkState == rpc
+}
+
+// requireReplicaFailover returns srv's replica failover policy and fails the
+// test unless it asks rpc's own discovery for replica hosts, rpc being the
+// state it reads databases and addresses from.
+func requireReplicaFailover(t *testing.T, srv *proxy.Server) *sinetwork.ReplicaFailover {
+	t.Helper()
+	failover, ok := srv.UpstreamFailover.(*sinetwork.ReplicaFailover)
+	if !ok {
+		t.Fatalf("UpstreamFailover = %T, want *sinetwork.ReplicaFailover", srv.UpstreamFailover)
+	}
+	discovery, ok := failover.Discovery.(*sinetwork.RPCDiscovery)
+	if !ok || failover.Databases != registry.Databases(discovery.RpcNetworkState) || failover.Topology != registry.Topology(discovery.RpcNetworkState) {
+		t.Fatalf("ReplicaFailover = %+v, want one RPC network state as discovery, databases and topology", failover)
+	}
+	return failover
 }
 
 // registryWithoutHosting hides the embedded state's DatabaseHosting method,
@@ -465,7 +495,7 @@ func TestAgentStatementOptions_Wiring(t *testing.T) {
 		}
 		// Spec 2026-10-09 §6.4: a burst of INSERTs costs one status lookup.
 		for range 3 {
-			if st, err := opts.Statuses.StorageIntegrityTableStatus(context.Background(), "shop", "orders"); err != nil || st.Status != registry.TableStatusActive {
+			if st, err := opts.Statuses.StorageIntegrityTableStatus(context.Background(), "shop", "orders"); err != nil || st.Status != sinetwork.TableStatusActive {
 				t.Fatalf("status = %+v, %v", st, err)
 			}
 		}
@@ -897,7 +927,7 @@ func TestBuildAgent_PinnedQuickstartSignsThroughPresetRPC(t *testing.T) {
 		t.Fatalf("pinned=%v discovery=%v statuses=%v", opts.PinnedUpstream, opts.Discovery != nil, opts.Statuses != nil)
 	}
 	st, err := opts.Statuses.StorageIntegrityTableStatus(context.Background(), "shop", "orders")
-	if err != nil || st.Status != registry.TableStatusActive {
+	if err != nil || st.Status != sinetwork.TableStatusActive {
 		t.Fatalf("status = %+v, %v", st, err)
 	}
 	mu.Lock()

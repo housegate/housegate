@@ -1,4 +1,4 @@
-package registry
+package sinetwork
 
 // TableSchema is one versioned, declared table-schema record mirrored from
 // network state. SchemaHash is the "0x"-prefixed payloadexec.TableSchemaHash;

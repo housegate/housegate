@@ -20,8 +20,8 @@ import (
 	"github.com/housegate/housegate/pkg/log"
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/plugin"
-	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/siauth"
+	"github.com/housegate/housegate/pkg/sinetwork"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
 
@@ -90,7 +90,7 @@ func newLanedFixture(t *testing.T, edit func(*Options)) *lanedFixture {
 	laneDir := t.TempDir()
 	metrics := &lanedMetrics{}
 	opts := Options{
-		Signer: siauth.NewSigner(signer), Schemas: ns, NetworkID: testNetworkID, Seq: legacy, MaxPayloadBytes: 1 << 20, Observer: metrics,
+		Signer: siauth.NewSigner(signer), Schemas: &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}, NetworkID: testNetworkID, Seq: legacy, MaxPayloadBytes: 1 << 20, Observer: metrics,
 		Lanes:              LaneModeAuto,
 		ClientLanesEnabled: func() bool { return true },
 		LaneDir:            func(string) (string, error) { return laneDir, nil },
@@ -414,7 +414,7 @@ type switchingDiscovery struct {
 	lanes bool
 }
 
-func (d *switchingDiscovery) StorageIntegrityInfo(ctx context.Context, db string) (registry.StorageIntegrityInfo, error) {
+func (d *switchingDiscovery) StorageIntegrityInfo(ctx context.Context, db string) (sinetwork.StorageIntegrityInfo, error) {
 	info, err := d.fakeDiscovery.StorageIntegrityInfo(ctx, db)
 	d.mu.Lock()
 	info.ClientLanesEnabled = d.lanes
@@ -426,7 +426,7 @@ func (d *switchingDiscovery) setLanes(v bool) { d.mu.Lock(); d.lanes = v; d.mu.U
 
 func (d *switchingDiscovery) calls() int { d.mu.Lock(); defer d.mu.Unlock(); return d.infoCalls }
 
-func discoveryLanedFixture(t *testing.T, d registry.StorageIntegrityDiscovery) (*lanedFixture, *time.Time) {
+func discoveryLanedFixture(t *testing.T, d sinetwork.StorageIntegrityDiscovery) (*lanedFixture, *time.Time) {
 	t.Helper()
 	clock := time.Unix(1_760_000_000, 0)
 	f := newLanedFixture(t, func(o *Options) {
@@ -526,12 +526,12 @@ type scriptedDiscovery struct {
 	calls int
 }
 
-func (d *scriptedDiscovery) StorageIntegrityInfo(context.Context, string) (registry.StorageIntegrityInfo, error) {
+func (d *scriptedDiscovery) StorageIntegrityInfo(context.Context, string) (sinetwork.StorageIntegrityInfo, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.calls++
 	if d.err != nil {
-		return registry.StorageIntegrityInfo{}, d.err
+		return sinetwork.StorageIntegrityInfo{}, d.err
 	}
 	info := goodInfo()
 	info.ClientLanesEnabled = d.lanes
@@ -602,7 +602,7 @@ type blockingDiscovery struct {
 	release chan struct{}
 }
 
-func (d *blockingDiscovery) StorageIntegrityInfo(ctx context.Context, db string) (registry.StorageIntegrityInfo, error) {
+func (d *blockingDiscovery) StorageIntegrityInfo(ctx context.Context, db string) (sinetwork.StorageIntegrityInfo, error) {
 	d.entered <- struct{}{}
 	<-d.release
 	return d.scriptedDiscovery.StorageIntegrityInfo(ctx, db)

@@ -72,14 +72,14 @@ func TestRpcNetworkStateIndexerSignerClient(t *testing.T) {
 	if a := rpc.AllIndexers()[3]; a.Signer != signer || a.StorageRPCPort != uint16(port) {
 		t.Fatalf("topology entry %+v", a)
 	}
-	if _, err := rpc.StorageIntegrityInfo(context.Background(), "db"); err != nil {
+	if err := askHosting(context.Background(), rpc, "db", "sentio_getStorageIntegrityInfo"); err != nil {
 		t.Fatalf("signer-verified indexer call: %v", err)
 	}
 	// Verification runs per connection: a new client (no kept-alive
 	// connection) re-checks against the signer registered now.
 	registered = "0x0000000000000000000000000000000000000001"
 	rpc.SetIndexerHTTPClient(cfg.HTTPClient(2 * time.Second))
-	if _, err := rpc.StorageIntegrityInfo(context.Background(), "db"); err == nil || !strings.Contains(err.Error(), "presented a certificate of signer") {
+	if err := askHosting(context.Background(), rpc, "db", "sentio_getStorageIntegrityInfo"); err == nil || !strings.Contains(err.Error(), "presented a certificate of signer") {
 		t.Fatalf("another registered signer: %v", err)
 	}
 }

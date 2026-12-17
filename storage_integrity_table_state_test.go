@@ -19,6 +19,7 @@ import (
 	"github.com/housegate/housegate/pkg/plugins/storageintegrity"
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/rewriter"
+	"github.com/housegate/housegate/pkg/sinetwork"
 	"github.com/housegate/housegate/pkg/sitable"
 	"github.com/housegate/housegate/pkg/sitable/querysnapshot"
 	"github.com/housegate/housegate/pkg/sqlmeta"
@@ -209,7 +210,7 @@ func newWriterRegistryOnly() writerRegistryOnly {
 
 // TestBuildServer_EnabledIngressNeedsNoDeclaredSchemaSource pins spec
 // 2026-09-24 §9.1: with storage integrity enabled the ingress binds the
-// query snapshot's schema, so it needs no registry.TableSchemas source; the
+// query snapshot's schema, so it needs no sinetwork.TableSchemas source; the
 // disabled ingress still does.
 func TestBuildServer_EnabledIngressNeedsNoDeclaredSchemaSource(t *testing.T) {
 	cfg := minimalServerCfg(t)
@@ -236,7 +237,7 @@ func TestBuildServer_EnabledIngressNeedsNoDeclaredSchemaSource(t *testing.T) {
 		Rewriter:                          stubRewriterFactory{},
 		StorageIntegrityAdmissionConsumer: &recordingAdmissionConsumer{},
 	}, nil)
-	if err == nil || !strings.Contains(err.Error(), "implements registry.TableSchemas") {
+	if err == nil || !strings.Contains(err.Error(), "implements sinetwork.TableSchemas") {
 		t.Fatalf("err = %v, want the disabled ingress to require a declared-schema source", err)
 	}
 }
@@ -251,7 +252,7 @@ func TestBuildServer_EnabledIngressRequiresSnapshotAndIgnoresDeclaredSchemas(t *
 	cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
 	cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
 	ns := network.NewInMemoryNetworkState()
-	var _ registry.TableSchemas = ns // the declared source is available
+	var _ sinetwork.TableSchemas = inMemorySchemas(ns) // the declared source is available
 	bs, err := buildServer(Options{
 		Config:                            cfg,
 		NetworkState:                      ns,
@@ -291,7 +292,7 @@ func TestStaticIngressRequiresADeclaredSchemaSource(t *testing.T) {
 	cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
 
 	_, _, err := resolveStorageIntegrityTableState(Options{Config: cfg}, registryOnly{network.NewInMemoryNetworkState()})
-	if err == nil || !strings.Contains(err.Error(), "implements registry.TableSchemas") {
+	if err == nil || !strings.Contains(err.Error(), "implements sinetwork.TableSchemas") {
 		t.Fatalf("err = %v, want startup refused without a declared-schema source", err)
 	}
 
@@ -328,7 +329,7 @@ func TestBuildServer_StaticIngressWithoutDeclaredSchemasFailsFast(t *testing.T) 
 		bs.teardown()
 		t.Fatal("buildServer succeeded, want startup refused without a declared-schema source")
 	}
-	if !strings.Contains(err.Error(), "implements registry.TableSchemas") {
+	if !strings.Contains(err.Error(), "implements sinetwork.TableSchemas") {
 		t.Fatalf("err = %v, want the declared-schema source error", err)
 	}
 }

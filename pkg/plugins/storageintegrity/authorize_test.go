@@ -10,6 +10,7 @@ import (
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/registry"
+	"github.com/housegate/housegate/pkg/sinetwork"
 	"github.com/housegate/housegate/pkg/sqlmeta"
 )
 
@@ -100,7 +101,7 @@ func TestIngressAuthorizerRechecksBeforeAdmission(t *testing.T) {
 	ns.DatabaseInfos["tenant"] = network.DatabaseInfo{DatabaseId: "tenant"}
 	account := network.AccountAddress(strings.ToLower(signer.Address()))
 	ns.DatabasePermissions[account] = network.DatabasePermissions{"tenant": registry.DbAuthWrite}
-	p, _ := newSignedIngressWithConfig(t, Config{TableSchemas: ns, NetworkID: "testnet-v2", Writers: ns, Operators: ns})
+	p, _ := newSignedIngressWithConfig(t, Config{TableSchemas: &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}, NetworkID: "testnet-v2", Writers: ns, Operators: ns})
 	sql := "INSERT INTO tenant.events FORMAT Native"
 	qctx := signedQueryContext(t, 61, signer, sql, sql, sqlmeta.StatementTypeInsert)
 	qctx.AccessedTables = []sqlmeta.AccessedTable{{IsStorageIntegrity: true, OriginalDatabase: "tenant", OriginalTable: "events"}}
@@ -132,7 +133,7 @@ func TestIngressForwardedSessionUsesHostResolvedOwner(t *testing.T) {
 	ns.DatabaseInfos["tenant"] = network.DatabaseInfo{DatabaseId: "tenant"}
 	ns.DatabasePermissions[azOwner] = network.DatabasePermissions{"tenant": registry.DbAuthOwner}
 	ns.SetOperator(azOwner, network.AccountAddress(signerAddr), true)
-	p, _ := newSignedIngressWithConfig(t, Config{TableSchemas: ns, NetworkID: "testnet-v2", Writers: ns, Operators: ns})
+	p, _ := newSignedIngressWithConfig(t, Config{TableSchemas: &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}, NetworkID: "testnet-v2", Writers: ns, Operators: ns})
 	sql := "INSERT INTO tenant.events FORMAT Native"
 	qctx := signedQueryContext(t, 62, signer, sql, sql, sqlmeta.StatementTypeInsert)
 	qctx.Session.State().SetPeerTrustForwarded("10.0.0.2:9000", true)

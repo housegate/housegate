@@ -19,8 +19,8 @@ func TestStorageEndpointScheme(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if got := r.storageEndpoint("idx.example.com", 33003); got != tc.want {
-			t.Errorf("%s: storageEndpoint = %q, want %q", name, got, tc.want)
+		if got := r.StorageEndpoint("idx.example.com", 33003); got != tc.want {
+			t.Errorf("%s: StorageEndpoint = %q, want %q", name, got, tc.want)
 		}
 	}
 }

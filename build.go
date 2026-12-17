@@ -57,6 +57,7 @@ import (
 	"github.com/housegate/housegate/pkg/reservedns"
 	"github.com/housegate/housegate/pkg/rewriter"
 	"github.com/housegate/housegate/pkg/siauth"
+	"github.com/housegate/housegate/pkg/sinetwork"
 	"github.com/housegate/housegate/pkg/sirewrite"
 	"github.com/housegate/housegate/pkg/sitable"
 	"github.com/housegate/housegate/pkg/sqlmeta"
@@ -1097,7 +1098,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		// With storage integrity enabled the ingress reads each query's
 		// snapshot; the declared-schema loader serves only the disabled case,
 		// where a rewriter marks the table SI on its own.
-		var ingressSchemas registry.TableSchemas
+		var ingressSchemas sinetwork.TableSchemas
 		if !siOptions.Enabled {
 			ingressSchemas, err = resolveTableSchemas(opts, reg, "storage_integrity.ingress")
 			if err != nil {
@@ -1749,14 +1750,14 @@ func agentNetworkState(opts Options, rf *redisFactory) (registry.Registry, error
 // resolveTableSchemas selects the declared-schema source used to bind SI
 // statement envelopes. Routing-only Registry implementations may omit schema
 // content, so embedders can supply the narrower interface independently.
-func resolveTableSchemas(opts Options, reg registry.Registry, feature string) (registry.TableSchemas, error) {
+func resolveTableSchemas(opts Options, reg registry.Registry, feature string) (sinetwork.TableSchemas, error) {
 	if opts.StorageIntegrityTableSchemas != nil {
 		return opts.StorageIntegrityTableSchemas, nil
 	}
-	if schemas, ok := reg.(registry.TableSchemas); ok && schemas != nil {
+	if schemas := sinetwork.PortsOf(reg).Schemas; schemas != nil {
 		return schemas, nil
 	}
-	return nil, fmt.Errorf("%s requires a NetworkState that implements registry.TableSchemas (YAML source or host-injected state); set Options.StorageIntegrityTableSchemas explicitly otherwise", feature)
+	return nil, fmt.Errorf("%s requires a NetworkState that implements sinetwork.TableSchemas (YAML source or host-injected state); set Options.StorageIntegrityTableSchemas explicitly otherwise", feature)
 }
 
 // resolveAgentTableStatuses selects the agent's per-INSERT table status source
@@ -1767,15 +1768,16 @@ func resolveTableSchemas(opts Options, reg registry.Registry, feature string) (r
 // table Ordinary. fromRegistry reports the second case, where every answer
 // is a lookup worth caching; callers must not compare interfaces to find it
 // out, since a host registry's dynamic type may not be comparable.
-func resolveAgentTableStatuses(opts Options, reg registry.Registry) (statuses registry.TableStatuses, fromRegistry bool, err error) {
+func resolveAgentTableStatuses(opts Options, reg registry.Registry) (statuses sinetwork.TableStatuses, fromRegistry bool, err error) {
 	if opts.StorageIntegrityTableSchemas != nil {
-		return registry.TableStatusesFromSchemas(opts.StorageIntegrityTableSchemas), false, nil
+		return sinetwork.TableStatusesFromSchemas(opts.StorageIntegrityTableSchemas), false, nil
 	}
-	if statuses, ok := reg.(registry.TableStatuses); ok && !isNilInterface(statuses) {
-		return statuses, true, nil
+	ports := sinetwork.PortsOf(reg)
+	if ports.Statuses != nil {
+		return ports.Statuses, true, nil
 	}
-	if schemas, ok := reg.(registry.TableSchemas); ok && !isNilInterface(schemas) {
-		return registry.TableStatusesFromSchemas(schemas), false, nil
+	if ports.Schemas != nil {
+		return sinetwork.TableStatusesFromSchemas(ports.Schemas), false, nil
 	}
 	return nil, false, fmt.Errorf("storage_integrity.agent requires a table status source: an RPC network state (sentio_getStorageIntegrityTableStatus), a YAML table_schemas fixture, or Options.StorageIntegrityTableSchemas")
 }
@@ -1812,12 +1814,9 @@ func agentStatementOptions(cfg *config.Config, opts Options, reg registry.Regist
 	if err != nil {
 		return sistatement.Options{}, "", err
 	}
-	var discovery registry.StorageIntegrityDiscovery
-	if d, ok := reg.(registry.StorageIntegrityDiscovery); ok && !isNilInterface(d) {
-		discovery = d
-		if fromRegistry {
-			statuses = registry.NewCachedTableStatuses(statuses, agentTableStatusCacheTTL, agentTableStatusFailureTTL, nil)
-		}
+	discovery := sinetwork.PortsOf(reg).Discovery
+	if discovery != nil && fromRegistry {
+		statuses = sinetwork.NewCachedTableStatuses(statuses, agentTableStatusCacheTTL, agentTableStatusFailureTTL, nil)
 	}
 	pinned := cfg.Agent.Upstream != ""
 	var hosting registry.DatabaseHosting
@@ -2098,11 +2097,13 @@ func buildAgentReplicaFailover(opts Options, rf *redisFactory) (proxy.UpstreamFa
 	if err != nil {
 		return nil, err
 	}
-	discovery, ok := reg.(registry.StorageIntegrityReplicaDiscovery)
-	if !ok || isNilInterface(discovery) {
+	// The agent's one replica-hosts cache lives in this value, as long as the
+	// failover policy that holds it.
+	discovery := sinetwork.PortsOf(reg).ReplicaHosts
+	if discovery == nil {
 		return nil, nil
 	}
-	return &agent.ReplicaFailover{Discovery: discovery, Databases: reg, Topology: reg}, nil
+	return &sinetwork.ReplicaFailover{Discovery: discovery, Databases: reg, Topology: reg}, nil
 }
 
 // dialRaw dials a configured plaintext upstream (a local ClickHouse or a

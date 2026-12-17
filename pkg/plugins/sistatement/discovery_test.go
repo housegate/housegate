@@ -17,12 +17,12 @@ import (
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/log"
 	"github.com/housegate/housegate/pkg/network"
-	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/siauth"
+	"github.com/housegate/housegate/pkg/sinetwork"
 )
 
 type fakeDiscovery struct {
-	info      registry.StorageIntegrityInfo
+	info      sinetwork.StorageIntegrityInfo
 	infoErr   error
 	writer    bool
 	writerErr error
@@ -31,7 +31,7 @@ type fakeDiscovery struct {
 	checked   []string
 }
 
-func (f *fakeDiscovery) StorageIntegrityInfo(context.Context, string) (registry.StorageIntegrityInfo, error) {
+func (f *fakeDiscovery) StorageIntegrityInfo(context.Context, string) (sinetwork.StorageIntegrityInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.infoCalls++
@@ -71,7 +71,7 @@ func discoveryPlugin(t *testing.T, d *fakeDiscovery, configured string, precheck
 	var opened []string
 	metrics := &discoveryMetrics{}
 	p, err := New(Options{
-		Signer: siauth.NewSigner(signer), Schemas: ns, NetworkID: configured, MaxPayloadBytes: 1 << 20,
+		Signer: siauth.NewSigner(signer), Schemas: &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}, NetworkID: configured, MaxPayloadBytes: 1 << 20,
 		Discovery: d, WriterPrecheck: precheck, Observer: metrics,
 		Now: func() time.Time { return time.Unix(1_760_000_000, 0) },
 		OpenSeq: func(networkID string) (*SeqCounter, error) {
@@ -86,8 +86,8 @@ func discoveryPlugin(t *testing.T, d *fakeDiscovery, configured string, precheck
 	return p, metrics, &opened
 }
 
-func goodInfo() registry.StorageIntegrityInfo {
-	return registry.StorageIntegrityInfo{Enabled: true, NetworkID: testNetworkID, ServerUnixTime: 1_760_000_000}
+func goodInfo() sinetwork.StorageIntegrityInfo {
+	return sinetwork.StorageIntegrityInfo{Enabled: true, NetworkID: testNetworkID, ServerUnixTime: 1_760_000_000}
 }
 
 func TestDiscovery_NetworkIDComesFromTheHostingIndexer(t *testing.T) {
@@ -325,7 +325,7 @@ func TestDiscovery_WriterPrecheck(t *testing.T) {
 // "unknown", not a refusal, and the server decides (controller ruling on
 // Task 13). It is not a discovery failure either.
 func TestDiscovery_WriterPrecheckUnhostedDatabaseIsUnknown(t *testing.T) {
-	d := &fakeDiscovery{info: goodInfo(), writerErr: fmt.Errorf("rpc: %w", registry.ErrDatabaseNotHosted)}
+	d := &fakeDiscovery{info: goodInfo(), writerErr: fmt.Errorf("rpc: %w", sinetwork.ErrDatabaseNotHosted)}
 	p, metrics, _ := discoveryPlugin(t, d, "", true)
 	q := insertQctx(newSession(1, ""), lateSQL)
 	if err := p.OnQuery(context.Background(), q); err != nil || q.DeferredInsert == nil {
@@ -387,13 +387,13 @@ func TestDiscovery_NewRequiresNetworkIDOnlyWithoutDiscovery(t *testing.T) {
 	}
 	ns := network.NewInMemoryNetworkState()
 	open := func(string) (*SeqCounter, error) { return nil, errors.New("unused") }
-	if _, err := New(Options{Signer: siauth.NewSigner(signer), Schemas: ns, MaxPayloadBytes: 1, OpenSeq: open}); err == nil || !strings.Contains(err.Error(), "network id is required") {
+	if _, err := New(Options{Signer: siauth.NewSigner(signer), Schemas: &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}, MaxPayloadBytes: 1, OpenSeq: open}); err == nil || !strings.Contains(err.Error(), "network id is required") {
 		t.Fatalf("without discovery: err = %v", err)
 	}
-	if _, err := New(Options{Signer: siauth.NewSigner(signer), Schemas: ns, MaxPayloadBytes: 1, OpenSeq: open, Discovery: &fakeDiscovery{}}); err != nil {
+	if _, err := New(Options{Signer: siauth.NewSigner(signer), Schemas: &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}, MaxPayloadBytes: 1, OpenSeq: open, Discovery: &fakeDiscovery{}}); err != nil {
 		t.Fatalf("with discovery: %v", err)
 	}
-	if _, err := New(Options{Signer: siauth.NewSigner(signer), Schemas: ns, MaxPayloadBytes: 1, NetworkID: testNetworkID}); err == nil || !strings.Contains(err.Error(), "seq counter or opener is required") {
+	if _, err := New(Options{Signer: siauth.NewSigner(signer), Schemas: &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}, MaxPayloadBytes: 1, NetworkID: testNetworkID}); err == nil || !strings.Contains(err.Error(), "seq counter or opener is required") {
 		t.Fatalf("without a counter: err = %v", err)
 	}
 }
@@ -418,7 +418,7 @@ func TestDiscovery_LazyOpenFailureAndCloseReleaseTheLock(t *testing.T) {
 	}
 	opens := 0
 	p, err := New(Options{
-		Signer: siauth.NewSigner(signer), Schemas: ns, MaxPayloadBytes: 1 << 20,
+		Signer: siauth.NewSigner(signer), Schemas: &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}, MaxPayloadBytes: 1 << 20,
 		Discovery: &fakeDiscovery{info: goodInfo(), writer: true},
 		OpenSeq: func(networkID string) (*SeqCounter, error) {
 			opens++
@@ -506,7 +506,7 @@ func TestDiscovery_CloseReleasesASuppliedCounter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := New(Options{Signer: siauth.NewSigner(signer), Schemas: network.NewInMemoryNetworkState(), NetworkID: testNetworkID, Seq: seq, MaxPayloadBytes: 1})
+	p, err := New(Options{Signer: siauth.NewSigner(signer), Schemas: &sinetwork.InMemorySchemas{InMemoryNetworkState: network.NewInMemoryNetworkState()}, NetworkID: testNetworkID, Seq: seq, MaxPayloadBytes: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

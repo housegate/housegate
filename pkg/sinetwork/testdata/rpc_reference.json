@@ -1,0 +1,4070 @@
+{
+ "hosts/a peer is unreachable, the next answers": {
+  "name": "hosts/a peer is unreachable, the next answers",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfos\",\"params\":[],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://zero.example:10100",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://two.example:10102",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":4}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://three.example:10103",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":5}"
+     }
+    ],
+    "result": [
+     0,
+     3
+    ],
+    "error": ""
+   }
+  ]
+ },
+ "hosts/another owner is skipped": {
+  "name": "hosts/another owner is skipped",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfos\",\"params\":[],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     }
+    ],
+    "result": [
+     2
+    ],
+    "error": ""
+   }
+  ]
+ },
+ "hosts/cache": {
+  "name": "hosts/cache",
+  "steps": [
+   {
+    "call": "first",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":1}"
+     }
+    ],
+    "result": [
+     0,
+     2
+    ],
+    "error": ""
+   },
+   {
+    "call": "changed answer, still cached",
+    "requests": [],
+    "result": [
+     0,
+     2
+    ],
+    "error": ""
+   },
+   {
+    "call": "another owner shares the entry",
+    "requests": [],
+    "result": [
+     0,
+     2
+    ],
+    "error": ""
+   },
+   {
+    "call": "another database asks",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":2}"
+     }
+    ],
+    "result": null,
+    "error": ""
+   },
+   {
+    "call": "one second before the TTL",
+    "requests": [],
+    "result": [
+     0,
+     2
+    ],
+    "error": ""
+   },
+   {
+    "call": "at the TTL",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     }
+    ],
+    "result": [
+     5
+    ],
+    "error": ""
+   },
+   {
+    "call": "expired, the source fails",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":4}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfos\",\"params\":[],\"id\":5}"
+     }
+    ],
+    "result": null,
+    "error": "rpc: replica hosts of shop: no indexer answered sentio_getStorageIntegrityInfo"
+   },
+   {
+    "call": "a failure is not cached",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":6}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfos\",\"params\":[],\"id\":7}"
+     }
+    ],
+    "result": null,
+    "error": "rpc: replica hosts of shop: no indexer answered sentio_getStorageIntegrityInfo"
+   },
+   {
+    "call": "recovered",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":8}"
+     }
+    ],
+    "result": [
+     4
+    ],
+    "error": ""
+   }
+  ]
+ },
+ "hosts/contexts": {
+  "name": "hosts/contexts",
+  "steps": [
+   {
+    "call": "canceled",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfos\",\"params\":[],\"id\":2}"
+     }
+    ],
+    "result": null,
+    "error": "rpc: replica hosts of shop: no indexer answered sentio_getStorageIntegrityInfo"
+   },
+   {
+    "call": "deadline",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": true,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": true,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfos\",\"params\":[],\"id\":4}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://zero.example:10100",
+      "content_type": "application/json",
+      "deadline": true,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":5}"
+     }
+    ],
+    "result": [
+     0
+    ],
+    "error": ""
+   }
+  ]
+ },
+ "hosts/indexer client and scheme": {
+  "name": "hosts/indexer client and scheme",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfos\",\"params\":[],\"id\":2}"
+     },
+     {
+      "client": "indexer",
+      "http": "POST https://zero.example:10100",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     }
+    ],
+    "result": [
+     0
+    ],
+    "error": ""
+   }
+  ]
+ },
+ "hosts/indexer list fails": {
+  "name": "hosts/indexer list fails",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfos\",\"params\":[],\"id\":2}"
+     }
+    ],
+    "result": null,
+    "error": "rpc: replica hosts of shop: no indexer answered sentio_getStorageIntegrityInfo"
+   }
+  ]
+ },
+ "hosts/indexer list is null": {
+  "name": "hosts/indexer list is null",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfos\",\"params\":[],\"id\":2}"
+     }
+    ],
+    "result": null,
+    "error": "rpc: replica hosts of shop: no indexer answered sentio_getStorageIntegrityInfo"
+   }
+  ]
+ },
+ "hosts/nobody answers": {
+  "name": "hosts/nobody answers",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfos\",\"params\":[],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://zero.example:10100",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://two.example:10102",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":4}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://three.example:10103",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":5}"
+     }
+    ],
+    "result": null,
+    "error": "rpc: replica hosts of shop: no indexer answered sentio_getStorageIntegrityInfo"
+   }
+  ]
+ },
+ "hosts/peers without an endpoint, at the source, repeated or listed twice": {
+  "name": "hosts/peers without an endpoint, at the source, repeated or listed twice",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfos\",\"params\":[],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://zero.example:10100",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://two.example:10102",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":4}"
+     }
+    ],
+    "result": [
+     6
+    ],
+    "error": ""
+   }
+  ]
+ },
+ "hosts/source another shape, a peer answers": {
+  "name": "hosts/source another shape, a peer answers",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfos\",\"params\":[],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://zero.example:10100",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://two.example:10102",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":4}"
+     }
+    ],
+    "result": [
+     0,
+     2
+    ],
+    "error": ""
+   }
+  ]
+ },
+ "hosts/source answers": {
+  "name": "hosts/source answers",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":1}"
+     }
+    ],
+    "result": [
+     2,
+     0
+    ],
+    "error": ""
+   }
+  ]
+ },
+ "hosts/source answers without the database": {
+  "name": "hosts/source answers without the database",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":1}"
+     }
+    ],
+    "result": null,
+    "error": ""
+   }
+  ]
+ },
+ "hosts/source http 500, a peer answers": {
+  "name": "hosts/source http 500, a peer answers",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfos\",\"params\":[],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://zero.example:10100",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://two.example:10102",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":4}"
+     }
+    ],
+    "result": [
+     0,
+     2
+    ],
+    "error": ""
+   }
+  ]
+ },
+ "hosts/source json-rpc error, a peer answers": {
+  "name": "hosts/source json-rpc error, a peer answers",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfos\",\"params\":[],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://zero.example:10100",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://two.example:10102",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":4}"
+     }
+    ],
+    "result": [
+     0,
+     2
+    ],
+    "error": ""
+   }
+  ]
+ },
+ "hosts/source malformed, a peer answers": {
+  "name": "hosts/source malformed, a peer answers",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfos\",\"params\":[],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://zero.example:10100",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://two.example:10102",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":4}"
+     }
+    ],
+    "result": [
+     0,
+     2
+    ],
+    "error": ""
+   }
+  ]
+ },
+ "hosts/source null, a peer answers": {
+  "name": "hosts/source null, a peer answers",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfos\",\"params\":[],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://zero.example:10100",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://two.example:10102",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":4}"
+     }
+    ],
+    "result": [
+     0,
+     2
+    ],
+    "error": ""
+   }
+  ]
+ },
+ "hosts/source unreachable": {
+  "name": "hosts/source unreachable",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfos\",\"params\":[],\"id\":2}"
+     }
+    ],
+    "result": null,
+    "error": "rpc: replica hosts of shop: no indexer answered sentio_getStorageIntegrityInfo"
+   }
+  ]
+ },
+ "info/contexts": {
+  "name": "info/contexts",
+  "steps": [
+   {
+    "call": "canceled",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     }
+    ],
+    "result": {
+     "enabled": false,
+     "network_id": "",
+     "keeper_shard_id": 0,
+     "si_indexer_id": null,
+     "self_indexer_id": null,
+     "enrolled": false,
+     "client_lanes_enabled": false,
+     "ingress_max_payload_bytes": 0,
+     "max_token_age_seconds": 0,
+     "default_read_mode": "",
+     "registry_version": 0,
+     "server_unix_time": 0,
+     "replica_databases": null,
+     "replica_hosts": null
+    },
+    "error": "rpc: database shop lookup: post: Post \"http://source.example:10003\": context canceled"
+   },
+   {
+    "call": "deadline",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": true,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": true,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":3}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": true,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":4}"
+     }
+    ],
+    "result": {
+     "enabled": true,
+     "network_id": "example-net",
+     "keeper_shard_id": 3,
+     "si_indexer_id": 1,
+     "self_indexer_id": 1,
+     "enrolled": true,
+     "client_lanes_enabled": true,
+     "ingress_max_payload_bytes": 1024,
+     "max_token_age_seconds": 60,
+     "default_read_mode": "safe",
+     "registry_version": 7,
+     "server_unix_time": 1760000000,
+     "replica_databases": [
+      "shop"
+     ],
+     "replica_hosts": {
+      "shop": [
+       2
+      ]
+     }
+    },
+    "error": ""
+   }
+  ]
+ },
+ "info/database lookup fails": {
+  "name": "info/database lookup fails",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     }
+    ],
+    "result": {
+     "enabled": false,
+     "network_id": "",
+     "keeper_shard_id": 0,
+     "si_indexer_id": null,
+     "self_indexer_id": null,
+     "enrolled": false,
+     "client_lanes_enabled": false,
+     "ingress_max_payload_bytes": 0,
+     "max_token_age_seconds": 0,
+     "default_read_mode": "",
+     "registry_version": 0,
+     "server_unix_time": 0,
+     "replica_databases": null,
+     "replica_hosts": null
+    },
+    "error": "rpc: database shop lookup: rpc error -32000: node is down"
+   }
+  ]
+ },
+ "info/hosting indexer unreachable, twice": {
+  "name": "info/hosting indexer unreachable, twice",
+  "steps": [
+   {
+    "call": "first",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     }
+    ],
+    "result": {
+     "enabled": false,
+     "network_id": "",
+     "keeper_shard_id": 0,
+     "si_indexer_id": null,
+     "self_indexer_id": null,
+     "enrolled": false,
+     "client_lanes_enabled": false,
+     "ingress_max_payload_bytes": 0,
+     "max_token_age_seconds": 0,
+     "default_read_mode": "",
+     "registry_version": 0,
+     "server_unix_time": 0,
+     "replica_databases": null,
+     "replica_hosts": null
+    },
+    "error": "rpc: getStorageIntegrityInfo at http://one.example:10101: post: Post \"http://one.example:10101\": dial tcp: connect: connection refused"
+   },
+   {
+    "call": "second",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":4}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":5}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":6}"
+     }
+    ],
+    "result": {
+     "enabled": false,
+     "network_id": "",
+     "keeper_shard_id": 0,
+     "si_indexer_id": null,
+     "self_indexer_id": null,
+     "enrolled": false,
+     "client_lanes_enabled": false,
+     "ingress_max_payload_bytes": 0,
+     "max_token_age_seconds": 0,
+     "default_read_mode": "",
+     "registry_version": 0,
+     "server_unix_time": 0,
+     "replica_databases": null,
+     "replica_hosts": null
+    },
+    "error": "rpc: getStorageIntegrityInfo at http://one.example:10101: post: Post \"http://one.example:10101\": dial tcp: connect: connection refused"
+   }
+  ]
+ },
+ "info/http 500": {
+  "name": "info/http 500",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     }
+    ],
+    "result": {
+     "enabled": false,
+     "network_id": "",
+     "keeper_shard_id": 0,
+     "si_indexer_id": null,
+     "self_indexer_id": null,
+     "enrolled": false,
+     "client_lanes_enabled": false,
+     "ingress_max_payload_bytes": 0,
+     "max_token_age_seconds": 0,
+     "default_read_mode": "",
+     "registry_version": 0,
+     "server_unix_time": 0,
+     "replica_databases": null,
+     "replica_hosts": null
+    },
+    "error": "rpc: getStorageIntegrityInfo at http://one.example:10101: rpc http 500: HTTP500 upstream failure\n"
+   }
+  ]
+ },
+ "info/indexer advertises a url": {
+  "name": "info/indexer advertises a url",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     }
+    ],
+    "result": {
+     "enabled": true,
+     "network_id": "example-net",
+     "keeper_shard_id": 3,
+     "si_indexer_id": 1,
+     "self_indexer_id": 1,
+     "enrolled": true,
+     "client_lanes_enabled": true,
+     "ingress_max_payload_bytes": 1024,
+     "max_token_age_seconds": 60,
+     "default_read_mode": "safe",
+     "registry_version": 7,
+     "server_unix_time": 1760000000,
+     "replica_databases": [
+      "shop"
+     ],
+     "replica_hosts": {
+      "shop": [
+       2
+      ]
+     }
+    },
+    "error": ""
+   }
+  ]
+ },
+ "info/indexer client and scheme": {
+  "name": "info/indexer client and scheme",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "indexer",
+      "http": "POST https://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     }
+    ],
+    "result": {
+     "enabled": true,
+     "network_id": "example-net",
+     "keeper_shard_id": 3,
+     "si_indexer_id": 1,
+     "self_indexer_id": 1,
+     "enrolled": true,
+     "client_lanes_enabled": true,
+     "ingress_max_payload_bytes": 1024,
+     "max_token_age_seconds": 60,
+     "default_read_mode": "safe",
+     "registry_version": 7,
+     "server_unix_time": 1760000000,
+     "replica_databases": [
+      "shop"
+     ],
+     "replica_hosts": {
+      "shop": [
+       2
+      ]
+     }
+    },
+    "error": ""
+   }
+  ]
+ },
+ "info/indexer lookup fails": {
+  "name": "info/indexer lookup fails",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     }
+    ],
+    "result": {
+     "enabled": false,
+     "network_id": "",
+     "keeper_shard_id": 0,
+     "si_indexer_id": null,
+     "self_indexer_id": null,
+     "enrolled": false,
+     "client_lanes_enabled": false,
+     "ingress_max_payload_bytes": 0,
+     "max_token_age_seconds": 0,
+     "default_read_mode": "",
+     "registry_version": 0,
+     "server_unix_time": 0,
+     "replica_databases": null,
+     "replica_hosts": null
+    },
+    "error": "rpc: indexer 1 hosting shop: rpc error -32000: node is down"
+   }
+  ]
+ },
+ "info/indexer without a storage port": {
+  "name": "info/indexer without a storage port",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     }
+    ],
+    "result": {
+     "enabled": false,
+     "network_id": "",
+     "keeper_shard_id": 0,
+     "si_indexer_id": null,
+     "self_indexer_id": null,
+     "enrolled": false,
+     "client_lanes_enabled": false,
+     "ingress_max_payload_bytes": 0,
+     "max_token_age_seconds": 0,
+     "default_read_mode": "",
+     "registry_version": 0,
+     "server_unix_time": 0,
+     "replica_databases": null,
+     "replica_hosts": null
+    },
+    "error": "rpc: indexer 1 hosting shop advertises no storage RPC endpoint"
+   }
+  ]
+ },
+ "info/json-rpc error": {
+  "name": "info/json-rpc error",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     }
+    ],
+    "result": {
+     "enabled": false,
+     "network_id": "",
+     "keeper_shard_id": 0,
+     "si_indexer_id": null,
+     "self_indexer_id": null,
+     "enrolled": false,
+     "client_lanes_enabled": false,
+     "ingress_max_payload_bytes": 0,
+     "max_token_age_seconds": 0,
+     "default_read_mode": "",
+     "registry_version": 0,
+     "server_unix_time": 0,
+     "replica_databases": null,
+     "replica_hosts": null
+    },
+    "error": "rpc: getStorageIntegrityInfo at http://one.example:10101: rpc error -32000: node is down"
+   }
+  ]
+ },
+ "info/malformed envelope": {
+  "name": "info/malformed envelope",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     }
+    ],
+    "result": {
+     "enabled": false,
+     "network_id": "",
+     "keeper_shard_id": 0,
+     "si_indexer_id": null,
+     "self_indexer_id": null,
+     "enrolled": false,
+     "client_lanes_enabled": false,
+     "ingress_max_payload_bytes": 0,
+     "max_token_age_seconds": 0,
+     "default_read_mode": "",
+     "registry_version": 0,
+     "server_unix_time": 0,
+     "replica_databases": null,
+     "replica_hosts": null
+    },
+    "error": "rpc: getStorageIntegrityInfo at http://one.example:10101: decode response: unexpected EOF"
+   }
+  ]
+ },
+ "info/method not found": {
+  "name": "info/method not found",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     }
+    ],
+    "result": {
+     "enabled": false,
+     "network_id": "",
+     "keeper_shard_id": 0,
+     "si_indexer_id": null,
+     "self_indexer_id": null,
+     "enrolled": false,
+     "client_lanes_enabled": false,
+     "ingress_max_payload_bytes": 0,
+     "max_token_age_seconds": 0,
+     "default_read_mode": "",
+     "registry_version": 0,
+     "server_unix_time": 0,
+     "replica_databases": null,
+     "replica_hosts": null
+    },
+    "error": "rpc: getStorageIntegrityInfo at http://one.example:10101: rpc error -32601: method not found: sentio_getStorageIntegrityInfo"
+   }
+  ]
+ },
+ "info/null": {
+  "name": "info/null",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     }
+    ],
+    "result": {
+     "enabled": false,
+     "network_id": "",
+     "keeper_shard_id": 0,
+     "si_indexer_id": null,
+     "self_indexer_id": null,
+     "enrolled": false,
+     "client_lanes_enabled": false,
+     "ingress_max_payload_bytes": 0,
+     "max_token_age_seconds": 0,
+     "default_read_mode": "",
+     "registry_version": 0,
+     "server_unix_time": 0,
+     "replica_databases": null,
+     "replica_hosts": null
+    },
+    "error": "rpc: getStorageIntegrityInfo at http://one.example:10101 returned null"
+   }
+  ]
+ },
+ "info/pending-delete database": {
+  "name": "info/pending-delete database",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     }
+    ],
+    "result": {
+     "enabled": true,
+     "network_id": "example-net",
+     "keeper_shard_id": 3,
+     "si_indexer_id": 1,
+     "self_indexer_id": 1,
+     "enrolled": true,
+     "client_lanes_enabled": true,
+     "ingress_max_payload_bytes": 1024,
+     "max_token_age_seconds": 60,
+     "default_read_mode": "safe",
+     "registry_version": 7,
+     "server_unix_time": 1760000000,
+     "replica_databases": [
+      "shop"
+     ],
+     "replica_hosts": {
+      "shop": [
+       2
+      ]
+     }
+    },
+    "error": ""
+   }
+  ]
+ },
+ "info/result of another shape": {
+  "name": "info/result of another shape",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     }
+    ],
+    "result": {
+     "enabled": false,
+     "network_id": "",
+     "keeper_shard_id": 0,
+     "si_indexer_id": null,
+     "self_indexer_id": null,
+     "enrolled": false,
+     "client_lanes_enabled": false,
+     "ingress_max_payload_bytes": 0,
+     "max_token_age_seconds": 0,
+     "default_read_mode": "",
+     "registry_version": 0,
+     "server_unix_time": 0,
+     "replica_databases": null,
+     "replica_hosts": null
+    },
+    "error": "rpc: getStorageIntegrityInfo at http://one.example:10101: decode result: json: cannot unmarshal array into Go value of type registry.StorageIntegrityInfo"
+   }
+  ]
+ },
+ "info/source unreachable": {
+  "name": "info/source unreachable",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     }
+    ],
+    "result": {
+     "enabled": false,
+     "network_id": "",
+     "keeper_shard_id": 0,
+     "si_indexer_id": null,
+     "self_indexer_id": null,
+     "enrolled": false,
+     "client_lanes_enabled": false,
+     "ingress_max_payload_bytes": 0,
+     "max_token_age_seconds": 0,
+     "default_read_mode": "",
+     "registry_version": 0,
+     "server_unix_time": 0,
+     "replica_databases": null,
+     "replica_hosts": null
+    },
+    "error": "rpc: database shop lookup: post: Post \"http://source.example:10003\": dial tcp: connect: connection refused"
+   }
+  ]
+ },
+ "info/success": {
+  "name": "info/success",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     }
+    ],
+    "result": {
+     "enabled": true,
+     "network_id": "example-net",
+     "keeper_shard_id": 3,
+     "si_indexer_id": 1,
+     "self_indexer_id": 1,
+     "enrolled": true,
+     "client_lanes_enabled": true,
+     "ingress_max_payload_bytes": 1024,
+     "max_token_age_seconds": 60,
+     "default_read_mode": "safe",
+     "registry_version": 7,
+     "server_unix_time": 1760000000,
+     "replica_databases": [
+      "shop"
+     ],
+     "replica_hosts": {
+      "shop": [
+       2
+      ]
+     }
+    },
+    "error": ""
+   }
+  ]
+ },
+ "info/unknown database": {
+  "name": "info/unknown database",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":2}"
+     }
+    ],
+    "result": {
+     "enabled": true,
+     "network_id": "example-net",
+     "keeper_shard_id": 3,
+     "si_indexer_id": 1,
+     "self_indexer_id": 1,
+     "enrolled": true,
+     "client_lanes_enabled": true,
+     "ingress_max_payload_bytes": 1024,
+     "max_token_age_seconds": 60,
+     "default_read_mode": "safe",
+     "registry_version": 7,
+     "server_unix_time": 1760000000,
+     "replica_databases": [
+      "shop"
+     ],
+     "replica_hosts": {
+      "shop": [
+       2
+      ]
+     }
+    },
+    "error": ""
+   }
+  ]
+ },
+ "info/unknown indexer": {
+  "name": "info/unknown indexer",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     }
+    ],
+    "result": {
+     "enabled": false,
+     "network_id": "",
+     "keeper_shard_id": 0,
+     "si_indexer_id": null,
+     "self_indexer_id": null,
+     "enrolled": false,
+     "client_lanes_enabled": false,
+     "ingress_max_payload_bytes": 0,
+     "max_token_age_seconds": 0,
+     "default_read_mode": "",
+     "registry_version": 0,
+     "server_unix_time": 0,
+     "replica_databases": null,
+     "replica_hosts": null
+    },
+    "error": "rpc: indexer 1 hosting shop advertises no storage RPC endpoint"
+   }
+  ]
+ },
+ "policy/candidates": {
+  "name": "policy/candidates",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[0],\"id\":3}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[2],\"id\":4}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[3],\"id\":5}"
+     }
+    ],
+    "result": [
+     "zero.example:9000",
+     "two.example:9002",
+     "three.example:9003"
+    ],
+    "error": ""
+   }
+  ]
+ },
+ "policy/contexts": {
+  "name": "policy/contexts",
+  "steps": [
+   {
+    "call": "canceled",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     }
+    ],
+    "result": null,
+    "error": "agent: replica failover: database shop is not in the network state"
+   },
+   {
+    "call": "deadline",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": true,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": true,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":3}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": true,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[0],\"id\":4}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": true,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[2],\"id\":5}"
+     }
+    ],
+    "result": [
+     "zero.example:9000",
+     "two.example:9002"
+    ],
+    "error": ""
+   },
+   {
+    "call": "canceled between two hosts",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":6}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[0],\"id\":7}"
+     }
+    ],
+    "result": null,
+    "error": "context canceled"
+   }
+  ]
+ },
+ "policy/database lookup fails": {
+  "name": "policy/database lookup fails",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     }
+    ],
+    "result": null,
+    "error": "agent: replica failover: database shop is not in the network state"
+   }
+  ]
+ },
+ "policy/host lookup fails": {
+  "name": "policy/host lookup fails",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[0],\"id\":3}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[2],\"id\":4}"
+     }
+    ],
+    "result": [
+     "two.example:9002"
+    ],
+    "error": ""
+   }
+  ]
+ },
+ "policy/host without a proxy port": {
+  "name": "policy/host without a proxy port",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[0],\"id\":3}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[3],\"id\":4}"
+     }
+    ],
+    "result": [
+     "three.example:9003"
+    ],
+    "error": ""
+   }
+  ]
+ },
+ "policy/host without an address": {
+  "name": "policy/host without an address",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[0],\"id\":3}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[3],\"id\":4}"
+     }
+    ],
+    "result": [
+     "three.example:9003"
+    ],
+    "error": ""
+   }
+  ]
+ },
+ "policy/hosts lookup fails": {
+  "name": "policy/hosts lookup fails",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfos\",\"params\":[],\"id\":3}"
+     }
+    ],
+    "result": null,
+    "error": "rpc: replica hosts of shop: no indexer answered sentio_getStorageIntegrityInfo"
+   }
+  ]
+ },
+ "policy/no database name": {
+  "name": "policy/no database name",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [],
+    "result": null,
+    "error": "agent: replica failover: the session has no database"
+   }
+  ]
+ },
+ "policy/no host": {
+  "name": "policy/no host",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":2}"
+     }
+    ],
+    "result": null,
+    "error": ""
+   }
+  ]
+ },
+ "policy/only the owner": {
+  "name": "policy/only the owner",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":2}"
+     }
+    ],
+    "result": null,
+    "error": ""
+   }
+  ]
+ },
+ "policy/quarantined owner": {
+  "name": "policy/quarantined owner",
+  "steps": [
+   {
+    "call": "reason",
+    "requests": [],
+    "result": {
+     "failover": true,
+     "reason": "owner_quarantined"
+    },
+    "error": ""
+   },
+   {
+    "call": "candidates",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[0],\"id\":3}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[2],\"id\":4}"
+     }
+    ],
+    "result": [
+     "zero.example:9000",
+     "two.example:9002"
+    ],
+    "error": ""
+   }
+  ]
+ },
+ "policy/reasons": {
+  "name": "policy/reasons",
+  "steps": [
+   {
+    "call": "hello, no cause, no exception",
+    "requests": [],
+    "result": {
+     "failover": false,
+     "reason": ""
+    },
+    "error": ""
+   },
+   {
+    "call": "hello, no cause, quarantined",
+    "requests": [],
+    "result": {
+     "failover": true,
+     "reason": "owner_unreachable"
+    },
+    "error": ""
+   },
+   {
+    "call": "hello, no cause, quarantined, seq unspent",
+    "requests": [],
+    "result": {
+     "failover": true,
+     "reason": "owner_unreachable"
+    },
+    "error": ""
+   },
+   {
+    "call": "hello, no cause, write-side quarantine",
+    "requests": [],
+    "result": {
+     "failover": true,
+     "reason": "owner_unreachable"
+    },
+    "error": ""
+   },
+   {
+    "call": "hello, no cause, another refusal",
+    "requests": [],
+    "result": {
+     "failover": true,
+     "reason": "owner_unreachable"
+    },
+    "error": ""
+   },
+   {
+    "call": "hello, no cause, unknown table",
+    "requests": [],
+    "result": {
+     "failover": true,
+     "reason": "owner_unreachable"
+    },
+    "error": ""
+   },
+   {
+    "call": "hello, eof, no exception",
+    "requests": [],
+    "result": {
+     "failover": true,
+     "reason": "owner_unreachable"
+    },
+    "error": ""
+   },
+   {
+    "call": "hello, eof, quarantined",
+    "requests": [],
+    "result": {
+     "failover": true,
+     "reason": "owner_unreachable"
+    },
+    "error": ""
+   },
+   {
+    "call": "hello, eof, quarantined, seq unspent",
+    "requests": [],
+    "result": {
+     "failover": true,
+     "reason": "owner_unreachable"
+    },
+    "error": ""
+   },
+   {
+    "call": "hello, eof, write-side quarantine",
+    "requests": [],
+    "result": {
+     "failover": true,
+     "reason": "owner_unreachable"
+    },
+    "error": ""
+   },
+   {
+    "call": "hello, eof, another refusal",
+    "requests": [],
+    "result": {
+     "failover": true,
+     "reason": "owner_unreachable"
+    },
+    "error": ""
+   },
+   {
+    "call": "hello, eof, unknown table",
+    "requests": [],
+    "result": {
+     "failover": true,
+     "reason": "owner_unreachable"
+    },
+    "error": ""
+   },
+   {
+    "call": "read, no cause, no exception",
+    "requests": [],
+    "result": {
+     "failover": false,
+     "reason": ""
+    },
+    "error": ""
+   },
+   {
+    "call": "read, no cause, quarantined",
+    "requests": [],
+    "result": {
+     "failover": true,
+     "reason": "owner_quarantined"
+    },
+    "error": ""
+   },
+   {
+    "call": "read, no cause, quarantined, seq unspent",
+    "requests": [],
+    "result": {
+     "failover": true,
+     "reason": "owner_quarantined"
+    },
+    "error": ""
+   },
+   {
+    "call": "read, no cause, write-side quarantine",
+    "requests": [],
+    "result": {
+     "failover": false,
+     "reason": ""
+    },
+    "error": ""
+   },
+   {
+    "call": "read, no cause, another refusal",
+    "requests": [],
+    "result": {
+     "failover": false,
+     "reason": ""
+    },
+    "error": ""
+   },
+   {
+    "call": "read, no cause, unknown table",
+    "requests": [],
+    "result": {
+     "failover": false,
+     "reason": ""
+    },
+    "error": ""
+   },
+   {
+    "call": "read, eof, no exception",
+    "requests": [],
+    "result": {
+     "failover": true,
+     "reason": "owner_unreachable"
+    },
+    "error": ""
+   },
+   {
+    "call": "read, eof, quarantined",
+    "requests": [],
+    "result": {
+     "failover": true,
+     "reason": "owner_quarantined"
+    },
+    "error": ""
+   },
+   {
+    "call": "read, eof, quarantined, seq unspent",
+    "requests": [],
+    "result": {
+     "failover": true,
+     "reason": "owner_quarantined"
+    },
+    "error": ""
+   },
+   {
+    "call": "read, eof, write-side quarantine",
+    "requests": [],
+    "result": {
+     "failover": false,
+     "reason": ""
+    },
+    "error": ""
+   },
+   {
+    "call": "read, eof, another refusal",
+    "requests": [],
+    "result": {
+     "failover": false,
+     "reason": ""
+    },
+    "error": ""
+   },
+   {
+    "call": "read, eof, unknown table",
+    "requests": [],
+    "result": {
+     "failover": false,
+     "reason": ""
+    },
+    "error": ""
+   }
+  ]
+ },
+ "policy/source unreachable": {
+  "name": "policy/source unreachable",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     }
+    ],
+    "result": null,
+    "error": "agent: replica failover: database shop is not in the network state"
+   }
+  ]
+ },
+ "policy/stale hosts": {
+  "name": "policy/stale hosts",
+  "steps": [
+   {
+    "call": "first",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[0],\"id\":3}"
+     }
+    ],
+    "result": [
+     "zero.example:9000"
+    ],
+    "error": ""
+   },
+   {
+    "call": "hosts cached, owner and addresses asked again",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":4}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[0],\"id\":5}"
+     }
+    ],
+    "result": [
+     "zero.example:9000"
+    ],
+    "error": ""
+   },
+   {
+    "call": "hosts expired",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":6}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":7}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[0],\"id\":8}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[2],\"id\":9}"
+     }
+    ],
+    "result": [
+     "zero.example:9000",
+     "two.example:9002"
+    ],
+    "error": ""
+   },
+   {
+    "call": "owner moved to the cached host",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":10}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[2],\"id\":11}"
+     }
+    ],
+    "result": [
+     "two.example:9002"
+    ],
+    "error": ""
+   }
+  ]
+ },
+ "policy/unknown database": {
+  "name": "policy/unknown database",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     }
+    ],
+    "result": null,
+    "error": "agent: replica failover: database shop is not in the network state"
+   }
+  ]
+ },
+ "policy/unknown host": {
+  "name": "policy/unknown host",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityInfo\",\"params\":[],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[0],\"id\":3}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[3],\"id\":4}"
+     }
+    ],
+    "result": [
+     "three.example:9003"
+    ],
+    "error": ""
+   }
+  ]
+ },
+ "status/contexts": {
+  "name": "status/contexts",
+  "steps": [
+   {
+    "call": "canceled",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     }
+    ],
+    "result": {
+     "status": "",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "",
+     "schema_hash": "",
+     "registry_version": 0
+    },
+    "error": "rpc: getStorageIntegrityTableStatus shop.orders: rpc: database shop lookup: post: Post \"http://source.example:10003\": context canceled"
+   },
+   {
+    "call": "deadline",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": true,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": true,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":3}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": true,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityTableStatus\",\"params\":[\"shop\",\"orders\"],\"id\":4}"
+     }
+    ],
+    "result": {
+     "status": "active",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "{\"table_id\":\"shop.orders\"}",
+     "schema_hash": "0xabc",
+     "registry_version": 42
+    },
+    "error": ""
+   }
+  ]
+ },
+ "status/database lookup fails": {
+  "name": "status/database lookup fails",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     }
+    ],
+    "result": {
+     "status": "",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "",
+     "schema_hash": "",
+     "registry_version": 0
+    },
+    "error": "rpc: getStorageIntegrityTableStatus shop.orders: rpc: database shop lookup: rpc error -32000: node is down"
+   }
+  ]
+ },
+ "status/gone": {
+  "name": "status/gone",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityTableStatus\",\"params\":[\"shop\",\"orders\"],\"id\":3}"
+     }
+    ],
+    "result": {
+     "status": "gone",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "",
+     "schema_hash": "",
+     "registry_version": 0
+    },
+    "error": ""
+   }
+  ]
+ },
+ "status/hosting indexer unreachable, twice": {
+  "name": "status/hosting indexer unreachable, twice",
+  "steps": [
+   {
+    "call": "first",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityTableStatus\",\"params\":[\"shop\",\"orders\"],\"id\":3}"
+     }
+    ],
+    "result": {
+     "status": "",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "",
+     "schema_hash": "",
+     "registry_version": 0
+    },
+    "error": "rpc: getStorageIntegrityTableStatus shop.orders: post: Post \"http://one.example:10101\": dial tcp: connect: connection refused"
+   },
+   {
+    "call": "second",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":4}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":5}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityTableStatus\",\"params\":[\"shop\",\"orders\"],\"id\":6}"
+     }
+    ],
+    "result": {
+     "status": "",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "",
+     "schema_hash": "",
+     "registry_version": 0
+    },
+    "error": "rpc: getStorageIntegrityTableStatus shop.orders: post: Post \"http://one.example:10101\": dial tcp: connect: connection refused"
+   }
+  ]
+ },
+ "status/http 500": {
+  "name": "status/http 500",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityTableStatus\",\"params\":[\"shop\",\"orders\"],\"id\":3}"
+     }
+    ],
+    "result": {
+     "status": "",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "",
+     "schema_hash": "",
+     "registry_version": 0
+    },
+    "error": "rpc: getStorageIntegrityTableStatus shop.orders: rpc http 500: HTTP500 upstream failure\n"
+   }
+  ]
+ },
+ "status/indexer advertises a url": {
+  "name": "status/indexer advertises a url",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityTableStatus\",\"params\":[\"shop\",\"orders\"],\"id\":3}"
+     }
+    ],
+    "result": {
+     "status": "active",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "{\"table_id\":\"shop.orders\"}",
+     "schema_hash": "0xabc",
+     "registry_version": 42
+    },
+    "error": ""
+   }
+  ]
+ },
+ "status/indexer client and scheme": {
+  "name": "status/indexer client and scheme",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "indexer",
+      "http": "POST https://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityTableStatus\",\"params\":[\"shop\",\"orders\"],\"id\":3}"
+     }
+    ],
+    "result": {
+     "status": "active",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "{\"table_id\":\"shop.orders\"}",
+     "schema_hash": "0xabc",
+     "registry_version": 42
+    },
+    "error": ""
+   }
+  ]
+ },
+ "status/indexer lookup fails": {
+  "name": "status/indexer lookup fails",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     }
+    ],
+    "result": {
+     "status": "",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "",
+     "schema_hash": "",
+     "registry_version": 0
+    },
+    "error": "rpc: getStorageIntegrityTableStatus shop.orders: rpc: indexer 1 hosting shop: rpc error -32000: node is down"
+   }
+  ]
+ },
+ "status/indexer without a storage port": {
+  "name": "status/indexer without a storage port",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     }
+    ],
+    "result": {
+     "status": "",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "",
+     "schema_hash": "",
+     "registry_version": 0
+    },
+    "error": "rpc: getStorageIntegrityTableStatus shop.orders: rpc: indexer 1 hosting shop advertises no storage RPC endpoint"
+   }
+  ]
+ },
+ "status/json-rpc error": {
+  "name": "status/json-rpc error",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityTableStatus\",\"params\":[\"shop\",\"orders\"],\"id\":3}"
+     }
+    ],
+    "result": {
+     "status": "",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "",
+     "schema_hash": "",
+     "registry_version": 0
+    },
+    "error": "rpc: getStorageIntegrityTableStatus shop.orders: rpc error -32000: node is down"
+   }
+  ]
+ },
+ "status/malformed envelope": {
+  "name": "status/malformed envelope",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityTableStatus\",\"params\":[\"shop\",\"orders\"],\"id\":3}"
+     }
+    ],
+    "result": {
+     "status": "",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "",
+     "schema_hash": "",
+     "registry_version": 0
+    },
+    "error": "rpc: getStorageIntegrityTableStatus shop.orders: decode response: unexpected EOF"
+   }
+  ]
+ },
+ "status/method not found": {
+  "name": "status/method not found",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityTableStatus\",\"params\":[\"shop\",\"orders\"],\"id\":3}"
+     }
+    ],
+    "result": {
+     "status": "",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "",
+     "schema_hash": "",
+     "registry_version": 0
+    },
+    "error": "rpc: getStorageIntegrityTableStatus shop.orders: rpc error -32601: method not found: sentio_getStorageIntegrityTableStatus"
+   }
+  ]
+ },
+ "status/null": {
+  "name": "status/null",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityTableStatus\",\"params\":[\"shop\",\"orders\"],\"id\":3}"
+     }
+    ],
+    "result": {
+     "status": "",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "",
+     "schema_hash": "",
+     "registry_version": 0
+    },
+    "error": "rpc: getStorageIntegrityTableStatus shop.orders returned null"
+   }
+  ]
+ },
+ "status/ordinary": {
+  "name": "status/ordinary",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityTableStatus\",\"params\":[\"shop\",\"orders\"],\"id\":3}"
+     }
+    ],
+    "result": {
+     "status": "ordinary",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "",
+     "schema_hash": "",
+     "registry_version": 0
+    },
+    "error": ""
+   }
+  ]
+ },
+ "status/pending": {
+  "name": "status/pending",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityTableStatus\",\"params\":[\"shop\",\"orders\"],\"id\":3}"
+     }
+    ],
+    "result": {
+     "status": "pending",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "",
+     "schema_hash": "",
+     "registry_version": 0
+    },
+    "error": ""
+   }
+  ]
+ },
+ "status/pending-delete database": {
+  "name": "status/pending-delete database",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityTableStatus\",\"params\":[\"shop\",\"orders\"],\"id\":3}"
+     }
+    ],
+    "result": {
+     "status": "active",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "{\"table_id\":\"shop.orders\"}",
+     "schema_hash": "0xabc",
+     "registry_version": 42
+    },
+    "error": ""
+   }
+  ]
+ },
+ "status/refused": {
+  "name": "status/refused",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityTableStatus\",\"params\":[\"shop\",\"orders\"],\"id\":3}"
+     }
+    ],
+    "result": {
+     "status": "refused",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "",
+     "schema_hash": "",
+     "registry_version": 0
+    },
+    "error": ""
+   }
+  ]
+ },
+ "status/replica": {
+  "name": "status/replica",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityTableStatus\",\"params\":[\"shop\",\"orders\"],\"id\":3}"
+     }
+    ],
+    "result": {
+     "status": "replica",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "{}",
+     "schema_hash": "0xabc",
+     "registry_version": 42,
+     "replica_of": 0,
+     "served_from": "0x5e1f",
+     "owner_entry": {
+      "indexer_id": 0,
+      "safe_block_seq": 812,
+      "applied_promotion_seq": 77
+     },
+     "frozen_since": 1760500000000
+    },
+    "error": ""
+   }
+  ]
+ },
+ "status/result of another shape": {
+  "name": "status/result of another shape",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityTableStatus\",\"params\":[\"shop\",\"orders\"],\"id\":3}"
+     }
+    ],
+    "result": {
+     "status": "",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "",
+     "schema_hash": "",
+     "registry_version": 0
+    },
+    "error": "rpc: getStorageIntegrityTableStatus shop.orders: decode result: json: cannot unmarshal array into Go value of type registry.TableStatus"
+   }
+  ]
+ },
+ "status/source unreachable": {
+  "name": "status/source unreachable",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     }
+    ],
+    "result": {
+     "status": "",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "",
+     "schema_hash": "",
+     "registry_version": 0
+    },
+    "error": "rpc: getStorageIntegrityTableStatus shop.orders: rpc: database shop lookup: post: Post \"http://source.example:10003\": dial tcp: connect: connection refused"
+   }
+  ]
+ },
+ "status/success": {
+  "name": "status/success",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityTableStatus\",\"params\":[\"shop\",\"orders\"],\"id\":3}"
+     }
+    ],
+    "result": {
+     "status": "active",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "{\"table_id\":\"shop.orders\"}",
+     "schema_hash": "0xabc",
+     "registry_version": 42
+    },
+    "error": ""
+   }
+  ]
+ },
+ "status/unknown database": {
+  "name": "status/unknown database",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityTableStatus\",\"params\":[\"shop\",\"orders\"],\"id\":2}"
+     }
+    ],
+    "result": {
+     "status": "active",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "{\"table_id\":\"shop.orders\"}",
+     "schema_hash": "0xabc",
+     "registry_version": 42
+    },
+    "error": ""
+   }
+  ]
+ },
+ "status/unknown indexer": {
+  "name": "status/unknown indexer",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     }
+    ],
+    "result": {
+     "status": "",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "",
+     "schema_hash": "",
+     "registry_version": 0
+    },
+    "error": "rpc: getStorageIntegrityTableStatus shop.orders: rpc: indexer 1 hosting shop advertises no storage RPC endpoint"
+   }
+  ]
+ },
+ "status/unknown name": {
+  "name": "status/unknown name",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getStorageIntegrityTableStatus\",\"params\":[\"shop\",\"orders\"],\"id\":3}"
+     }
+    ],
+    "result": {
+     "status": "",
+     "refused_code": "",
+     "refused_reason": "",
+     "schema_json": "",
+     "schema_hash": "",
+     "registry_version": 0
+    },
+    "error": "rpc: getStorageIntegrityTableStatus shop.orders: unknown status \"retiring\""
+   }
+  ]
+ },
+ "writer/contexts": {
+  "name": "writer/contexts",
+  "steps": [
+   {
+    "call": "canceled",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     }
+    ],
+    "result": false,
+    "error": "rpc: database shop lookup: post: Post \"http://source.example:10003\": context canceled"
+   },
+   {
+    "call": "deadline",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": true,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": true,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":3}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": true,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_isDatabaseWriter\",\"params\":[\"shop\",\"0x00000000000000000000000000000000000000b1\"],\"id\":4}"
+     }
+    ],
+    "result": true,
+    "error": ""
+   }
+  ]
+ },
+ "writer/database lookup fails": {
+  "name": "writer/database lookup fails",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     }
+    ],
+    "result": false,
+    "error": "rpc: database shop lookup: rpc error -32000: node is down"
+   }
+  ]
+ },
+ "writer/false": {
+  "name": "writer/false",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_isDatabaseWriter\",\"params\":[\"shop\",\"0x00000000000000000000000000000000000000b1\"],\"id\":3}"
+     }
+    ],
+    "result": false,
+    "error": ""
+   }
+  ]
+ },
+ "writer/hosting indexer unreachable, twice": {
+  "name": "writer/hosting indexer unreachable, twice",
+  "steps": [
+   {
+    "call": "first",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_isDatabaseWriter\",\"params\":[\"shop\",\"0x00000000000000000000000000000000000000b1\"],\"id\":3}"
+     }
+    ],
+    "result": false,
+    "error": "rpc: isDatabaseWriter at http://one.example:10101: post: Post \"http://one.example:10101\": dial tcp: connect: connection refused"
+   },
+   {
+    "call": "second",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":4}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":5}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_isDatabaseWriter\",\"params\":[\"shop\",\"0x00000000000000000000000000000000000000b1\"],\"id\":6}"
+     }
+    ],
+    "result": false,
+    "error": "rpc: isDatabaseWriter at http://one.example:10101: post: Post \"http://one.example:10101\": dial tcp: connect: connection refused"
+   }
+  ]
+ },
+ "writer/http 500": {
+  "name": "writer/http 500",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_isDatabaseWriter\",\"params\":[\"shop\",\"0x00000000000000000000000000000000000000b1\"],\"id\":3}"
+     }
+    ],
+    "result": false,
+    "error": "rpc: isDatabaseWriter at http://one.example:10101: rpc http 500: HTTP500 upstream failure\n"
+   }
+  ]
+ },
+ "writer/indexer advertises a url": {
+  "name": "writer/indexer advertises a url",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_isDatabaseWriter\",\"params\":[\"shop\",\"0x00000000000000000000000000000000000000b1\"],\"id\":3}"
+     }
+    ],
+    "result": true,
+    "error": ""
+   }
+  ]
+ },
+ "writer/indexer client and scheme": {
+  "name": "writer/indexer client and scheme",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "indexer",
+      "http": "POST https://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_isDatabaseWriter\",\"params\":[\"shop\",\"0x00000000000000000000000000000000000000b1\"],\"id\":3}"
+     }
+    ],
+    "result": true,
+    "error": ""
+   }
+  ]
+ },
+ "writer/indexer lookup fails": {
+  "name": "writer/indexer lookup fails",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     }
+    ],
+    "result": false,
+    "error": "rpc: indexer 1 hosting shop: rpc error -32000: node is down"
+   }
+  ]
+ },
+ "writer/indexer without a storage port": {
+  "name": "writer/indexer without a storage port",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     }
+    ],
+    "result": false,
+    "error": "rpc: indexer 1 hosting shop advertises no storage RPC endpoint"
+   }
+  ]
+ },
+ "writer/json-rpc error": {
+  "name": "writer/json-rpc error",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_isDatabaseWriter\",\"params\":[\"shop\",\"0x00000000000000000000000000000000000000b1\"],\"id\":3}"
+     }
+    ],
+    "result": false,
+    "error": "rpc: isDatabaseWriter at http://one.example:10101: rpc error -32000: node is down"
+   }
+  ]
+ },
+ "writer/malformed envelope": {
+  "name": "writer/malformed envelope",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_isDatabaseWriter\",\"params\":[\"shop\",\"0x00000000000000000000000000000000000000b1\"],\"id\":3}"
+     }
+    ],
+    "result": false,
+    "error": "rpc: isDatabaseWriter at http://one.example:10101: decode response: unexpected EOF"
+   }
+  ]
+ },
+ "writer/method not found": {
+  "name": "writer/method not found",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_isDatabaseWriter\",\"params\":[\"shop\",\"0x00000000000000000000000000000000000000b1\"],\"id\":3}"
+     }
+    ],
+    "result": false,
+    "error": "rpc: isDatabaseWriter at http://one.example:10101: rpc error -32601: method not found: sentio_isDatabaseWriter"
+   }
+  ]
+ },
+ "writer/null": {
+  "name": "writer/null",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_isDatabaseWriter\",\"params\":[\"shop\",\"0x00000000000000000000000000000000000000b1\"],\"id\":3}"
+     }
+    ],
+    "result": false,
+    "error": "rpc: isDatabaseWriter at http://one.example:10101 returned null"
+   }
+  ]
+ },
+ "writer/pending-delete database": {
+  "name": "writer/pending-delete database",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_isDatabaseWriter\",\"params\":[\"shop\",\"0x00000000000000000000000000000000000000b1\"],\"id\":3}"
+     }
+    ],
+    "result": true,
+    "error": ""
+   }
+  ]
+ },
+ "writer/result of another shape": {
+  "name": "writer/result of another shape",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_isDatabaseWriter\",\"params\":[\"shop\",\"0x00000000000000000000000000000000000000b1\"],\"id\":3}"
+     }
+    ],
+    "result": false,
+    "error": "rpc: isDatabaseWriter at http://one.example:10101: decode result: json: cannot unmarshal array into Go value of type bool"
+   }
+  ]
+ },
+ "writer/source unreachable": {
+  "name": "writer/source unreachable",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     }
+    ],
+    "result": false,
+    "error": "rpc: database shop lookup: post: Post \"http://source.example:10003\": dial tcp: connect: connection refused"
+   }
+  ]
+ },
+ "writer/success": {
+  "name": "writer/success",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://one.example:10101",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_isDatabaseWriter\",\"params\":[\"shop\",\"0x00000000000000000000000000000000000000b1\"],\"id\":3}"
+     }
+    ],
+    "result": true,
+    "error": ""
+   }
+  ]
+ },
+ "writer/unknown database": {
+  "name": "writer/unknown database",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     }
+    ],
+    "result": false,
+    "error": "rpc: isDatabaseWriter shop: database is not hosted by any known indexer"
+   }
+  ]
+ },
+ "writer/unknown indexer": {
+  "name": "writer/unknown indexer",
+  "steps": [
+   {
+    "call": "call",
+    "requests": [
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getDatabaseInfoById\",\"params\":[\"shop\"],\"id\":1}"
+     },
+     {
+      "client": "source",
+      "http": "POST http://source.example:10003",
+      "content_type": "application/json",
+      "deadline": false,
+      "body": "{\"jsonrpc\":\"2.0\",\"method\":\"sentio_getIndexerInfoById\",\"params\":[1],\"id\":2}"
+     }
+    ],
+    "result": false,
+    "error": "rpc: indexer 1 hosting shop advertises no storage RPC endpoint"
+   }
+  ]
+ }
+}

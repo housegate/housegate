@@ -239,19 +239,29 @@ func normalizeSignerAddress(address string) (normalized string, ok bool) {
 	return normalized, true
 }
 
-// --- registry.TableSchemas
+// --- declared table schemas
 
-func (s *InMemoryNetworkState) TableSchema(databaseId, tableId string, version uint32) (registry.TableSchema, bool) {
+// InMemoryState returns s. A struct that embeds *InMemoryNetworkState has this
+// method by promotion, so a package that builds on the schema records below can
+// recognise such a host registry and reach the state inside it.
+func (s *InMemoryNetworkState) InMemoryState() *InMemoryNetworkState { return s }
+
+// TableSchemaInfo returns the schema record declared for a table at version. A
+// record whose own coordinates contradict the key it is stored under is not
+// returned.
+func (s *InMemoryNetworkState) TableSchemaInfo(databaseId, tableId string, version uint32) (TableSchemaInfo, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	info, ok := s.TableSchemas[fmt.Sprintf("%s/%s@%d", databaseId, tableId, version)]
 	if !ok || !tableSchemaInfoMatches(info, databaseId, tableId, version) {
-		return registry.TableSchema{}, false
+		return TableSchemaInfo{}, false
 	}
-	return convertTableSchema(info), true
+	return info, true
 }
 
-func (s *InMemoryNetworkState) LatestTableSchema(databaseId, tableId string) (registry.TableSchema, bool) {
+// LatestTableSchemaInfo returns the schema record with the highest version
+// declared for a table, skipping the records TableSchemaInfo does not return.
+func (s *InMemoryNetworkState) LatestTableSchemaInfo(databaseId, tableId string) (TableSchemaInfo, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var (
@@ -274,9 +284,9 @@ func (s *InMemoryNetworkState) LatestTableSchema(databaseId, tableId string) (re
 		}
 	}
 	if !found {
-		return registry.TableSchema{}, false
+		return TableSchemaInfo{}, false
 	}
-	return convertTableSchema(latest), true
+	return latest, true
 }
 
 func parseTableSchemaKey(key string) (databaseId, tableId string, version uint32, ok bool) {
@@ -351,19 +361,8 @@ func convertDatabase(info DatabaseInfo) registry.Database {
 	}
 }
 
-func convertTableSchema(info TableSchemaInfo) registry.TableSchema {
-	return registry.TableSchema{
-		DatabaseId: info.DatabaseId,
-		TableId:    info.TableId,
-		Version:    info.Version,
-		SchemaHash: info.SchemaHash,
-		SchemaJson: info.SchemaJson,
-	}
-}
-
 // Compile-time check that InMemoryNetworkState satisfies the
 // consumer-side contract housegate's proxy chain depends on.
 var _ registry.Registry = (*InMemoryNetworkState)(nil)
-var _ registry.TableSchemas = (*InMemoryNetworkState)(nil)
 var _ registry.WriterAccess = (*InMemoryNetworkState)(nil)
 var _ registry.IndexerSigners = (*InMemoryNetworkState)(nil)

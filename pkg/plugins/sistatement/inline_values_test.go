@@ -19,6 +19,7 @@ import (
 	"github.com/housegate/housegate/pkg/replay/nativepayload"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/siauth"
+	"github.com/housegate/housegate/pkg/sinetwork"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
 
@@ -59,7 +60,7 @@ func inlineOptions(t *testing.T, ev ValuesEvaluator, declare bool) (Options, *Se
 		t.Fatal(err)
 	}
 	return Options{
-		Signer: siauth.NewSigner(signer), Schemas: ns, NetworkID: testNetworkID, Seq: seq, MaxPayloadBytes: 1 << 20, Evaluator: ev,
+		Signer: siauth.NewSigner(signer), Schemas: &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}, NetworkID: testNetworkID, Seq: seq, MaxPayloadBytes: 1 << 20, Evaluator: ev,
 		InlineValues: InlineValuesOptions{Enabled: true, EvaluationTimeout: 5 * time.Second, MaxRows: 1000},
 	}, seq
 }

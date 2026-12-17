@@ -73,6 +73,7 @@ go_test(
         "//pkg/replay/payloadexec",
         "//pkg/rewriter",
         "//pkg/siauth",
+        "//pkg/sinetwork",
         "//pkg/sitable",
         "//pkg/sitable/querysnapshot",
         "//pkg/sqlmeta",

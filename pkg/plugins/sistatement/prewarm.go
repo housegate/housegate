@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/housegate/housegate/pkg/chsession"
-	"github.com/housegate/housegate/pkg/registry"
+	"github.com/housegate/housegate/pkg/sinetwork"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
 
@@ -31,7 +31,7 @@ const prewarmTimeout = defaultSwitchTimeout
 // Active target the statement waits for both answers and its own context
 // (deadline and cancellation) is the lookups' only bound, as when they ran in
 // line.
-func (p *Plugin) targetLookups(ctx context.Context, target sicore.InsertTarget) (status registry.TableStatus, active bool, info infoLookup, writer writerAnswer) {
+func (p *Plugin) targetLookups(ctx context.Context, target sicore.InsertTarget) (status sinetwork.TableStatus, active bool, info infoLookup, writer writerAnswer) {
 	if p.discovery == nil {
 		status, active = p.activeStatus(ctx, target)
 		return status, active, info, writer

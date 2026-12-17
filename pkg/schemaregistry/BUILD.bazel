@@ -10,8 +10,8 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//pkg/lthash",
-        "//pkg/registry",
         "//pkg/replay/payloadexec",
+        "//pkg/sinetwork",
         "@com_github_clickhouse_clickhouse_go_v2//:clickhouse-go",
     ],
 )
@@ -25,7 +25,7 @@ go_test(
     embed = [":schemaregistry"],
     deps = [
         "//pkg/lthash",
-        "//pkg/registry",
         "//pkg/replay/payloadexec",
+        "//pkg/sinetwork",
     ],
 )

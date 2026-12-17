@@ -41,7 +41,7 @@ func TestBuildAgent_InlineValuesPrerequisites(t *testing.T) {
 			cfg.Materialize.Enabled = true
 			cfg.StorageIntegrity.Agent.InlineValues.Enabled = true
 			tc.mutate(cfg)
-			bs, err := buildAgentWithMaterializerBuilder(Options{Config: cfg, StorageIntegrityTableSchemas: network.NewInMemoryNetworkState()}, nil,
+			bs, err := buildAgentWithMaterializerBuilder(Options{Config: cfg, StorageIntegrityTableSchemas: inMemorySchemas(network.NewInMemoryNetworkState())}, nil,
 				func(*config.Config) (rewriter.Materializer, error) { return &recordingAgentMaterializer{}, nil })
 			if bs != nil {
 				bs.teardown()
@@ -72,7 +72,7 @@ func TestBuildAgent_InlineValuesLifecycleAndSelectedEndpoint(t *testing.T) {
 			}
 			m, e := &recordingAgentMaterializer{}, &recordingInlineEvaluator{}
 			var capturedDial func(context.Context, string) (net.Conn, error)
-			bs, err := buildAgentWithBuilders(Options{Config: cfg, NetworkState: network.NewInMemoryNetworkState(), StorageIntegrityTableSchemas: network.NewInMemoryNetworkState()}, nil,
+			bs, err := buildAgentWithBuilders(Options{Config: cfg, NetworkState: network.NewInMemoryNetworkState(), StorageIntegrityTableSchemas: inMemorySchemas(network.NewInMemoryNetworkState())}, nil,
 				func(*config.Config) (rewriter.Materializer, error) { return m, nil },
 				func(dial func(context.Context, string) (net.Conn, error), signer auth.Signer) inlineValuesEvaluator {
 					if signer == nil {
@@ -134,7 +134,7 @@ func TestBuildAgent_InlineValuesLifecycleAndSelectedEndpoint(t *testing.T) {
 func TestBuildAgent_InlineValuesDisabledDoesNotBuildEvaluator(t *testing.T) {
 	cfg := agentSICfg(t)
 	called := false
-	bs, err := buildAgentWithBuilders(Options{Config: cfg, StorageIntegrityTableSchemas: network.NewInMemoryNetworkState()}, nil,
+	bs, err := buildAgentWithBuilders(Options{Config: cfg, StorageIntegrityTableSchemas: inMemorySchemas(network.NewInMemoryNetworkState())}, nil,
 		func(*config.Config) (rewriter.Materializer, error) {
 			t.Fatal("disabled materializer constructed")
 			return nil, nil
@@ -174,7 +174,7 @@ func TestBuildAgent_InlineValuesHelperPreservesConfiguredAccountContext(t *testi
 			stop := make(chan struct{})
 			defer close(stop)
 			builtEvaluator := false
-			bs, err := buildAgentWithBuilders(Options{Config: cfg, StorageIntegrityTableSchemas: buildTestStorageIntegrityNetworkState()}, nil,
+			bs, err := buildAgentWithBuilders(Options{Config: cfg, StorageIntegrityTableSchemas: inMemorySchemas(buildTestStorageIntegrityNetworkState())}, nil,
 				func(*config.Config) (rewriter.Materializer, error) { return &recordingAgentMaterializer{}, nil },
 				func(_ func(context.Context, string) (net.Conn, error), signer auth.Signer) inlineValuesEvaluator {
 					builtEvaluator = true
@@ -329,14 +329,14 @@ func TestBuildAgent_OptionalMaterializerFailureDisablesInlineValues(t *testing.T
 	cfg.Materialize.Enabled, cfg.Materialize.Engine, cfg.Materialize.Optional = true, "native", true
 	cfg.StorageIntegrity.Agent.InlineValues.Enabled = true
 	failing := func(*config.Config) (rewriter.Materializer, error) { return nil, errors.New("fetch failed") }
-	bs, err := buildAgentWithMaterializerBuilder(Options{Config: cfg, StorageIntegrityTableSchemas: network.NewInMemoryNetworkState()}, nil, failing)
+	bs, err := buildAgentWithMaterializerBuilder(Options{Config: cfg, StorageIntegrityTableSchemas: inMemorySchemas(network.NewInMemoryNetworkState())}, nil, failing)
 	if err != nil {
 		t.Fatalf("an optional materializer must not fail startup: %v", err)
 	}
 	bs.teardown()
 
 	cfg.Materialize.Optional = false
-	if bs, err := buildAgentWithMaterializerBuilder(Options{Config: cfg, StorageIntegrityTableSchemas: network.NewInMemoryNetworkState()}, nil, failing); err == nil {
+	if bs, err := buildAgentWithMaterializerBuilder(Options{Config: cfg, StorageIntegrityTableSchemas: inMemorySchemas(network.NewInMemoryNetworkState())}, nil, failing); err == nil {
 		bs.teardown()
 		t.Fatal("an explicit materializer must stay fail-fast")
 	}
@@ -387,7 +387,7 @@ func TestBuildAgent_ImplicitMaterializerRewritesOnlyInlineValues(t *testing.T) {
 			cfg.Materialize.Optional, cfg.Materialize.Implicit = tc.implicit, tc.implicit
 			cfg.StorageIntegrity.Agent.InlineValues.Enabled = true
 			mat := &literalisingMaterializer{}
-			bs, err := buildAgentWithBuilders(Options{Config: cfg, StorageIntegrityTableSchemas: network.NewInMemoryNetworkState()}, nil,
+			bs, err := buildAgentWithBuilders(Options{Config: cfg, StorageIntegrityTableSchemas: inMemorySchemas(network.NewInMemoryNetworkState())}, nil,
 				func(*config.Config) (rewriter.Materializer, error) { return mat, nil },
 				func(func(context.Context, string) (net.Conn, error), auth.Signer) inlineValuesEvaluator {
 					return &recordingInlineEvaluator{}

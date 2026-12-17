@@ -15,34 +15,34 @@ import (
 
 	"github.com/housegate/housegate/pkg/auth"
 	"github.com/housegate/housegate/pkg/log"
-	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/siauth"
+	"github.com/housegate/housegate/pkg/sinetwork"
 )
 
 // scriptedStatuses answers every lookup with one status (or error) and
 // records the (database, table) pairs asked.
 type scriptedStatuses struct {
 	mu     sync.Mutex
-	status registry.TableStatus
+	status sinetwork.TableStatus
 	err    error
 	asked  []string
 }
 
-func (s *scriptedStatuses) StorageIntegrityTableStatus(_ context.Context, database, table string) (registry.TableStatus, error) {
+func (s *scriptedStatuses) StorageIntegrityTableStatus(_ context.Context, database, table string) (sinetwork.TableStatus, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.asked = append(s.asked, database+"."+table)
 	return s.status, s.err
 }
 
-func activeStatus(t *testing.T, schema payloadexec.TableSchema, hash string) registry.TableStatus {
+func activeStatus(t *testing.T, schema payloadexec.TableSchema, hash string) sinetwork.TableStatus {
 	t.Helper()
 	js, err := json.Marshal(schema)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return registry.TableStatus{Status: registry.TableStatusActive, SchemaJSON: string(js), SchemaHash: hash, RegistryVersion: 9}
+	return sinetwork.TableStatus{Status: sinetwork.TableStatusActive, SchemaJSON: string(js), SchemaHash: hash, RegistryVersion: 9}
 }
 
 type statusMetrics struct {
@@ -52,7 +52,7 @@ type statusMetrics struct {
 
 func (m *statusMetrics) TableStatusLookupFailed() { m.failed++ }
 
-func newStatusPlugin(t *testing.T, statuses registry.TableStatuses, inline bool, ev ValuesEvaluator) (*Plugin, *SeqCounter, *statusMetrics) {
+func newStatusPlugin(t *testing.T, statuses sinetwork.TableStatuses, inline bool, ev ValuesEvaluator) (*Plugin, *SeqCounter, *statusMetrics) {
 	t.Helper()
 	signer, err := auth.NewRelaySigner(testKey)
 	if err != nil {
@@ -80,8 +80,8 @@ func newStatusPlugin(t *testing.T, statuses registry.TableStatuses, inline bool,
 // replica (spec 2026-10-14 §11): the host refuses the unsigned INSERT 392
 // naming the table's owner.
 func TestPlugin_SignsActiveTablesOnly(t *testing.T) {
-	for _, status := range []string{registry.TableStatusOrdinary, registry.TableStatusPending, registry.TableStatusRefused, registry.TableStatusGone, registry.TableStatusReplica} {
-		statuses := &scriptedStatuses{status: registry.TableStatus{Status: status, RefusedCode: "column_type"}}
+	for _, status := range []string{sinetwork.TableStatusOrdinary, sinetwork.TableStatusPending, sinetwork.TableStatusRefused, sinetwork.TableStatusGone, sinetwork.TableStatusReplica} {
+		statuses := &scriptedStatuses{status: sinetwork.TableStatus{Status: status, RefusedCode: "column_type"}}
 		p, seq, _ := newStatusPlugin(t, statuses, false, nil)
 		q := insertQctx(newSession(1, ""), "INSERT INTO shop.orders FORMAT Native")
 		q.Query.Compression = proto.CompressionEnabled // a pass-through is not subject to the lane's rules
@@ -150,7 +150,7 @@ func TestPlugin_ActiveSchemaForAnotherTableIsRefused(t *testing.T) {
 // neither evaluates nor refuses a statement into a non-Active table.
 func TestPlugin_InlineValuesEvaluatesOnlyActiveTables(t *testing.T) {
 	ev := &fakeEvaluator{blocks: [][]proto.InputColumn{evaluatedBlock(1, "eu", 1.5)}}
-	statuses := &scriptedStatuses{status: registry.TableStatus{Status: registry.TableStatusPending}}
+	statuses := &scriptedStatuses{status: sinetwork.TableStatus{Status: sinetwork.TableStatusPending}}
 	p, seq, _ := newStatusPlugin(t, statuses, true, ev)
 	q := inlineQctx(newSession(6, ""), "INSERT INTO shop.orders VALUES (rand(), 'eu', 1.5)")
 	if err := p.OnQuery(context.Background(), q); err != nil {

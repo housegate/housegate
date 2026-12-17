@@ -13,9 +13,9 @@ import (
 
 	"github.com/housegate/housegate/pkg/auth"
 	"github.com/housegate/housegate/pkg/chproto"
-	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/siauth"
+	"github.com/housegate/housegate/pkg/sinetwork"
 )
 
 // rendezvous releases every caller once want callers have arrived, and fails
@@ -55,26 +55,26 @@ func (r *rendezvous) arrive() error {
 
 type rendezvousStatuses struct {
 	r      *rendezvous
-	status registry.TableStatus
+	status sinetwork.TableStatus
 }
 
-func (s *rendezvousStatuses) StorageIntegrityTableStatus(context.Context, string, string) (registry.TableStatus, error) {
+func (s *rendezvousStatuses) StorageIntegrityTableStatus(context.Context, string, string) (sinetwork.TableStatus, error) {
 	if err := s.r.arrive(); err != nil {
-		return registry.TableStatus{}, err
+		return sinetwork.TableStatus{}, err
 	}
 	return s.status, nil
 }
 
 type rendezvousDiscovery struct {
 	r      *rendezvous
-	info   registry.StorageIntegrityInfo
+	info   sinetwork.StorageIntegrityInfo
 	writer bool
 	err    error
 }
 
-func (d *rendezvousDiscovery) StorageIntegrityInfo(context.Context, string) (registry.StorageIntegrityInfo, error) {
+func (d *rendezvousDiscovery) StorageIntegrityInfo(context.Context, string) (sinetwork.StorageIntegrityInfo, error) {
 	if err := d.r.arrive(); err != nil {
-		return registry.StorageIntegrityInfo{}, err
+		return sinetwork.StorageIntegrityInfo{}, err
 	}
 	return d.info, nil
 }
@@ -86,7 +86,7 @@ func (d *rendezvousDiscovery) StorageIntegrityWriterCheck(context.Context, strin
 	return d.writer, d.err
 }
 
-func lookupPlugin(t *testing.T, statuses registry.TableStatuses, d registry.StorageIntegrityDiscovery, metrics Observer, opts ...func(*Options)) *Plugin {
+func lookupPlugin(t *testing.T, statuses sinetwork.TableStatuses, d sinetwork.StorageIntegrityDiscovery, metrics Observer, opts ...func(*Options)) *Plugin {
 	t.Helper()
 	signer, err := auth.NewRelaySigner(testKey)
 	if err != nil {
@@ -111,7 +111,7 @@ func lookupPlugin(t *testing.T, statuses registry.TableStatuses, d registry.Stor
 	return p
 }
 
-func activeTestStatus(t *testing.T) registry.TableStatus {
+func activeTestStatus(t *testing.T) sinetwork.TableStatus {
 	return activeStatus(t, testSchema(), payloadexec.TableSchemaHash(testNetworkID, testSchema()))
 }
 
@@ -148,7 +148,7 @@ func TestPlugin_SpeculativeWriterAnswerIsIgnoredForAnInactiveTarget(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			r := openRendezvous()
 			metrics := &discoveryMetrics{}
-			p := lookupPlugin(t, &scriptedStatuses{status: registry.TableStatus{Status: registry.TableStatusOrdinary}},
+			p := lookupPlugin(t, &scriptedStatuses{status: sinetwork.TableStatus{Status: sinetwork.TableStatusOrdinary}},
 				&rendezvousDiscovery{r: r, info: goodInfo(), writer: tc.writer, err: tc.err}, metrics)
 			q := insertQctx(newSession(1, ""), lateSQL)
 			if err := p.OnQuery(context.Background(), q); err != nil {
@@ -240,13 +240,13 @@ func TestPlugin_HandshakeWithoutDatabaseWarmsNothing(t *testing.T) {
 // ctxBlockingDiscovery holds every lookup until its context ends.
 type ctxBlockingDiscovery struct{ started chan struct{} }
 
-func (b *ctxBlockingDiscovery) StorageIntegrityInfo(ctx context.Context, _ string) (registry.StorageIntegrityInfo, error) {
+func (b *ctxBlockingDiscovery) StorageIntegrityInfo(ctx context.Context, _ string) (sinetwork.StorageIntegrityInfo, error) {
 	select {
 	case b.started <- struct{}{}:
 	default:
 	}
 	<-ctx.Done()
-	return registry.StorageIntegrityInfo{}, ctx.Err()
+	return sinetwork.StorageIntegrityInfo{}, ctx.Err()
 }
 
 func (b *ctxBlockingDiscovery) StorageIntegrityWriterCheck(ctx context.Context, _, _ string) (bool, error) {
@@ -292,16 +292,16 @@ func (w *warmingEvaluator) Warm(_ context.Context, req ValuesEvaluation) {
 // warmGatedStatuses answers only after the evaluator was asked to warm.
 type warmGatedStatuses struct {
 	warmed <-chan ValuesEvaluation
-	status registry.TableStatus
+	status sinetwork.TableStatus
 	got    ValuesEvaluation
 }
 
-func (s *warmGatedStatuses) StorageIntegrityTableStatus(context.Context, string, string) (registry.TableStatus, error) {
+func (s *warmGatedStatuses) StorageIntegrityTableStatus(context.Context, string, string) (sinetwork.TableStatus, error) {
 	select {
 	case s.got = <-s.warmed:
 		return s.status, nil
 	case <-time.After(2 * time.Second):
-		return registry.TableStatus{}, errors.New("the evaluator was not warmed during the lookups")
+		return sinetwork.TableStatus{}, errors.New("the evaluator was not warmed during the lookups")
 	}
 }
 
@@ -408,7 +408,7 @@ func TestUpstreamValuesEvaluator_FailedWarmIsHarmless(t *testing.T) {
 // Active leaves nothing behind: once discovery recovers, the next Active
 // INSERT asks again instead of reusing the failure.
 func TestPlugin_SpeculativeInfoFailureIsNotRememberedForAnInactiveTarget(t *testing.T) {
-	statuses := &scriptedStatuses{status: registry.TableStatus{Status: registry.TableStatusOrdinary}}
+	statuses := &scriptedStatuses{status: sinetwork.TableStatus{Status: sinetwork.TableStatusOrdinary}}
 	d := &fakeDiscovery{infoErr: errors.New("transient"), writer: true}
 	p := lookupPlugin(t, statuses, d, &discoveryMetrics{})
 	if err := p.OnQuery(context.Background(), insertQctx(newSession(1, ""), lateSQL)); err != nil {
@@ -432,7 +432,7 @@ func TestPlugin_SpeculativeInfoFailureIsNotRememberedForAnInactiveTarget(t *test
 // speculative lookups.
 func TestPlugin_InactiveInsertDoesNotWaitForSpeculativeLookups(t *testing.T) {
 	d := &ctxBlockingDiscovery{started: make(chan struct{}, 1)}
-	p := lookupPlugin(t, &scriptedStatuses{status: registry.TableStatus{Status: registry.TableStatusOrdinary}}, d, &discoveryMetrics{})
+	p := lookupPlugin(t, &scriptedStatuses{status: sinetwork.TableStatus{Status: sinetwork.TableStatusOrdinary}}, d, &discoveryMetrics{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
@@ -455,10 +455,10 @@ type gatedInfoDiscovery struct {
 	calls   int
 	started chan struct{}
 	release chan struct{}
-	infos   []registry.StorageIntegrityInfo
+	infos   []sinetwork.StorageIntegrityInfo
 }
 
-func (g *gatedInfoDiscovery) StorageIntegrityInfo(context.Context, string) (registry.StorageIntegrityInfo, error) {
+func (g *gatedInfoDiscovery) StorageIntegrityInfo(context.Context, string) (sinetwork.StorageIntegrityInfo, error) {
 	g.mu.Lock()
 	n := g.calls
 	g.calls++
@@ -474,7 +474,7 @@ func (g *gatedInfoDiscovery) StorageIntegrityWriterCheck(context.Context, string
 	return true, nil
 }
 
-func lanesInfo(enabled bool) registry.StorageIntegrityInfo {
+func lanesInfo(enabled bool) sinetwork.StorageIntegrityInfo {
 	info := goodInfo()
 	info.ClientLanesEnabled = enabled
 	return info
@@ -506,7 +506,7 @@ func startGatedPrewarm(t *testing.T, g *gatedInfoDiscovery, between func(p *Plug
 // A prewarm answer that lands after a newer foreground answer does not
 // replace it.
 func TestPlugin_LatePrewarmDoesNotReplaceANewerAnswer(t *testing.T) {
-	g := &gatedInfoDiscovery{infos: []registry.StorageIntegrityInfo{lanesInfo(true), lanesInfo(false)}}
+	g := &gatedInfoDiscovery{infos: []sinetwork.StorageIntegrityInfo{lanesInfo(true), lanesInfo(false)}}
 	p := startGatedPrewarm(t, g, func(p *Plugin) {
 		if lk := p.siInfo(context.Background(), "shop"); lk.err != nil || lk.info.ClientLanesEnabled {
 			t.Fatalf("foreground lookup = %+v", lk)
@@ -522,7 +522,7 @@ func TestPlugin_LatePrewarmDoesNotReplaceANewerAnswer(t *testing.T) {
 // A prewarm answer that lands after the ingress refused the lane does not
 // restore client_lanes_enabled.
 func TestPlugin_LatePrewarmDoesNotUndoLaneExpiry(t *testing.T) {
-	g := &gatedInfoDiscovery{infos: []registry.StorageIntegrityInfo{lanesInfo(true)}}
+	g := &gatedInfoDiscovery{infos: []sinetwork.StorageIntegrityInfo{lanesInfo(true)}}
 	p := startGatedPrewarm(t, g, func(p *Plugin) {
 		if lk := p.siInfo(context.Background(), "shop"); lk.err != nil {
 			t.Fatalf("foreground lookup: %v", lk.err)
@@ -549,7 +549,7 @@ func (d *deadlineDiscovery) record(ctx context.Context) {
 	d.mu.Unlock()
 }
 
-func (d *deadlineDiscovery) StorageIntegrityInfo(ctx context.Context, _ string) (registry.StorageIntegrityInfo, error) {
+func (d *deadlineDiscovery) StorageIntegrityInfo(ctx context.Context, _ string) (sinetwork.StorageIntegrityInfo, error) {
 	d.record(ctx)
 	return goodInfo(), nil
 }
@@ -583,9 +583,9 @@ type cancelDiscovery struct {
 	answered chan struct{}
 }
 
-func (c *cancelDiscovery) StorageIntegrityInfo(ctx context.Context, _ string) (registry.StorageIntegrityInfo, error) {
+func (c *cancelDiscovery) StorageIntegrityInfo(ctx context.Context, _ string) (sinetwork.StorageIntegrityInfo, error) {
 	<-ctx.Done()
-	return registry.StorageIntegrityInfo{}, ctx.Err()
+	return sinetwork.StorageIntegrityInfo{}, ctx.Err()
 }
 
 func (c *cancelDiscovery) StorageIntegrityWriterCheck(context.Context, string, string) (bool, error) {
@@ -635,7 +635,7 @@ type firstBlocksDiscovery struct {
 	started chan struct{}
 }
 
-func (f *firstBlocksDiscovery) StorageIntegrityInfo(ctx context.Context, _ string) (registry.StorageIntegrityInfo, error) {
+func (f *firstBlocksDiscovery) StorageIntegrityInfo(ctx context.Context, _ string) (sinetwork.StorageIntegrityInfo, error) {
 	f.mu.Lock()
 	n := f.calls
 	f.calls++
@@ -643,7 +643,7 @@ func (f *firstBlocksDiscovery) StorageIntegrityInfo(ctx context.Context, _ strin
 	if n == 0 {
 		close(f.started)
 		<-ctx.Done()
-		return registry.StorageIntegrityInfo{}, ctx.Err()
+		return sinetwork.StorageIntegrityInfo{}, ctx.Err()
 	}
 	return goodInfo(), nil
 }

@@ -15,8 +15,8 @@ import (
 )
 
 // The failover port of spec 2026-10-14 §11 (Plan S3-C4 K46), defined in
-// pkg/plugin so that a plugin package (agent.ReplicaFailover) implements it
-// without importing pkg/proxy.
+// pkg/plugin so that its implementation (sinetwork.ReplicaFailover) does not
+// import pkg/proxy.
 type (
 	FailoverPhase    = plugin.FailoverPhase
 	UpstreamFailover = plugin.UpstreamFailover

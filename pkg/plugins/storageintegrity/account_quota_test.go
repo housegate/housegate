@@ -12,6 +12,7 @@ import (
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/registry"
+	"github.com/housegate/housegate/pkg/sinetwork"
 	"github.com/housegate/housegate/pkg/sqlmeta"
 )
 
@@ -340,7 +341,7 @@ func TestIngressAccountQuotaKeysByPrincipal(t *testing.T) {
 	ns.DatabasePermissions[network.AccountAddress(signerAddr)] = network.DatabasePermissions{"tenant": registry.DbAuthWrite}
 	ns.SetOperator(azOwner, network.AccountAddress(signerAddr), true)
 	q, _ := newTestQuota(t, AccountQuotaEnforce, 1, 1<<20)
-	p, _ := newSignedIngressWithConfig(t, Config{TableSchemas: ns, NetworkID: "testnet-v2", Writers: ns, Operators: ns,
+	p, _ := newSignedIngressWithConfig(t, Config{TableSchemas: &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}, NetworkID: "testnet-v2", Writers: ns, Operators: ns,
 		AdmissionConsumer: &recordingConsumer{}, AccountQuota: q})
 	payload := []byte{byte(chproto.ClientDataCode), 0, 0xab, 0xcd}
 	asOwner := func(qctx *plugin.QueryContext) {

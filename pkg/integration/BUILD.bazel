@@ -98,6 +98,7 @@ go_test(
         "//pkg/route",
         "//pkg/schemaregistry",
         "//pkg/siauth",
+        "//pkg/sinetwork",
         "//pkg/sitable",
         "//pkg/sqlmeta",
         "//pkg/storageintegrity",

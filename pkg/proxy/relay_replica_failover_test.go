@@ -184,7 +184,7 @@ func ownerQuarantined(c *fakeConn) {
 	}
 }
 
-// fakeFailover classifies failures exactly as agent.ReplicaFailover does.
+// fakeFailover classifies failures exactly as sinetwork.ReplicaFailover does.
 type fakeFailover struct {
 	candidates []string
 
