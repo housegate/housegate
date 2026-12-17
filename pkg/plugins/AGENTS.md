@@ -1,7 +1,7 @@
 # PLUGINS GUIDE
 
 ## OVERVIEW
-Each subdirectory is one plugin package plus its config and tests. The manifests in `manifest.go` own production ordering and `build.go` registers the plugins; plugins should stay leaf-level and avoid importing `pkg/proxy`.
+Each subdirectory is one plugin package plus its config and tests. The manifests in `manifest.go` own production ordering and `build.go` registers the plugins, except the storage-integrity ones, which `storageIntegrityModule` in `storage_integrity_runtime.go` contributes through `pkg/module`; plugins should stay leaf-level and avoid importing `pkg/proxy`.
 
 ## STRUCTURE
 ```
@@ -32,7 +32,7 @@ pkg/plugins/
 |------|----------|-------|
 | Hook interfaces and filters | `../plugin/` | `RouteAware`, `PeerTrustAware`, `ForwardAware`, hook dispatch. |
 | Production ordering | `../../manifest.go` | `serverManifest` / `agentManifest` list the plugin names of each event in run order. |
-| Plugin registration | `../../build.go` | Add a `plugin.Registration` with every event the plugin joins after package-local code is ready. |
+| Plugin registration | `../../build.go` | Add a `plugin.Registration` with every event the plugin joins after package-local code is ready. A storage-integrity plugin is registered in `../../storage_integrity_runtime.go` instead, and its name is in the module slots of `../../manifest.go`. |
 | New plugin template | `../../.claude/skills/add-housegate-plugin/SKILL.md` | Skim before adding to the chain. |
 | SQL metadata source | `rewrite/`, `../../pkg/rewriter/` | Ordinary policy consumes `QueryContext`; the narrow text-inspection exceptions are listed below. |
 | SI INSERT identity | `sistatement/`, `storageintegrity/`, `../storageintegrity/` | Agent and ingress share INSERT-target helpers; the agent also parses column lists, and only payload-local Native INSERTs are statement-signed. With `storage_integrity.agent.inline_values` enabled, `sistatement` additionally admits the 26.x full-text inline `INSERT ... VALUES` shape: it closes the rows lexically (`../storageintegrity` `ValuesClosure`), evaluates them once through the tenant's ClickHouse on a dedicated upstream connection, installs a `SynthesizedInsert` plan and signs the encoded Native payload. |

@@ -558,7 +558,7 @@ func (a StorageIntegrityAgentConfig) EffectiveMaxInflightPerLane() int {
 }
 
 // InlineValuesPrerequisiteErrors returns the startup rules the signed inline
-// VALUES lane shares between Config.Validate and buildAgent: the lane needs
+// VALUES lane shares between Config.Validate and the agent build: the lane needs
 // the agent statement lane and materialization (spec 2026-09-23 D2, D10).
 // It returns nil when the lane is disabled.
 func (a StorageIntegrityAgentConfig) InlineValuesPrerequisiteErrors(materializeEnabled bool) []error {

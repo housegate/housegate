@@ -163,8 +163,8 @@ type Config struct {
 
 // LtHashConfig enables the MVP wire-side LtHash commitment pipeline (yaml
 // `lthash`). pkg/config owns the section so that it does not import the
-// plugin, which is a storage-integrity package; build.go reads Enabled and
-// registers the plugin.
+// plugin, which is a storage-integrity package; the storage-integrity module
+// reads Enabled and registers the plugin.
 type LtHashConfig struct {
 	Enabled bool `json:"enabled" yaml:"enabled"`
 }

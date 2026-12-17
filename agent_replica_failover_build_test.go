@@ -142,14 +142,15 @@ func TestBuildKeepsThePortsOfAnEmbeddingHostRegistry(t *testing.T) {
 	cfg := agentSIConfig(t)
 	cfg.Agent.Upstream = ""
 	opts := Options{Config: cfg, NetworkState: rpcStateHost{rpc}}
-	failover, err := buildAgentReplicaFailover(opts, nil)
+	env := agentChainEnv(opts, nil, nil, nil, false)
+	failover, err := buildAgentReplicaFailover(cfg, env)
 	if err != nil || failover == nil {
 		t.Fatalf("replica failover = %v, %v; want one", failover, err)
 	}
 	if _, fromRegistry, err := resolveAgentTableStatuses(opts, opts.NetworkState); err != nil || !fromRegistry {
 		t.Fatalf("statuses: fromRegistry=%v err=%v; want the host's own answers", fromRegistry, err)
 	}
-	siOpts, _, err := agentStatementOptions(cfg, opts, opts.NetworkState, agentSignerAddress(t, cfg))
+	siOpts, _, err := agentStatementOptions(cfg, opts, env, opts.NetworkState, agentSignerAddress(t, cfg))
 	if err != nil {
 		t.Fatal(err)
 	}

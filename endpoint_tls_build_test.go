@@ -10,10 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/housegate/housegate/pkg/auth"
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/config"
 	"github.com/housegate/housegate/pkg/endpointtls/endpointtlstest"
+	"github.com/housegate/housegate/pkg/rewriter"
 )
 
 const tlsTestAgentKey = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -183,6 +185,63 @@ func TestAgentDiscoveredUpstreamFollowsEndpointTLS(t *testing.T) {
 		_ = codec.Conn().(net.Conn).Close()
 		t.Fatal("dial verified a certificate from an unknown CA")
 	}
+}
+
+// TestAgentModuleDialsFollowEndpointTLS: the helper queries of inline VALUES and
+// the switch to the hosting indexer carry the agent's tokens, so both dial the
+// way the agent dials its upstream.
+func TestAgentModuleDialsFollowEndpointTLS(t *testing.T) {
+	ca := endpointtlstest.NewCA(t)
+	ln := ca.Listen(t, "localhost")
+	handshakes := acceptHandshakes(t, ln)
+	addr, port := localhostAddr(t, ln)
+
+	cfg := agentSIConfig(t)
+	cfg.Agent.Upstream = ""
+	cfg.StorageIntegrity.Agent.NetworkID = "test-net"
+	cfg.StorageIntegrity.Agent.InlineValues.Enabled = true
+	cfg.Materialize.Enabled = true
+	cfg.NetworkState.Source = networkStateYAML(t, port)
+	cfg.NetworkState.EndpointTLS = tlsOn()
+	cfg.NetworkState.TLSCAFile = ca.File
+	opts := Options{Config: cfg}
+
+	var evaluatorDial func(context.Context, string) (net.Conn, error)
+	bs, err := buildAgentWithBuilders(opts, nil,
+		func(*config.Config) (rewriter.Materializer, error) { return &recordingAgentMaterializer{}, nil },
+		func(dial func(context.Context, string) (net.Conn, error), _ auth.Signer) inlineValuesEvaluator {
+			evaluatorDial = dial
+			return &recordingInlineEvaluator{}
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(bs.teardown)
+	conn, err := evaluatorDial(context.Background(), addr)
+	if err != nil {
+		t.Fatalf("evaluator dial: %v", err)
+	}
+	requireTLSCodec(t, chproto.NewCodec(conn, chproto.DirToUpstream), addr)
+	awaitHandshake(t, handshakes, true)
+
+	reg, err := agentNetworkState(opts, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstreamTLS, err := agentUpstreamTLS(cfg, agentTopology(opts, nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	siOpts, _, err := agentStatementOptions(cfg, opts, agentChainEnv(opts, nil, nil, upstreamTLS, false), reg, "0xaa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	codec, err := siOpts.Dial(context.Background(), addr)
+	if err != nil {
+		t.Fatalf("switch dial: %v", err)
+	}
+	requireTLSCodec(t, codec, addr)
+	awaitHandshake(t, handshakes, true)
 }
 
 func TestRouterOnlyServerDialsPeersWithEndpointTLS(t *testing.T) {

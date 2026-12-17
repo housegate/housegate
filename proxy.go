@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/sync/errgroup"
 
@@ -38,7 +39,8 @@ import (
 
 // Proxy is a started, ready-to-Serve proxy. Run/RunWith blocks until
 // ctx is cancelled or the listener errors; resource teardown happens
-// inside before the call returns. There is no separate Close.
+// inside before the call returns. There is no separate Close, and a
+// Proxy runs once: a second call of Run or RunWith is refused.
 type Proxy interface {
 	// Run binds a TCP listener on Options.Config.Listen and serves
 	// until ctx is cancelled.
@@ -101,6 +103,13 @@ type Options struct {
 	UsageClient           billing.UsageClient
 	IndexingUsageReporter billing.IndexingUsageReporter
 	Cluster               cluster.Cluster
+
+	// Modules are the optional parts of the proxy, called in this order (see
+	// package module). New adds the built-in storage-integrity module, made from
+	// the StorageIntegrity* fields below, after them. A module named
+	// "storage-integrity" takes its place; New then refuses these fields when one
+	// of them is set, because that module would not see it.
+	Modules []Module
 
 	// StorageIntegrityAdmissionConsumer receives completed, input-bound
 	// storage-integrity admissions when storage_integrity.ingress.enabled is
@@ -294,12 +303,28 @@ type proxyImpl struct {
 	addrMu sync.Mutex
 	addr   net.Addr
 
+	started      atomic.Bool
 	teardownOnce sync.Once
 }
 
+// start begins the only run of p. stop, which the caller defers, ends the
+// returned context, which preServe and the listeners get, and then releases what
+// New and preServe opened.
+func (p *proxyImpl) start(ctx context.Context) (_ context.Context, stop func(), err error) {
+	if !p.started.CompareAndSwap(false, true) {
+		return nil, nil, errors.New("Run or RunWith was already called on this proxy; build another one with New")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	return ctx, func() { cancel(); p.teardown() }, nil
+}
+
 func (p *proxyImpl) Run(ctx context.Context) error {
+	ctx, stop, err := p.start(ctx)
+	if err != nil {
+		return err
+	}
+	defer stop()
 	if len(p.built.listeners) == 0 {
-		p.teardown()
 		return fmt.Errorf("no listeners configured")
 	}
 
@@ -312,7 +337,6 @@ func (p *proxyImpl) Run(ctx context.Context) error {
 			for j := 0; j < i; j++ {
 				_ = lns[j].Close()
 			}
-			p.teardown()
 			return fmt.Errorf("listen %s (%s): %w", sl.Label, sl.ListenAddr, err)
 		}
 		lns[i] = ln
@@ -327,10 +351,8 @@ func (p *proxyImpl) Run(ctx context.Context) error {
 		for _, ln := range lns {
 			_ = ln.Close()
 		}
-		p.teardown()
 		return err
 	}
-	defer p.teardown()
 
 	g, gctx := errgroup.WithContext(ctx)
 	for i, sl := range p.built.listeners {
@@ -347,8 +369,12 @@ func (p *proxyImpl) Run(ctx context.Context) error {
 }
 
 func (p *proxyImpl) RunWith(ctx context.Context, ln net.Listener) error {
+	ctx, stop, err := p.start(ctx)
+	if err != nil {
+		return err
+	}
+	defer stop()
 	if len(p.built.listeners) == 0 {
-		p.teardown()
 		return fmt.Errorf("no listeners configured")
 	}
 	if len(p.built.listeners) > 1 {
@@ -362,10 +388,8 @@ func (p *proxyImpl) RunWith(ctx context.Context, ln net.Listener) error {
 	p.addrMu.Unlock()
 
 	if err := p.built.preServe(ctx); err != nil {
-		p.teardown()
 		return err
 	}
-	defer p.teardown()
 
 	p.logger.Infow("housegate listening",
 		"label", p.built.listeners[0].Label,
