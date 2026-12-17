@@ -10,9 +10,15 @@ rather than on internal state.
 ## Running
 
 ```bash
-bazel test //pkg/integration:integration_test                          # all
+bazel test //pkg/integration:integration_test                          # core
 bazel test //pkg/integration:integration_test --test_filter='TestAuth' # subset
+bazel test //pkg/integration/siintegration:siintegration_test          # storage integrity
 ```
+
+The storage-integrity tests are a package of their own,
+[siintegration/](siintegration/): every test file that imports a
+storage-integrity package or starts a proxy with `storage_integrity` or
+`lthash` enabled. This README lists the core tests only.
 
 Requirements:
 
@@ -21,11 +27,17 @@ Requirements:
 - For the `cli_test.go` cases: a `clickhouse` binary at
   `tests/bin/clickhouse` from the repo root. Missing binary → tests are
   skipped (not failed).
+- For the tests on the native rewriter engine: its library, passed with
+  `--test_env=POLYGLOT_SQL_FFI_PATH=<path>`, where
+  `bazel run //cmd:housegate -- fetch-rewriter-lib` prints the path. Without
+  it they are skipped too, and the target still reports PASSED.
 
 The shared ClickHouse container is started once in `TestMain`
-([smoke_test.go](smoke_test.go)) and reused across every test in the
-package; per-test isolation is achieved through per-test databases /
-signers, not per-test containers.
+([smoke_test.go](smoke_test.go),
+[siintegration/main_test.go](siintegration/main_test.go)) and reused
+across every test in the package; per-test isolation is achieved through
+per-test databases / signers, not per-test containers. The two packages
+never share a container.
 
 ## Test Inventory
 
@@ -249,6 +261,13 @@ Proxy fronts two ClickHouse replicas via the cluster manager.
 | `StartRouterOnlyProxy(t, peer, opts...)` | Router-mode proxy with `withPeerIndexer` pointing at a peer. |
 | `StartAgentProxy(t, privateKeyHex, upstream, opts...)` | Agent-mode proxy pinned to an explicit upstream (no Selector). |
 | `StartAgentProxyWithSelector(t, privateKeyHex, opts...)` | Agent-mode proxy that discovers its upstream per session via the in-memory NetworkState + Selector. Pair with `WithPeerAt`. |
+| `StartServerWithInternal(t, chAddr, opts...)` | Server-mode proxy with an external and an internal listener, auth on. Returns both addresses. |
+| `StartTableRefProxy(t, chAddr, phys, guardMode, opts...)` | Server-mode proxy on the native rewriter engine with a fresh physical database and the table-reference guard in `guardMode`. |
+| `RequireNativeLib(t)` | Path of the native rewriter library; the test skips when `POLYGLOT_SQL_FFI_PATH` is unset. |
+| `OpenConn(t, addr)` / `OpenConnNoDB(t, addr)` | clickhouse-go connection with the container's credentials, with or without the default database. |
+| `OpenSignedConn(t, addr, signer)` / `OpenSignedConnPinnedDB(t, addr, signer, db)` | Connection whose queries are JWS-signed; the pinned variant keeps one backing connection and takes the hello database. |
+| `MustExec(t, conn, sql)` / `UniqueTable(t)` | Run a statement or fail the test; a table name derived from the test's name. |
+| `AuthProxyConfig(addresses, allowNoAuth)` / `RegisterPeerSigner(addr)` | `ProxyOption`s: auth with an allowed signer set; an indexer signer for `__peer__` logins. `AuthTestKey1` and `AuthTestKey2` are the signer keys. |
 | `WithRewriterMock(t)` | Returns a `ProxyOption` + a `*RewriterMock`. Mock implements `Rewrite` / `RewriteErrorMessage` / `Optimize`; exposes `SeenSQL` / `SeenDynamicArgs` / `FailNext` / `SetAccessedTables`. |
 | `WithMiniredis(t)` / `WithMiniredisHandle(t)` | In-process redis fake. The `Handle` variant returns the `*miniredis.Miniredis` so the test can `Close()` it mid-run (FailOpen testing). |
 | `WithConfigMutator(m)` | Last-mile mutation of the generated `*config.Config` before the proxy boots (used for tightening health-check timings, etc.). |

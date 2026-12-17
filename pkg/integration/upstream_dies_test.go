@@ -27,7 +27,7 @@ import (
 func TestUpstream_DiesMidQuery(t *testing.T) {
 	dedicatedCH := testenv.StartClickHouse(t)
 	proxy := testenv.StartServerProxy(t, dedicatedCH.Addr)
-	conn := openConn(t, proxy.Addr)
+	conn := testenv.OpenConn(t, proxy.Addr)
 
 	// Long enough that a healthy upstream would still be streaming when
 	// we kill the container, short enough that the test itself does

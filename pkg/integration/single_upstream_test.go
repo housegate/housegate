@@ -16,10 +16,10 @@ import (
 // proto.Reader framing, or upstream Data-block forwarding is broken.
 func TestInsertSelectRoundtrip(t *testing.T) {
 	proxy := testenv.StartServerProxy(t, chEnv.Addr)
-	conn := openConn(t, proxy.Addr)
+	conn := testenv.OpenConn(t, proxy.Addr)
 	ctx := context.Background()
 
-	table := uniqueTable(t)
+	table := testenv.UniqueTable(t)
 	if err := conn.Exec(ctx, fmt.Sprintf(
 		"CREATE TABLE %s (v UInt64) ENGINE=Memory", table,
 	)); err != nil {
@@ -74,7 +74,7 @@ func TestInsertSelectRoundtrip(t *testing.T) {
 // or the byte loop stalls, this is where it surfaces.
 func TestLargeStream(t *testing.T) {
 	proxy := testenv.StartServerProxy(t, chEnv.Addr)
-	conn := openConn(t, proxy.Addr)
+	conn := testenv.OpenConn(t, proxy.Addr)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
@@ -109,7 +109,7 @@ func TestLargeStream(t *testing.T) {
 // because the client-visible error is the load-bearing contract.
 func TestException(t *testing.T) {
 	proxy := testenv.StartServerProxy(t, chEnv.Addr)
-	conn := openConn(t, proxy.Addr)
+	conn := testenv.OpenConn(t, proxy.Addr)
 	ctx := context.Background()
 
 	err := conn.QueryRow(ctx, "SELECT * FROM table_that_does_not_exist_xyz").Scan(new(uint64))
@@ -133,7 +133,7 @@ func TestException(t *testing.T) {
 // masked by the broader timeout.
 func TestGracefulShutdown(t *testing.T) {
 	proxy := testenv.StartServerProxy(t, chEnv.Addr)
-	conn := openConn(t, proxy.Addr)
+	conn := testenv.OpenConn(t, proxy.Addr)
 
 	if err := conn.Ping(context.Background()); err != nil {
 		t.Fatalf("ping before shutdown: %v", err)
@@ -176,7 +176,7 @@ func TestGracefulShutdown(t *testing.T) {
 // other test so far.
 func TestCancelMidQuery(t *testing.T) {
 	proxy := testenv.StartServerProxy(t, chEnv.Addr)
-	conn := openConn(t, proxy.Addr)
+	conn := testenv.OpenConn(t, proxy.Addr)
 
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -215,7 +215,7 @@ func TestCancelMidQuery(t *testing.T) {
 
 	// Fresh connection, fresh query: if the proxy deadlocked or
 	// leaked the upstream pool slot, this would hang or fail.
-	conn2 := openConn(t, proxy.Addr)
+	conn2 := testenv.OpenConn(t, proxy.Addr)
 	postCancelCtx, postCancelCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer postCancelCancel()
 	var v uint8
@@ -225,15 +225,6 @@ func TestCancelMidQuery(t *testing.T) {
 	if v != 1 {
 		t.Errorf("post-cancel SELECT 1 = %d, want 1", v)
 	}
-}
-
-func uniqueTable(t *testing.T) string {
-	t.Helper()
-	// t.Name() may include `/` for subtests; ClickHouse identifiers
-	// don't like that. Just strip non-alphanumerics — the result is
-	// still unique per test because Name() is.
-	r := strings.NewReplacer("/", "_", ".", "_", "-", "_")
-	return "t_" + r.Replace(t.Name())
 }
 
 func equalUint64(a, b []uint64) bool {

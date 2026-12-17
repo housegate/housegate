@@ -4,17 +4,11 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	clickhouse "github.com/ClickHouse/clickhouse-go/v2"
 
-	"github.com/housegate/housegate"
 	"github.com/housegate/housegate/pkg/auth"
-	"github.com/housegate/housegate/pkg/cfgtypes"
-	"github.com/housegate/housegate/pkg/config"
 	"github.com/housegate/housegate/pkg/integration/testenv"
-	"github.com/housegate/housegate/pkg/network"
-	authplugin "github.com/housegate/housegate/pkg/plugins/auth"
 )
 
 // Auth integration tests.
@@ -39,75 +33,19 @@ import (
 // rewriter, because commitgate's PermissionObserver fires. If that
 // test starts passing, the contract has changed.
 
-// Distinct 32-byte hex secp256k1 private keys for the two signer
-// identities the auth tests need. The trailing decimal byte is just so
-// they read as different at a glance — any pair of valid keys works.
-const (
-	authTestKey1 = "1111111111111111111111111111111111111111111111111111111111111111"
-	authTestKey2 = "2222222222222222222222222222222222222222222222222222222222222222"
-)
-
-// authProxyConfig flips auth on and pins the allowed signer set. Tests
-// pass it to StartServerProxy via WithConfigMutator.
-func authProxyConfig(addresses []string, allowNoAuth bool) testenv.ProxyOption {
-	return testenv.WithConfigMutator(func(cfg *config.Config) {
-		cfg.Auth = authplugin.Config{
-			Enabled:          true,
-			AllowedAddresses: addresses,
-			MaxTokenAge:      cfgtypes.Duration{Duration: 5 * time.Minute},
-			AllowNoAuth:      allowNoAuth,
-		}
-	})
-}
-
-// peerSignerIndexerID is the indexer id registerPeerSigner files a signer
-// under. It is not bound to any endpoint, so it only affects peer trust.
-const peerSignerIndexerID uint64 = 9_000_001
-
-// registerPeerSigner registers addr as an indexer signer in the proxy's
-// in-memory network state. A __peer__ login is accepted only from a
-// registered indexer signer; auth.allowed_addresses alone never admits one.
-func registerPeerSigner(addr string) testenv.ProxyOption {
-	return func(_ *config.Config, opts *housegate.Options) {
-		ns := opts.NetworkState.(*network.InMemoryNetworkState)
-		ns.IndexerInfos[peerSignerIndexerID] = network.IndexerInfo{IndexerId: peerSignerIndexerID, Signer: addr}
-	}
-}
-
-// openSignedConn opens a clickhouse-go connection whose every query is
-// JWS-signed by the given signer. testenv.SignedConn signs the query text and
-// sends the token in the query setting the auth plugin reads.
-func openSignedConn(t *testing.T, proxyAddr string, signer *auth.RelaySigner) clickhouse.Conn {
-	t.Helper()
-	conn, err := clickhouse.Open(&clickhouse.Options{
-		Addr: []string{proxyAddr},
-		Auth: clickhouse.Auth{
-			Database: chEnv.Database,
-			Username: chEnv.User,
-			Password: chEnv.Password,
-		},
-		Protocol: clickhouse.Native,
-	})
-	if err != nil {
-		t.Fatalf("clickhouse.Open (signed): %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	return testenv.SignedConn(conn, signer.SignToken)
-}
-
 // TestAuth_NoToken: an unsigned query is rejected when AllowNoAuth=false.
 // The auth plugin's OnQuery hook short-circuits before commitgate sees
 // the statement, so this works without a rewriter.
 func TestAuth_NoToken(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
 
 	proxy := testenv.StartServerProxy(t, chEnv.Addr,
-		authProxyConfig([]string{signer.Address()}, false),
+		testenv.AuthProxyConfig([]string{signer.Address()}, false),
 	)
-	conn := openConn(t, proxy.Addr)
+	conn := testenv.OpenConn(t, proxy.Addr)
 
 	err = conn.QueryRow(context.Background(), "SELECT 1").Scan(new(uint8))
 	if err == nil {
@@ -119,11 +57,11 @@ func TestAuth_NoToken(t *testing.T) {
 // rejected. Same short-circuit as TestAuth_NoToken — the auth plugin
 // rejects before commitgate runs.
 func TestAuth_WrongKey(t *testing.T) {
-	allowed, err := auth.NewRelaySigner(authTestKey1)
+	allowed, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner allowed: %v", err)
 	}
-	rogue, err := auth.NewRelaySigner(authTestKey2)
+	rogue, err := auth.NewRelaySigner(testenv.AuthTestKey2)
 	if err != nil {
 		t.Fatalf("NewRelaySigner rogue: %v", err)
 	}
@@ -134,9 +72,9 @@ func TestAuth_WrongKey(t *testing.T) {
 	}
 
 	proxy := testenv.StartServerProxy(t, chEnv.Addr,
-		authProxyConfig([]string{allowed.Address()}, false),
+		testenv.AuthProxyConfig([]string{allowed.Address()}, false),
 	)
-	conn := openSignedConn(t, proxy.Addr, rogue)
+	conn := testenv.OpenSignedConn(t, proxy.Addr, rogue)
 
 	err = conn.QueryRow(context.Background(), "SELECT 1").Scan(new(uint8))
 	if err == nil {
@@ -155,15 +93,15 @@ func TestAuth_WrongKey(t *testing.T) {
 // auth happy-path tests (which need a rewriter today) should be
 // revisited.
 func TestAuth_RejectsWithoutRewriter(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
 
 	proxy := testenv.StartServerProxy(t, chEnv.Addr,
-		authProxyConfig([]string{signer.Address()}, false),
+		testenv.AuthProxyConfig([]string{signer.Address()}, false),
 	)
-	conn := openSignedConn(t, proxy.Addr, signer)
+	conn := testenv.OpenSignedConn(t, proxy.Addr, signer)
 
 	err = conn.QueryRow(context.Background(), "SELECT 1").Scan(new(uint8))
 	if err == nil {
@@ -191,7 +129,7 @@ func TestAuth_RejectsWithoutRewriter(t *testing.T) {
 //     upstream codec (would surface as syntax error from CH or
 //     unrelated query result)
 func TestAuth_ValidToken(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
@@ -199,9 +137,9 @@ func TestAuth_ValidToken(t *testing.T) {
 	rewriterOpt, _ := testenv.WithRewriterMock(t)
 	proxy := testenv.StartServerProxy(t, chEnv.Addr,
 		rewriterOpt,
-		authProxyConfig([]string{signer.Address()}, false),
+		testenv.AuthProxyConfig([]string{signer.Address()}, false),
 	)
-	conn := openSignedConn(t, proxy.Addr, signer)
+	conn := testenv.OpenSignedConn(t, proxy.Addr, signer)
 
 	var v uint8
 	if err := conn.QueryRow(context.Background(), "SELECT 1").Scan(&v); err != nil {
@@ -223,14 +161,14 @@ func TestAuth_ValidToken(t *testing.T) {
 // actual query. Without the binding (e.g. validator drops the QueryHash
 // check) this would silently succeed.
 func TestAuth_QueryHashMismatch(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
 	rewriterOpt, _ := testenv.WithRewriterMock(t)
 	proxy := testenv.StartServerProxy(t, chEnv.Addr,
 		rewriterOpt,
-		authProxyConfig([]string{signer.Address()}, false),
+		testenv.AuthProxyConfig([]string{signer.Address()}, false),
 	)
 
 	// Tamper with the sign function: always sign "SELECT 2" regardless of the
@@ -270,7 +208,7 @@ func TestAuth_QueryHashMismatch(t *testing.T) {
 // start succeeding), the commitgate policy has loosened — confirm the
 // change is intentional and update test naming to match.
 func TestAuth_AllowNoAuthBlockedByCommitgate(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
@@ -278,9 +216,9 @@ func TestAuth_AllowNoAuthBlockedByCommitgate(t *testing.T) {
 	rewriterOpt, _ := testenv.WithRewriterMock(t)
 	proxy := testenv.StartServerProxy(t, chEnv.Addr,
 		rewriterOpt,
-		authProxyConfig([]string{signer.Address()}, true), // allowNoAuth=true
+		testenv.AuthProxyConfig([]string{signer.Address()}, true), // allowNoAuth=true
 	)
-	conn := openConn(t, proxy.Addr)
+	conn := testenv.OpenConn(t, proxy.Addr)
 
 	err = conn.QueryRow(context.Background(), "SELECT 1").Scan(new(uint8))
 	if err == nil {

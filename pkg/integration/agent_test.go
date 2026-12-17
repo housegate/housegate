@@ -13,7 +13,7 @@ import (
 //
 // Topology in all of these:
 //
-//	client → agent (signs each query as authTestKey1)
+//	client → agent (signs each query as testenv.AuthTestKey1)
 //	       → server (auth on, allowlist contains agent's address,
 //	                 rewriter mock classifies the query so
 //	                 PermissionCommitGateObserver clears it)
@@ -38,7 +38,7 @@ import (
 //     rejected even though the address is allowlisted)
 //   - agent dialer accidentally bypasses cfg.Agent.Upstream
 func TestAgent_PinnedUpstream_HappyPath(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
@@ -46,12 +46,12 @@ func TestAgent_PinnedUpstream_HappyPath(t *testing.T) {
 	rewriterOpt, _ := testenv.WithRewriterMock(t)
 	server := testenv.StartServerProxy(t, chEnv.Addr,
 		rewriterOpt,
-		authProxyConfig([]string{signer.Address()}, false),
+		testenv.AuthProxyConfig([]string{signer.Address()}, false),
 	)
 
-	agentProxy := testenv.StartAgentProxy(t, authTestKey1, server.Addr)
+	agentProxy := testenv.StartAgentProxy(t, testenv.AuthTestKey1, server.Addr)
 
-	conn := openConn(t, agentProxy.Addr)
+	conn := testenv.OpenConn(t, agentProxy.Addr)
 	var v uint8
 	if err := conn.QueryRow(context.Background(), "SELECT 1").Scan(&v); err != nil {
 		t.Fatalf("SELECT 1 through agent → server: %v", err)
@@ -72,7 +72,7 @@ func TestAgent_PinnedUpstream_HappyPath(t *testing.T) {
 // grants permission so the selection lands in the permissioned tier
 // and the bootstrap counter MUST NOT increment.
 func TestAgent_SelectorPicksPermissioned(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
@@ -80,14 +80,14 @@ func TestAgent_SelectorPicksPermissioned(t *testing.T) {
 	rewriterOpt, _ := testenv.WithRewriterMock(t)
 	server := testenv.StartServerProxy(t, chEnv.Addr,
 		rewriterOpt,
-		authProxyConfig([]string{signer.Address()}, false),
+		testenv.AuthProxyConfig([]string{signer.Address()}, false),
 		testenv.WithDatabasePermission(signer.Address(), chEnv.Database, registry.DbAuthRead),
 	)
 
 	const metric = "clickhouse_proxy_agent_bootstrap_fallback_total"
 	before := metricCounterValue(t, metric)
 
-	agentProxy := testenv.StartAgentProxyWithSelector(t, authTestKey1,
+	agentProxy := testenv.StartAgentProxyWithSelector(t, testenv.AuthTestKey1,
 		testenv.WithPeerAt(1, server),
 		// Selector reads database permissions to decide tier-1 vs tier-2.
 		// Granting the same permission as the server makes the agent pick
@@ -96,7 +96,7 @@ func TestAgent_SelectorPicksPermissioned(t *testing.T) {
 		testenv.WithLogicalDatabaseAt(chEnv.Database, 1),
 	)
 
-	conn := openConn(t, agentProxy.Addr)
+	conn := testenv.OpenConn(t, agentProxy.Addr)
 	var v uint8
 	if err := conn.QueryRow(context.Background(), "SELECT 1").Scan(&v); err != nil {
 		t.Fatalf("SELECT 1 through selector-driven agent → server: %v", err)
@@ -133,14 +133,14 @@ func TestAgent_SelectorBootstrapFallback(t *testing.T) {
 	const metric = "clickhouse_proxy_agent_bootstrap_fallback_total"
 	before := metricCounterValue(t, metric)
 
-	agentProxy := testenv.StartAgentProxyWithSelector(t, authTestKey1,
+	agentProxy := testenv.StartAgentProxyWithSelector(t, testenv.AuthTestKey1,
 		testenv.WithPeerAt(1, server),
 		// NB: no WithDatabasePermission — the account has no perms, so
 		// Selector's permissioned tier is empty and the bootstrap tier
 		// fires.
 	)
 
-	conn := openConn(t, agentProxy.Addr)
+	conn := testenv.OpenConn(t, agentProxy.Addr)
 	var v uint8
 	if err := conn.QueryRow(context.Background(), "SELECT 1").Scan(&v); err != nil {
 		t.Fatalf("SELECT 1 through bootstrap-tier agent → server: %v", err)

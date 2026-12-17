@@ -1,4 +1,4 @@
-package integration
+package siintegration
 
 import (
 	"context"
@@ -46,7 +46,7 @@ func replicaReadsServed() []sitable.Table {
 func seedReplicaReads(t *testing.T) clickhouse.Conn {
 	t.Helper()
 	ctx := context.Background()
-	seed := openConnNoDB(t, chEnv.Addr)
+	seed := testenv.OpenConnNoDB(t, chEnv.Addr)
 	for _, q := range []string{
 		"DROP DATABASE IF EXISTS " + replicaReadsPhys,
 		"CREATE DATABASE " + replicaReadsPhys,
@@ -90,8 +90,8 @@ func downAddress(t *testing.T) (string, uint16) {
 // after these.
 func startReplicaReadsHost(t *testing.T, state sitable.TableState, extra ...testenv.ProxyOption) *testenv.TestProxy {
 	t.Helper()
-	lib := requireNativeLib(t)
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	lib := testenv.RequireNativeLib(t)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,11 +272,11 @@ func TestReplicaReads_WritesAndDDLAreRefusedNamingTheOwner(t *testing.T) {
 // whose SI indexer is quarantined: its table state reports rrdb.a Refused
 // with the host's code indexer_quarantined, as the devnet2 P3 drill's
 // indexer-c did. Auth admits the member host's forwarded __peer__ hello and
-// the client's queries, both signed with authTestKey1, which may write rrdb.
+// the client's queries, both signed with testenv.AuthTestKey1, which may write rrdb.
 func startQuarantinedOwnerHost(t *testing.T) *testenv.TestProxy {
 	t.Helper()
-	lib := requireNativeLib(t)
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	lib := testenv.RequireNativeLib(t)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,10 +285,10 @@ func startQuarantinedOwnerHost(t *testing.T) *testenv.TestProxy {
 		RefusedCode: "indexer_quarantined", RefusedReason: "storage-integrity indexer 2 is quarantined",
 	})
 	return testenv.StartServerProxy(t, chEnv.Addr,
-		authProxyConfig([]string{signer.Address()}, false),
+		testenv.AuthProxyConfig([]string{signer.Address()}, false),
 		// The member pivots writes here with a peer login signed by this
 		// key; a peer must be a registered indexer signer.
-		registerPeerSigner(signer.Address()),
+		testenv.RegisterPeerSigner(signer.Address()),
 		testenv.WithDatabasePermission(signer.Address(), replicaReadsDB, registry.DbAuthWrite),
 		testenv.WithCredentialReplace(),
 		testenv.WithIndexerID(replicaReadsOwner),
@@ -323,26 +323,26 @@ func startQuarantinedOwnerHost(t *testing.T) *testenv.TestProxy {
 // nothing is written.
 func TestReplicaReads_AWriteReachesTheQuarantinedOwner(t *testing.T) {
 	seed := seedReplicaReads(t)
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	owner := startQuarantinedOwnerHost(t)
 	member := startReplicaReadsHost(t, sitable.NewFake(sitable.Ordinary, replicaReadsServed()...),
-		testenv.WithRelayKey(authTestKey1),
+		testenv.WithRelayKey(testenv.AuthTestKey1),
 		testenv.WithPeerAt(replicaReadsOwner, owner),
 	)
 	const insert = "INSERT INTO a (id, v) VALUES (9, 'x')"
 	const quarantined = "storage_integrity: table rrdb.a was refused: indexer_quarantined: storage-integrity indexer 2 is quarantined"
 
-	direct := openSignedConnPinnedDB(t, owner.Addr, signer, replicaReadsDB)
+	direct := testenv.OpenSignedConnPinnedDB(t, owner.Addr, signer, replicaReadsDB)
 	directErr := direct.Exec(context.Background(), insert)
 	t.Logf("INSERT on the owner: %v", directErr)
 	if directErr == nil || !strings.Contains(directErr.Error(), "code: 392") || !strings.Contains(directErr.Error(), quarantined) {
 		t.Fatalf("INSERT on the owner = %v, want the 392 %q", directErr, quarantined)
 	}
 
-	viaMember := openSignedConnPinnedDB(t, member.Addr, signer, replicaReadsDB)
+	viaMember := testenv.OpenSignedConnPinnedDB(t, member.Addr, signer, replicaReadsDB)
 	if got := queryUint64(t, viaMember, "SELECT count() FROM a"); got != 3 {
 		t.Fatalf("read on the member host = %d, want 3 from the copy", got)
 	}
@@ -409,7 +409,7 @@ func TestReplicaReads_ServingEndedMidSessionAsksToReconnect(t *testing.T) {
 }
 
 // replicaReadsStrangerKey signs for an account that holds no permission on
-// rrdb; authTestKey1 is the SI ingress signer and authTestKey2 the permitted
+// rrdb; testenv.AuthTestKey1 is the SI ingress signer and testenv.AuthTestKey2 the permitted
 // reader.
 const replicaReadsStrangerKey = "3333333333333333333333333333333333333333333333333333333333333333"
 
@@ -420,7 +420,7 @@ const replicaReadsStrangerKey = "33333333333333333333333333333333333333333333333
 // qualified or after a hello on rrdb, before ClickHouse is contacted.
 func TestReplicaReads_AnAccountWithoutTheDatabasePermissionIsRefused(t *testing.T) {
 	seedReplicaReads(t)
-	permitted, err := auth.NewRelaySigner(authTestKey2)
+	permitted, err := auth.NewRelaySigner(testenv.AuthTestKey2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,19 +429,19 @@ func TestReplicaReads_AnAccountWithoutTheDatabasePermissionIsRefused(t *testing.
 		t.Fatal(err)
 	}
 	host := startReplicaReadsHost(t, sitable.NewFake(sitable.Ordinary, replicaReadsServed()...),
-		authProxyConfig([]string{permitted.Address(), stranger.Address()}, false),
+		testenv.AuthProxyConfig([]string{permitted.Address(), stranger.Address()}, false),
 		testenv.WithDatabasePermission(permitted.Address(), replicaReadsDB, registry.DbAuthRead),
 		testenv.WithDatabasePermission(permitted.Address(), chEnv.Database, registry.DbAuthRead),
 		testenv.WithDatabasePermission(stranger.Address(), chEnv.Database, registry.DbAuthRead),
 	)
 	ctx := context.Background()
 
-	if got := queryUint64(t, openSignedConn(t, host.Addr, permitted), "SELECT sum(id) FROM rrdb.a"); got != 6 {
+	if got := queryUint64(t, testenv.OpenSignedConn(t, host.Addr, permitted), "SELECT sum(id) FROM rrdb.a"); got != 6 {
 		t.Fatalf("permitted sum(id) of rrdb.a = %d, want 6 from the copy", got)
 	}
 
 	const refusal = "storage-integrity logical database rrdb is not authorized by database_map"
-	qualified := openSignedConn(t, host.Addr, stranger)
+	qualified := testenv.OpenSignedConn(t, host.Addr, stranger)
 	for _, sql := range []string{
 		"SELECT sum(id) FROM rrdb.a",
 		"SELECT count() FROM rrdb.a AS x JOIN rrdb.b AS y ON x.id = y.id",
@@ -455,7 +455,7 @@ func TestReplicaReads_AnAccountWithoutTheDatabasePermissionIsRefused(t *testing.
 		}
 	}
 
-	byHello := openSignedConnPinnedDB(t, host.Addr, stranger, replicaReadsDB)
+	byHello := testenv.OpenSignedConnPinnedDB(t, host.Addr, stranger, replicaReadsDB)
 	var n uint64
 	err = byHello.QueryRow(ctx, "SELECT sum(id) FROM a").Scan(&n)
 	t.Logf("stranger after a hello on rrdb: SELECT sum(id) FROM a -> %d, %v", n, err)

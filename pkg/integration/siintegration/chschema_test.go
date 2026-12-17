@@ -1,4 +1,4 @@
-package integration
+package siintegration
 
 import (
 	"context"
@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/housegate/housegate/pkg/integration/testenv"
 	"github.com/housegate/housegate/pkg/lthash"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/schemaregistry"
@@ -15,9 +16,9 @@ func TestClickHouseLoader_DerivesRealDDL(t *testing.T) {
 	conn := openDirectCH(t)
 	db, table := "hg_unsafe_chschema", "orders__t"
 
-	mustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
-	mustExec(t, conn, "DROP TABLE IF EXISTS "+db+"."+table)
-	mustExec(t, conn, `CREATE TABLE `+db+`.`+table+` (
+	testenv.MustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
+	testenv.MustExec(t, conn, "DROP TABLE IF EXISTS "+db+"."+table)
+	testenv.MustExec(t, conn, `CREATE TABLE `+db+`.`+table+` (
 		_hg_row_id FixedString(32),
 		p String,
 		v UInt64,

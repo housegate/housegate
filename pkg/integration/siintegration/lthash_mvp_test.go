@@ -1,4 +1,4 @@
-package integration
+package siintegration
 
 import (
 	"context"
@@ -53,7 +53,7 @@ func TestLtHashMVP(t *testing.T) {
 	conn := openConnNoCompression(t, proxy.Addr)
 	ctx := context.Background()
 
-	table := uniqueTable(t)
+	table := testenv.UniqueTable(t)
 	// MergeTree (not Memory) so the rows materialize into real parts;
 	// the column types are exactly the MVP canonical whitelist.
 	if err := conn.Exec(ctx, fmt.Sprintf(`

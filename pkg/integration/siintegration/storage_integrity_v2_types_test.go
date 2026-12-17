@@ -1,4 +1,4 @@
-package integration
+package siintegration
 
 import (
 	"context"
@@ -180,7 +180,7 @@ func v2ReplayPayload(t *testing.T) []byte {
 // same state root for every v2 shape, on whatever server version runs it.
 func TestReplayCHExecutorV2TypesMatchInProcessRoot(t *testing.T) {
 	conn := openDirectCH(t)
-	tableID := uniqueTable(t)
+	tableID := testenv.UniqueTable(t)
 	schema := v2ReplaySchema(tableID)
 	payload := v2ReplayPayload(t)
 
@@ -319,11 +319,11 @@ var v2CLIFormats = []struct{ format, stdin string }{
 // table under siTenantDB.
 func startSIAgentPairForTable(t *testing.T, networkID, table, ddl string, schema payloadexec.TableSchema) (*testenv.TestProxy, *capturingConsumer) {
 	t.Helper()
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ch := openConn(t, chEnv.Addr)
+	ch := testenv.OpenConn(t, chEnv.Addr)
 	physical := chEnv.Database + "." + table
 	if err := ch.Exec(context.Background(), "DROP TABLE IF EXISTS "+physical); err != nil {
 		t.Fatal(err)
@@ -353,7 +353,7 @@ func startSIAgentPairForTable(t *testing.T, networkID, table, ddl string, schema
 	server := testenv.StartServerProxy(t, chEnv.Addr,
 		rewriterOpt,
 		testenv.WithExtraDatabases(siTenantDB),
-		authProxyConfig([]string{signer.Address()}, false),
+		testenv.AuthProxyConfig([]string{signer.Address()}, false),
 		testenv.WithDatabasePermission(signer.Address(), siTenantDB, registry.DbAuthWrite),
 		declared,
 		testenv.WithConfigMutator(func(cfg *config.Config) {
@@ -364,7 +364,7 @@ func startSIAgentPairForTable(t *testing.T, networkID, table, ddl string, schema
 		}),
 		func(_ *config.Config, opts *housegate.Options) { opts.StorageIntegrityAdmissionConsumer = consumer },
 	)
-	agent := testenv.StartAgentProxy(t, authTestKey1, server.Addr,
+	agent := testenv.StartAgentProxy(t, testenv.AuthTestKey1, server.Addr,
 		declared,
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			cfg.StorageIntegrity.Agent.Enabled = true

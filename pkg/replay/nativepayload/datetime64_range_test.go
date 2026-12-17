@@ -41,8 +41,8 @@ func dateTime64RawAt(t time.Time, p proto.Precision) int64 {
 
 // TestDecodeForIntakeRefusesDateTime64OutsideInt64Nanoseconds: ClickHouse
 // stores any DateTime64 tick count it receives over Native (measured on 25.8
-// and 26.8, pkg/integration TestCHDateTime64NativeRawRange), but a count whose
-// instant lies outside 1677-09-21..2262-04-11 cannot cross ch-go's
+// and 26.8, pkg/integration/siintegration TestCHDateTime64NativeRawRange), but
+// a count whose instant lies outside 1677-09-21..2262-04-11 cannot cross ch-go's
 // int64-nanosecond decode and re-encode unchanged. Intake refuses it, at both
 // ends, in any column (#343).
 func TestDecodeForIntakeRefusesDateTime64OutsideInt64Nanoseconds(t *testing.T) {

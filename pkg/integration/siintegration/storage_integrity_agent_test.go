@@ -1,4 +1,4 @@
-package integration
+package siintegration
 
 import (
 	"context"
@@ -133,11 +133,11 @@ type siAgentPairOptions struct {
 // server proxy so a test can attach more agents to it.
 func startSIAgentPairWith(t *testing.T, networkID string, o siAgentPairOptions) (agent, server *testenv.TestProxy, consumer *capturingConsumer) {
 	t.Helper()
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ch := openConn(t, chEnv.Addr)
+	ch := testenv.OpenConn(t, chEnv.Addr)
 	if err := ch.Exec(context.Background(), "CREATE TABLE IF NOT EXISTS "+siEventsPhysical()+" (id UInt64, region String) ENGINE = MergeTree ORDER BY id"); err != nil {
 		t.Fatalf("create table: %v", err)
 	}
@@ -146,7 +146,7 @@ func startSIAgentPairWith(t *testing.T, networkID string, o siAgentPairOptions) 
 	opts := []testenv.ProxyOption{
 		rewriterOpt,
 		testenv.WithExtraDatabases(siTenantDB),
-		authProxyConfig([]string{signer.Address()}, false),
+		testenv.AuthProxyConfig([]string{signer.Address()}, false),
 		testenv.WithDatabasePermission(signer.Address(), siTenantDB, registry.DbAuthWrite),
 		withDeclaredSchema(t, networkID),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
@@ -178,7 +178,7 @@ func withClientLanes() testenv.ProxyOption {
 	}
 }
 
-// startSIAgent starts one signing agent with authTestKey1 against serverAddr.
+// startSIAgent starts one signing agent with testenv.AuthTestKey1 against serverAddr.
 func startSIAgent(t *testing.T, serverAddr, networkID, stateDir, lanes string, clientLanes bool) *testenv.TestProxy {
 	t.Helper()
 	opts := []testenv.ProxyOption{
@@ -194,7 +194,7 @@ func startSIAgent(t *testing.T, serverAddr, networkID, stateDir, lanes string, c
 	if clientLanes {
 		opts = append(opts, withClientLanes())
 	}
-	return testenv.StartAgentProxy(t, authTestKey1, serverAddr, opts...)
+	return testenv.StartAgentProxy(t, testenv.AuthTestKey1, serverAddr, opts...)
 }
 
 // startSecondAgent starts another agent with the same key and the identical
@@ -215,7 +215,7 @@ func TestStorageIntegrity_AgentSignsEnvelopeV2EndToEnd(t *testing.T) {
 	agentProxy, consumer := startSIAgentPair(t, networkID)
 	// Re-derived rather than returned: the address is a pure function of the
 	// constant key, so the shared fixture keeps a two-value signature.
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatal(err)
 	}

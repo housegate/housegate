@@ -1,4 +1,4 @@
-package integration
+package siintegration
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 
 	clickhouse "github.com/ClickHouse/clickhouse-go/v2"
 
+	"github.com/housegate/housegate/pkg/integration/testenv"
 	"github.com/housegate/housegate/pkg/lthash"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
@@ -41,8 +42,8 @@ func bpTableSchema() payloadexec.TableSchema {
 func TestPartsPressureGuard_AgainstRealSystemParts(t *testing.T) {
 	ctx := context.Background()
 	conn := openDirectCH(t)
-	unsafeDB := "hg_unsafe_bp_" + uniqueTable(t)
-	safeDB := "hg_safe_bp_" + uniqueTable(t)
+	unsafeDB := "hg_unsafe_bp_" + testenv.UniqueTable(t)
+	safeDB := "hg_safe_bp_" + testenv.UniqueTable(t)
 	table := "db__t"
 	unpartitioned := "db__u"
 	restoreTable := "db__restore"
@@ -57,7 +58,7 @@ func TestPartsPressureGuard_AgainstRealSystemParts(t *testing.T) {
 		fmt.Sprintf("SYSTEM STOP MERGES %s.%s", unsafeDB, unpartitioned),
 		fmt.Sprintf("SYSTEM STOP MERGES %s.%s", unsafeDB, restoreTable),
 	} {
-		mustExec(t, conn, query)
+		testenv.MustExec(t, conn, query)
 	}
 	t.Cleanup(func() {
 		_ = conn.Exec(context.Background(), "DROP DATABASE IF EXISTS "+unsafeDB+" SYNC")
@@ -67,14 +68,14 @@ func TestPartsPressureGuard_AgainstRealSystemParts(t *testing.T) {
 	// Three single-row inserts into p0 make three active parts; p1, the
 	// unpartitioned table, and the safe table each receive one part.
 	for i := 1; i <= 3; i++ {
-		mustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 'p0', %d)", unsafeDB, table, i, i))
+		testenv.MustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 'p0', %d)", unsafeDB, table, i, i))
 	}
 	for i := 10; i <= 12; i++ {
-		mustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 'tuple()', %d)", unsafeDB, table, i, i))
+		testenv.MustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 'tuple()', %d)", unsafeDB, table, i, i))
 	}
-	mustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 'p1', 9)", unsafeDB, table, 9))
-	mustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 7)", unsafeDB, unpartitioned, 7))
-	mustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 'p0', 1)", safeDB, table, 1))
+	testenv.MustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 'p1', 9)", unsafeDB, table, 9))
+	testenv.MustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 7)", unsafeDB, unpartitioned, 7))
+	testenv.MustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 'p0', 1)", safeDB, table, 1))
 
 	guard := sicore.NewPartsPressureGuard(chMergeConn{conn: conn}, sicore.PartsPressureConfig{
 		UnsafeDatabase:        unsafeDB,
@@ -154,7 +155,7 @@ func TestPartsPressureGuard_AgainstRealSystemParts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cleaner Reserve: %v", err)
 	}
-	mustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 'p1', 10)", unsafeDB, table, 10))
+	testenv.MustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 'p1', 10)", unsafeDB, table, 10))
 	afterInsert := activeNames(table, "p1")
 	candidateName := ""
 	for name := range afterInsert {
@@ -177,14 +178,14 @@ func TestPartsPressureGuard_AgainstRealSystemParts(t *testing.T) {
 	if err := cleaner.PrepareCleanupProof(ctx, []sicore.CandidatePart{candidate}); err != nil {
 		t.Fatalf("PrepareCleanupProof: %v", err)
 	}
-	mustExec(t, conn, fmt.Sprintf("ALTER TABLE %s.%s DROP PART '%s'", unsafeDB, table, candidateName))
+	testenv.MustExec(t, conn, fmt.Sprintf("ALTER TABLE %s.%s DROP PART '%s'", unsafeDB, table, candidateName))
 	if err := cleaner.ReleaseCleaned(ctx); err != nil {
 		t.Fatalf("ReleaseCleaned: %v", err)
 	}
 	if err := queued.Commit(); err != nil {
 		t.Fatalf("queued Commit: %v", err)
 	}
-	mustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 'p1', 11)", unsafeDB, table, 11))
+	testenv.MustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 'p1', 11)", unsafeDB, table, 11))
 	if _, err := guard.Refresh(ctx); err != nil {
 		t.Fatalf("replacement Refresh: %v", err)
 	}
@@ -198,9 +199,9 @@ func TestPartsPressureGuard_AgainstRealSystemParts(t *testing.T) {
 	// candidate that has never been observed locally even while its detached
 	// part is absent. The debt clears only after that exact name is attached and
 	// observed; unrelated count growth cannot stand in for name visibility.
-	mustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 'restore', 1)", unsafeDB, restoreTable, 101))
+	testenv.MustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 'restore', 1)", unsafeDB, restoreTable, 101))
 	restoreBefore := activeNames(restoreTable, "restore")
-	mustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 'restore', 2)", unsafeDB, restoreTable, 102))
+	testenv.MustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 'restore', 2)", unsafeDB, restoreTable, 102))
 	restoreAfter := activeNames(restoreTable, "restore")
 	restoreCandidateName := ""
 	for name := range restoreAfter {
@@ -228,7 +229,7 @@ func TestPartsPressureGuard_AgainstRealSystemParts(t *testing.T) {
 	nameFields[len(nameFields)-3] = strconv.Itoa(block + 2)
 	nameFields[len(nameFields)-2] = strconv.Itoa(block + 2)
 	restoreCandidateName = strings.Join(nameFields, "_")
-	mustExec(t, conn, fmt.Sprintf("ALTER TABLE %s.%s DETACH PART '%s'", unsafeDB, restoreTable, detachedPartName))
+	testenv.MustExec(t, conn, fmt.Sprintf("ALTER TABLE %s.%s DETACH PART '%s'", unsafeDB, restoreTable, detachedPartName))
 	restoreGuard := sicore.NewPartsPressureGuard(chMergeConn{conn: conn}, sicore.PartsPressureConfig{
 		UnsafeDatabase: unsafeDB, SafeDatabase: safeDB,
 		SoftPartsPerPartition: 3, HardPartsPerPartition: 5,
@@ -242,7 +243,7 @@ func TestPartsPressureGuard_AgainstRealSystemParts(t *testing.T) {
 	}}); err != nil {
 		t.Fatalf("RestoreBatch against detached candidate: %v", err)
 	}
-	mustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 'restore', 3)", unsafeDB, restoreTable, 103))
+	testenv.MustExec(t, conn, fmt.Sprintf("INSERT INTO %s.%s VALUES (unhex('%064x'), 'restore', 3)", unsafeDB, restoreTable, 103))
 	unrelatedNames := activeNames(restoreTable, "restore")
 	unrelatedName := ""
 	for name := range unrelatedNames {
@@ -257,7 +258,7 @@ func TestPartsPressureGuard_AgainstRealSystemParts(t *testing.T) {
 	if _, err := restoreGuard.Reserve(ctx, restoreTable, []string{"p_restore"}); !errors.Is(err, sicore.ErrBackpressure) {
 		t.Fatalf("unrelated growth absorbed unseen exact debt: %v", err)
 	}
-	mustExec(t, conn, fmt.Sprintf("ALTER TABLE %s.%s ATTACH PART '%s'", unsafeDB, restoreTable, detachedPartName))
+	testenv.MustExec(t, conn, fmt.Sprintf("ALTER TABLE %s.%s ATTACH PART '%s'", unsafeDB, restoreTable, detachedPartName))
 	attachedNames := activeNames(restoreTable, "restore")
 	if !attachedNames[restoreCandidateName] {
 		t.Fatalf("attached candidate changed exact name: want=%s active=%v", restoreCandidateName, attachedNames)
@@ -273,8 +274,8 @@ func TestPartsPressureGuard_AgainstRealSystemParts(t *testing.T) {
 	if baseName == "" {
 		t.Fatal("restore base part not found")
 	}
-	mustExec(t, conn, fmt.Sprintf("ALTER TABLE %s.%s DROP PART '%s'", unsafeDB, restoreTable, baseName))
-	mustExec(t, conn, fmt.Sprintf("ALTER TABLE %s.%s DROP PART '%s'", unsafeDB, restoreTable, unrelatedName))
+	testenv.MustExec(t, conn, fmt.Sprintf("ALTER TABLE %s.%s DROP PART '%s'", unsafeDB, restoreTable, baseName))
+	testenv.MustExec(t, conn, fmt.Sprintf("ALTER TABLE %s.%s DROP PART '%s'", unsafeDB, restoreTable, unrelatedName))
 	if _, err := restoreGuard.Refresh(ctx); err != nil {
 		t.Fatalf("post-base-cleanup Refresh: %v", err)
 	}

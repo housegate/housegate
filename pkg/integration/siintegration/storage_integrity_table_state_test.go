@@ -1,4 +1,4 @@
-package integration
+package siintegration
 
 import (
 	"context"
@@ -59,14 +59,14 @@ func requireSameConnection(t *testing.T, out string) {
 // TableState drives one table through Pending, Active, Gone and Purged with
 // real ClickHouse, the native rewriter, the signed agent lane and the CLI.
 func TestStorageIntegrityTableStateLifecycle(t *testing.T) {
-	lib := requireNativeLib(t)
+	lib := testenv.RequireNativeLib(t)
 	bin := testenv.ClickHouseCLI(t)
 	ctx := context.Background()
 	const (
 		phys      = "phys_ts"
 		networkID = "itest-net-table-state"
 	)
-	seed := openConnNoDB(t, chEnv.Addr)
+	seed := testenv.OpenConnNoDB(t, chEnv.Addr)
 	for _, q := range []string{
 		"DROP DATABASE IF EXISTS " + phys,
 		"CREATE DATABASE " + phys,
@@ -85,7 +85,7 @@ func TestStorageIntegrityTableStateLifecycle(t *testing.T) {
 		_ = seed.Exec(ctx, "DROP DATABASE IF EXISTS "+phys)
 	})
 
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestStorageIntegrityTableStateLifecycle(t *testing.T) {
 		t.Helper()
 		server := testenv.StartServerProxy(t, chEnv.Addr,
 			testenv.WithExtraDatabases("tsdb"),
-			authProxyConfig([]string{signer.Address()}, false),
+			testenv.AuthProxyConfig([]string{signer.Address()}, false),
 			testenv.WithDatabasePermission(signer.Address(), "tsdb", registry.DbAuthOwner),
 			testenv.WithConfigMutator(func(cfg *config.Config) {
 				enabled := true
@@ -120,7 +120,7 @@ func TestStorageIntegrityTableStateLifecycle(t *testing.T) {
 				opts.StorageIntegrityAdmissionConsumer = consumer
 			},
 		)
-		return testenv.StartAgentProxy(t, authTestKey1, server.Addr,
+		return testenv.StartAgentProxy(t, testenv.AuthTestKey1, server.Addr,
 			testenv.WithConfigMutator(func(cfg *config.Config) {
 				cfg.StorageIntegrity.Agent.Enabled = true
 				cfg.StorageIntegrity.Agent.NetworkID = networkID

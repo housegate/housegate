@@ -1,4 +1,4 @@
-package integration
+package siintegration
 
 import (
 	"context"
@@ -46,11 +46,11 @@ func (c *throttlingConsumer) ConsumeStorageIntegrityAdmission(_ context.Context,
 func TestStorageIntegrity_BackpressureKeepsTheClientSession(t *testing.T) {
 	const networkID = "itest-net"
 	bin := testenv.ClickHouseCLI(t)
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ch := openConn(t, chEnv.Addr)
+	ch := testenv.OpenConn(t, chEnv.Addr)
 	if err := ch.Exec(context.Background(),
 		"CREATE TABLE IF NOT EXISTS "+siEventsPhysical()+" (id UInt64, region String) ENGINE = MergeTree ORDER BY id"); err != nil {
 		t.Fatalf("create table: %v", err)
@@ -60,7 +60,7 @@ func TestStorageIntegrity_BackpressureKeepsTheClientSession(t *testing.T) {
 	server := testenv.StartServerProxy(t, chEnv.Addr,
 		rewriterOpt,
 		testenv.WithExtraDatabases(siTenantDB),
-		authProxyConfig([]string{signer.Address()}, false),
+		testenv.AuthProxyConfig([]string{signer.Address()}, false),
 		testenv.WithDatabasePermission(signer.Address(), siTenantDB, registry.DbAuthWrite),
 		withDeclaredSchema(t, networkID),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
@@ -76,7 +76,7 @@ func TestStorageIntegrity_BackpressureKeepsTheClientSession(t *testing.T) {
 			opts.StorageIntegrityAdmissionConsumer = consumer
 		},
 	)
-	agentProxy := testenv.StartAgentProxy(t, authTestKey1, server.Addr,
+	agentProxy := testenv.StartAgentProxy(t, testenv.AuthTestKey1, server.Addr,
 		withDeclaredSchema(t, networkID),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			cfg.StorageIntegrity.Agent.Enabled = true

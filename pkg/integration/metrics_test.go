@@ -52,7 +52,7 @@ func metricCounterValue(t *testing.T, name string) float64 {
 func TestMetrics_QueriesForwardedCounter(t *testing.T) {
 	const metric = "clickhouse_proxy_queries_forwarded_total"
 
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
@@ -60,9 +60,9 @@ func TestMetrics_QueriesForwardedCounter(t *testing.T) {
 	rewriterOpt, _ := testenv.WithRewriterMock(t)
 	proxy := testenv.StartServerProxy(t, chEnv.Addr,
 		rewriterOpt,
-		authProxyConfig([]string{signer.Address()}, false),
+		testenv.AuthProxyConfig([]string{signer.Address()}, false),
 	)
-	conn := openSignedConn(t, proxy.Addr, signer)
+	conn := testenv.OpenSignedConn(t, proxy.Addr, signer)
 
 	before := metricCounterValue(t, metric)
 

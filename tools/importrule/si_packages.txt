@@ -13,6 +13,7 @@ pkg/plugins/sisnapshotquery
 pkg/plugins/sistatement
 pkg/plugins/sitablestate
 pkg/plugins/storageintegrity
+pkg/integration/siintegration
 pkg/integration/sipressurescale
 tools/da-mvp
 tools/snapshot-query-profile

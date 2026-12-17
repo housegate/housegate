@@ -1,4 +1,4 @@
-package integration
+package siintegration
 
 import (
 	"context"
@@ -36,7 +36,7 @@ const (
 func seedPeerReserved(t *testing.T) clickhouse.Conn {
 	t.Helper()
 	ctx := context.Background()
-	seed := openConnNoDB(t, chEnv.Addr)
+	seed := testenv.OpenConnNoDB(t, chEnv.Addr)
 	for _, q := range []string{
 		"DROP DATABASE IF EXISTS " + peerReservedPhys,
 		"CREATE DATABASE " + peerReservedPhys,
@@ -59,12 +59,12 @@ func seedPeerReserved(t *testing.T) clickhouse.Conn {
 // so sipeerguard admits every leg below and any 392 is sireserved's.
 func startPeerReservedInternal(t *testing.T) clickhouse.Conn {
 	t.Helper()
-	lib := requireNativeLib(t)
+	lib := testenv.RequireNativeLib(t)
 	schema := payloadexec.TableSchema{TableID: peerReservedDB + ".si", Columns: []lthash.Column{{Name: "id", Type: "UInt64"}}}
 	state := sitable.NewFake(sitable.Ordinary, sitable.Table{
 		ID: peerReservedDB + ".si", Status: sitable.Active, Schema: schema, SchemaHash: payloadexec.TableSchemaHash("itest-pr", schema),
 	})
-	_, internal := startServerWithInternal(t, chEnv.Addr,
+	_, internal := testenv.StartServerWithInternal(t, chEnv.Addr,
 		testenv.WithExtraDatabases(peerReservedDB),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			enabled := true

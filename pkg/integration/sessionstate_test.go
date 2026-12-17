@@ -19,30 +19,7 @@ import (
 // required when the test depends on per-conn state surviving.
 func openSignedConnPinned(t *testing.T, proxyAddr string, signer *auth.RelaySigner) clickhouse.Conn {
 	t.Helper()
-	return openSignedConnPinnedDB(t, proxyAddr, signer, chEnv.Database)
-}
-
-// openSignedConnPinnedDB is openSignedConnPinned with an explicit
-// hello.Database — useful for tests that need the proxy to see a
-// specific database in the hello (forward.Plugin's OnHello pivot,
-// session-state physical-database rewrite tests).
-func openSignedConnPinnedDB(t *testing.T, proxyAddr string, signer *auth.RelaySigner, database string) clickhouse.Conn {
-	t.Helper()
-	conn, err := clickhouse.Open(&clickhouse.Options{
-		Addr: []string{proxyAddr},
-		Auth: clickhouse.Auth{
-			Database: database,
-			Username: chEnv.User,
-			Password: chEnv.Password,
-		},
-		Protocol:     clickhouse.Native,
-		MaxOpenConns: 1,
-	})
-	if err != nil {
-		t.Fatalf("clickhouse.Open (signed + pinned): %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	return testenv.SignedConn(conn, signer.SignToken)
+	return testenv.OpenSignedConnPinnedDB(t, proxyAddr, signer, chEnv.Database)
 }
 
 // TestSessionState_USEUpdatesLogical pins the rewriter→SessionState
@@ -59,7 +36,7 @@ func openSignedConnPinnedDB(t *testing.T, proxyAddr string, signer *auth.RelaySi
 // would still carry the original hello database, surfacing as the
 // assertion failure here.
 func TestSessionState_USEUpdatesLogical(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
@@ -67,8 +44,8 @@ func TestSessionState_USEUpdatesLogical(t *testing.T) {
 
 	// Seed altDB on CH directly so a USE against it doesn't get a
 	// "doesn't exist" from upstream.
-	seedDB := openConnNoDB(t, chEnv.Addr)
-	mustExec(t, seedDB, fmt.Sprintf("CREATE DATABASE IF NOT EXISTS %s", altDB))
+	seedDB := testenv.OpenConnNoDB(t, chEnv.Addr)
+	testenv.MustExec(t, seedDB, fmt.Sprintf("CREATE DATABASE IF NOT EXISTS %s", altDB))
 	t.Cleanup(func() {
 		_ = seedDB.Exec(context.Background(),
 			fmt.Sprintf("DROP DATABASE IF EXISTS %s", altDB))
@@ -78,7 +55,7 @@ func TestSessionState_USEUpdatesLogical(t *testing.T) {
 	rewriterOpt, mock := testenv.WithRewriterMock(t)
 	proxy := testenv.StartServerProxy(t, chEnv.Addr,
 		rewriterOpt,
-		authProxyConfig([]string{signer.Address()}, false),
+		testenv.AuthProxyConfig([]string{signer.Address()}, false),
 		testenv.WithExtraDatabases(altDB),
 		// Owner on BOTH the hello database (for the trailing SELECT 1)
 		// and the new altDB (for the USE itself + any subsequent

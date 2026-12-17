@@ -111,7 +111,7 @@ func WithIndexerID(id uint64) ProxyOption {
 // proxy builds a RelaySigner from this key, which doubles as the
 // PeerSigner used by the rewriter (remote() peer envelope) and by
 // forward.Plugin (forward-pivot peer envelope). Pair with the receiver's
-// authProxyConfig allowing the derived address so peer-relay JWS
+// AuthProxyConfig allowing the derived address so peer-relay JWS
 // tokens validate.
 func WithRelayKey(privateKeyHex string) ProxyOption {
 	return func(cfg *config.Config, _ *housegate.Options) {

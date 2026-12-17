@@ -24,7 +24,7 @@ import (
 func TestUpstreamGrantsCheck_RealClickHouse(t *testing.T) {
 	ctx := context.Background()
 	ch := testenv.StartClickHouseWithAccessManagement(t)
-	admin := openConnNoDB(t, ch.Addr)
+	admin := testenv.OpenConnNoDB(t, ch.Addr)
 	exec := func(q string) {
 		t.Helper()
 		if err := admin.Exec(ctx, q); err != nil {

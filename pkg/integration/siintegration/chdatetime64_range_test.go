@@ -1,4 +1,4 @@
-package integration
+package siintegration
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 	"github.com/ClickHouse/ch-go/proto"
 
 	"github.com/housegate/housegate/pkg/chproto"
+	"github.com/housegate/housegate/pkg/integration/testenv"
 	"github.com/housegate/housegate/pkg/lthash"
 	"github.com/housegate/housegate/pkg/replay/nativepayload"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
@@ -123,7 +124,7 @@ func insertNativeRaw(t *testing.T, table string, cols proto.Input) error {
 func TestCHDateTime64NativeRawRange(t *testing.T) {
 	conn := openDirectCH(t)
 	db := "hg_dt64_raw_range"
-	mustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
+	testenv.MustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
 	t.Cleanup(func() { _ = conn.Exec(context.Background(), "DROP DATABASE IF EXISTS "+db) })
 	for _, p := range []proto.Precision{0, 3, 6, 8, 9} {
 		maxRaw := int64(math.MaxInt64) / p.Scale()
@@ -153,7 +154,7 @@ func TestCHDateTime64NativeRawRange(t *testing.T) {
 		}
 		typeName := fmt.Sprintf("DateTime64(%d, 'UTC')", p)
 		table := fmt.Sprintf("%s.p%d", db, p)
-		mustExec(t, conn, fmt.Sprintf("CREATE TABLE %s (id UInt32, c %s) ENGINE = MergeTree ORDER BY id", table, typeName))
+		testenv.MustExec(t, conn, fmt.Sprintf("CREATE TABLE %s (id UInt32, c %s) ENGINE = MergeTree ORDER BY id", table, typeName))
 		schema := payloadexec.TableSchema{TableID: table, Columns: []lthash.Column{{Name: "id", Type: "UInt32"}, {Name: "c", Type: typeName}}}
 		for i, tc := range cases {
 			ids := proto.ColUInt32{uint32(i)}
@@ -196,10 +197,10 @@ func TestCHDateTime64NativeRawRange(t *testing.T) {
 func TestCHDateTime64OutOfRangeRewrittenByDecodeAndAppend(t *testing.T) {
 	conn := openDirectCH(t)
 	db := "hg_dt64_rewrite"
-	mustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
+	testenv.MustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
 	t.Cleanup(func() { _ = conn.Exec(context.Background(), "DROP DATABASE IF EXISTS "+db) })
 	table := db + ".t"
-	mustExec(t, conn, "CREATE TABLE "+table+" (id UInt32, c DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY id")
+	testenv.MustExec(t, conn, "CREATE TABLE "+table+" (id UInt32, c DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY id")
 	schema := payloadexec.TableSchema{TableID: table, Columns: []lthash.Column{{Name: "id", Type: "UInt32"}, {Name: "c", Type: "DateTime64(3, 'UTC')"}}}
 
 	sent := time.Date(2299, 12, 31, 23, 59, 59, 999000000, time.UTC).UnixMilli()

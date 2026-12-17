@@ -133,8 +133,10 @@ bazel test //pkg/rewriter:rewriter_test --test_env=POLYGLOT_SQL_FFI_PATH=<printe
 The Bazel sandbox does not inherit the docker socket — pass it explicitly. Find it with `docker context ls` (OrbStack on macOS: `unix://$HOME/.orbstack/run/docker.sock`):
 
 ```bash
-bazel test //pkg/integration:integration_test //pkg/integration/testenv:testenv_test --test_output=errors --test_env=DOCKER_HOST=<socket-from-docker-context-ls> --test_env=HOME
+bazel test //pkg/integration:integration_test //pkg/integration/siintegration:siintegration_test //pkg/integration/testenv:testenv_test --test_output=errors --test_env=DOCKER_HOST=<socket-from-docker-context-ls> --test_env=HOME --test_env=POLYGLOT_SQL_FFI_PATH=<printed-path>
 ```
+
+Without `POLYGLOT_SQL_FFI_PATH` the tests on the native engine skip and the target still passes.
 
 CLI-driven subtests self-skip unless `tests/bin/clickhouse` exists (CI installs it); that's fine locally.
 
@@ -149,7 +151,7 @@ git checkout origin/main -- <paths-you-changed>
 ```
 
 ```bash
-bazel test //pkg/integration:integration_test --test_filter='<TheFailingTest>' --runs_per_test=10 --nocache_test_results --test_output=summary --test_env=DOCKER_HOST=<socket> --test_env=HOME
+bazel test <the-failing-target> --test_filter='<TheFailingTest>' --runs_per_test=10 --nocache_test_results --test_output=summary --test_env=DOCKER_HOST=<socket> --test_env=HOME
 ```
 
 ```bash

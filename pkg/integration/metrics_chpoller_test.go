@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/housegate/housegate/pkg/integration/testenv"
 	"github.com/housegate/housegate/pkg/metrics"
 )
 
@@ -21,7 +22,7 @@ func TestCHPollerAgainstClickHouse(t *testing.T) {
 
 	// Run a query first so system.events has a nonzero Query counter even on a
 	// freshly-started server, then poll.
-	conn := openConn(t, chEnv.Addr)
+	conn := testenv.OpenConn(t, chEnv.Addr)
 	var ignore uint8
 	if err := conn.QueryRow(context.Background(), "SELECT 1").Scan(&ignore); err != nil {
 		t.Fatalf("warm-up SELECT 1: %v", err)

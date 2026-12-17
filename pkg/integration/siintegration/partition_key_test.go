@@ -1,4 +1,4 @@
-package integration
+package siintegration
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 	"github.com/ClickHouse/ch-go/proto"
 	clickhouse "github.com/ClickHouse/clickhouse-go/v2"
 
+	"github.com/housegate/housegate/pkg/integration/testenv"
 	"github.com/housegate/housegate/pkg/lthash"
 	"github.com/housegate/housegate/pkg/replay/nativepayload"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
@@ -38,7 +39,7 @@ func partitionKeyCHCases() []partitionKeyCHCase {
 	ints := map[string][]string{
 		"UInt8": {"0", "255"}, "UInt16": {"0", "65535"}, "UInt32": {"0", "999", "1000", "4294967295"},
 		"UInt64": {"0", "999", "1000", "18446744073709551615"},
-		"Int8": {"-128", "127"}, "Int16": {"-32768", "32767"},
+		"Int8":   {"-128", "127"}, "Int16": {"-32768", "32767"},
 		"Int32": {"-2147483648", "-1500", "-1000", "-999", "0", "1000", "2147483647"},
 		"Int64": {"-9223372036854775808", "-1500", "-1", "0", "1500", "9223372036854775807"},
 	}
@@ -80,7 +81,7 @@ func partitionKeyCHCases() []partitionKeyCHCase {
 func TestPartitionKeyCH(t *testing.T) {
 	conn := openDirectCH(t)
 	db := "hg_partition_key"
-	mustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
+	testenv.MustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
 	t.Cleanup(func() { _ = conn.Exec(context.Background(), "DROP DATABASE IF EXISTS "+db) })
 	for i, tc := range partitionKeyCHCases() {
 		for _, sessionTZ := range []string{"", "Asia/Tokyo"} {
@@ -90,8 +91,8 @@ func TestPartitionKeyCH(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				table := fmt.Sprintf("%s.t_%d", db, i)
-				mustExec(t, conn, "DROP TABLE IF EXISTS "+table)
-				mustExec(t, conn, fmt.Sprintf("CREATE TABLE %s (id UInt32, c %s) ENGINE = MergeTree PARTITION BY %s ORDER BY id", table, tc.columnType, tc.key))
+				testenv.MustExec(t, conn, "DROP TABLE IF EXISTS "+table)
+				testenv.MustExec(t, conn, fmt.Sprintf("CREATE TABLE %s (id UInt32, c %s) ENGINE = MergeTree PARTITION BY %s ORDER BY id", table, tc.columnType, tc.key))
 				schema := payloadexec.TableSchema{TableID: table, PartitionBy: readPartitionKey(t, conn, db, fmt.Sprintf("t_%d", i)), Columns: []lthash.Column{{Name: "id", Type: "UInt32"}, {Name: "c", Type: tc.columnType}}}
 				if schema.PartitionBy != tc.key {
 					t.Fatalf("ClickHouse prints partition_key %q for declared %q", schema.PartitionBy, tc.key)
@@ -152,7 +153,7 @@ func TestPartitionKeyCH(t *testing.T) {
 func TestPartitionKeyCHRefusedSpellings(t *testing.T) {
 	conn := openDirectCH(t)
 	db := "hg_partition_key_refused"
-	mustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
+	testenv.MustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
 	t.Cleanup(func() { _ = conn.Exec(context.Background(), "DROP DATABASE IF EXISTS "+db) })
 	for i, tc := range []struct{ columnType, declared string }{
 		{"DateTime", "c"}, {"DateTime", "toDate(c)"}, {"DateTime64(3)", "toYYYYMM(c)"},
@@ -165,8 +166,8 @@ func TestPartitionKeyCHRefusedSpellings(t *testing.T) {
 	} {
 		t.Run(tc.declared+"/"+tc.columnType, func(t *testing.T) {
 			table := fmt.Sprintf("r_%d", i)
-			mustExec(t, conn, fmt.Sprintf("DROP TABLE IF EXISTS %s.%s", db, table))
-			mustExec(t, conn, fmt.Sprintf("CREATE TABLE %s.%s (c %s) ENGINE = MergeTree PARTITION BY %s ORDER BY tuple()", db, table, tc.columnType, tc.declared))
+			testenv.MustExec(t, conn, fmt.Sprintf("DROP TABLE IF EXISTS %s.%s", db, table))
+			testenv.MustExec(t, conn, fmt.Sprintf("CREATE TABLE %s.%s (c %s) ENGINE = MergeTree PARTITION BY %s ORDER BY tuple()", db, table, tc.columnType, tc.declared))
 			printed := readPartitionKey(t, conn, db, table)
 			schema := payloadexec.TableSchema{TableID: db + "." + table, PartitionBy: printed, Columns: []lthash.Column{{Name: "c", Type: tc.columnType}}}
 			if _, err := payloadexec.ParsePartitionKey(schema); !errors.Is(err, payloadexec.ErrPartitionKeyNotAdmitted) {
@@ -184,7 +185,7 @@ func TestPartitionKeyCHRefusedSpellings(t *testing.T) {
 func TestPartitionKeyCHIdentifiers(t *testing.T) {
 	conn := openDirectCH(t)
 	db := "hg_partition_key_ident"
-	mustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
+	testenv.MustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
 	t.Cleanup(func() { _ = conn.Exec(context.Background(), "DROP DATABASE IF EXISTS "+db) })
 	quotedSomewhere := map[string]bool{"all": true, "distinct": true, "from": true, "null": true, "select": true, "table": true, "values": true}
 	i := 0
@@ -195,8 +196,8 @@ func TestPartitionKeyCHIdentifiers(t *testing.T) {
 			i++
 			table := fmt.Sprintf("i_%d", i)
 			declared := fmt.Sprintf(shape.key, name)
-			mustExec(t, conn, fmt.Sprintf("DROP TABLE IF EXISTS %s.%s", db, table))
-			mustExec(t, conn, fmt.Sprintf("CREATE TABLE %s.%s (`%s` %s) ENGINE = MergeTree PARTITION BY %s ORDER BY tuple()", db, table, name, shape.columnType, declared))
+			testenv.MustExec(t, conn, fmt.Sprintf("DROP TABLE IF EXISTS %s.%s", db, table))
+			testenv.MustExec(t, conn, fmt.Sprintf("CREATE TABLE %s.%s (`%s` %s) ENGINE = MergeTree PARTITION BY %s ORDER BY tuple()", db, table, name, shape.columnType, declared))
 			printed := readPartitionKey(t, conn, db, table)
 			schema := payloadexec.TableSchema{TableID: db + "." + table, PartitionBy: printed, Columns: []lthash.Column{{Name: name, Type: shape.columnType}}}
 			_, err := payloadexec.ParsePartitionKey(schema)
@@ -219,12 +220,12 @@ func TestPartitionKeyCHIdentifiers(t *testing.T) {
 func TestPartitionKeyCHDateTime64OutOfRange(t *testing.T) {
 	conn := openDirectCH(t)
 	db := "hg_partition_key_dt64"
-	mustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
+	testenv.MustExec(t, conn, "CREATE DATABASE IF NOT EXISTS "+db)
 	t.Cleanup(func() { _ = conn.Exec(context.Background(), "DROP DATABASE IF EXISTS "+db) })
 	for i, key := range []string{"c", "toYYYYMM(c)"} {
 		table := fmt.Sprintf("%s.o_%d", db, i)
-		mustExec(t, conn, fmt.Sprintf("CREATE TABLE %s (id UInt32, c DateTime64(3, 'UTC')) ENGINE = MergeTree PARTITION BY %s ORDER BY id", table, key))
-		mustExec(t, conn, "INSERT INTO "+table+" VALUES (1, '2299-12-31 23:59:59.999')")
+		testenv.MustExec(t, conn, fmt.Sprintf("CREATE TABLE %s (id UInt32, c DateTime64(3, 'UTC')) ENGINE = MergeTree PARTITION BY %s ORDER BY id", table, key))
+		testenv.MustExec(t, conn, "INSERT INTO "+table+" VALUES (1, '2299-12-31 23:59:59.999')")
 		schema := payloadexec.TableSchema{TableID: table, PartitionBy: key, Columns: []lthash.Column{{Name: "id", Type: "UInt32"}, {Name: "c", Type: "DateTime64(3, 'UTC')"}}}
 		// The row as a correct encoder (clickhouse-client, say) sends it:
 		// milliseconds since the epoch, which ClickHouse stores as 2299.

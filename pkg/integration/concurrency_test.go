@@ -67,14 +67,14 @@ func startConcurrencyProxy(t *testing.T, signers ...*auth.RelaySigner) *testenv.
 // OnQuery Acquire sees the existing permit and returns
 // ErrQuotaExceeded.
 func TestConcurrency_QuotaEnforced(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
 	proxy := startConcurrencyProxy(t, signer)
 
-	conn1 := openSignedConn(t, proxy.Addr, signer)
-	conn2 := openSignedConn(t, proxy.Addr, signer)
+	conn1 := testenv.OpenSignedConn(t, proxy.Addr, signer)
+	conn2 := testenv.OpenSignedConn(t, proxy.Addr, signer)
 
 	q1Err := make(chan error, 1)
 	var wg sync.WaitGroup
@@ -110,12 +110,12 @@ func TestConcurrency_QuotaEnforced(t *testing.T) {
 // occupied is released and a subsequent query from the same user
 // succeeds. Validates the OnQueryComplete → Release path.
 func TestConcurrency_SlotReleased(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
 	proxy := startConcurrencyProxy(t, signer)
-	conn := openSignedConn(t, proxy.Addr, signer)
+	conn := testenv.OpenSignedConn(t, proxy.Addr, signer)
 	ctx := context.Background()
 
 	var v uint8
@@ -139,7 +139,7 @@ func TestConcurrency_SlotReleased(t *testing.T) {
 // signed SELECT 1. Without FailOpen this would surface to the client
 // as a 5xx-style error; with it, the query returns 1.
 func TestConcurrency_FailOpen(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestConcurrency_FailOpen(t *testing.T) {
 	// from the limiter fails with a connection error.
 	mr.Close()
 
-	conn := openSignedConn(t, proxy.Addr, signer)
+	conn := testenv.OpenSignedConn(t, proxy.Addr, signer)
 	var v uint8
 	if err := conn.QueryRow(context.Background(), "SELECT 1").Scan(&v); err != nil {
 		t.Fatalf("SELECT 1 with FailOpen=true and redis down: %v", err)
@@ -188,18 +188,18 @@ func TestConcurrency_FailOpen(t *testing.T) {
 // to the same key) would surface here as the second user's query
 // failing with quota.
 func TestConcurrency_DifferentUsersIndependent(t *testing.T) {
-	signerA, err := auth.NewRelaySigner(authTestKey1)
+	signerA, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner A: %v", err)
 	}
-	signerB, err := auth.NewRelaySigner(authTestKey2)
+	signerB, err := auth.NewRelaySigner(testenv.AuthTestKey2)
 	if err != nil {
 		t.Fatalf("NewRelaySigner B: %v", err)
 	}
 	proxy := startConcurrencyProxy(t, signerA, signerB)
 
-	connA := openSignedConn(t, proxy.Addr, signerA)
-	connB := openSignedConn(t, proxy.Addr, signerB)
+	connA := testenv.OpenSignedConn(t, proxy.Addr, signerA)
+	connB := testenv.OpenSignedConn(t, proxy.Addr, signerB)
 
 	// User A holds their slot with a long sleep.
 	var wg sync.WaitGroup

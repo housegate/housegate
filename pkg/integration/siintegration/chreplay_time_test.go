@@ -1,4 +1,4 @@
-package integration
+package siintegration
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 	"github.com/ClickHouse/ch-go/proto"
 	clickhouse "github.com/ClickHouse/clickhouse-go/v2"
 
+	"github.com/housegate/housegate/pkg/integration/testenv"
 	"github.com/housegate/housegate/pkg/lthash"
 	"github.com/housegate/housegate/pkg/replay"
 	"github.com/housegate/housegate/pkg/replay/chexec"
@@ -22,7 +23,7 @@ func TestReplayCHExecutorNativeTemporalScalarsMatchInProcessRoot(t *testing.T) {
 		t.Fatalf("load non-UTC test location: %v", err)
 	}
 	ctx := clickhouse.Context(context.Background(), clickhouse.WithUserLocation(shanghai))
-	tableID := uniqueTable(t)
+	tableID := testenv.UniqueTable(t)
 	schema := payloadexec.TableSchema{
 		TableID: tableID,
 		Columns: []lthash.Column{

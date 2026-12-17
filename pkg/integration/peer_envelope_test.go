@@ -26,11 +26,11 @@ import (
 // permission observer rejects every ordinary statement. A SELECT that returns
 // therefore ran peer-trusted, and a stranger's envelope must not get that far.
 func TestPeerEnvelope_EmptyAllowlistAdmitsOnlyRegisteredIndexerSigners(t *testing.T) {
-	indexerSigner, err := auth.NewRelaySigner(authTestKey1)
+	indexerSigner, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
-	stranger, err := auth.NewRelaySigner(authTestKey2)
+	stranger, err := auth.NewRelaySigner(testenv.AuthTestKey2)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
@@ -40,7 +40,7 @@ func TestPeerEnvelope_EmptyAllowlistAdmitsOnlyRegisteredIndexerSigners(t *testin
 		peerIndexer   uint64 = 7
 	)
 	server := testenv.StartServerProxy(t, chEnv.Addr,
-		authProxyConfig(nil, false),
+		testenv.AuthProxyConfig(nil, false),
 		testenv.WithCredentialReplace(),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			cfg.IndexerID = serverIndexer
@@ -111,7 +111,7 @@ func TestPeerEnvelope_EmptyAllowlistAdmitsOnlyRegisteredIndexerSigners(t *testin
 func TestPeerEnvelope_BypassesAuthAndCommitgate(t *testing.T) {
 	// The peer signer must be a registered indexer signer (and, with an
 	// allowlist configured, also on it) for ValidatePeerLogin to clear it.
-	peerSigner, err := auth.NewRelaySigner(authTestKey1)
+	peerSigner, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
@@ -124,8 +124,8 @@ func TestPeerEnvelope_BypassesAuthAndCommitgate(t *testing.T) {
 	const serverIndexer uint64 = 42
 
 	server := testenv.StartServerProxy(t, chEnv.Addr,
-		authProxyConfig([]string{peerSigner.Address()}, false),
-		registerPeerSigner(peerSigner.Address()),
+		testenv.AuthProxyConfig([]string{peerSigner.Address()}, false),
+		testenv.RegisterPeerSigner(peerSigner.Address()),
 		// Credential replace path: after the credential plugin strips
 		// the __peer__ envelope it sets hello.User = "" so the
 		// envelope cannot leak through to CH. The provider then

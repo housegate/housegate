@@ -81,7 +81,7 @@ func withUsageClient(c billing.UsageClient) testenv.ProxyOption {
 //   - case-sensitivity drift in identity recovery (the auth plugin
 //     lowercases the recovered address; ReportUsage must agree).
 func TestUsage_Recorded(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
@@ -90,10 +90,10 @@ func TestUsage_Recorded(t *testing.T) {
 	rewriterOpt, _ := testenv.WithRewriterMock(t)
 	proxy := testenv.StartServerProxy(t, chEnv.Addr,
 		rewriterOpt,
-		authProxyConfig([]string{signer.Address()}, false),
+		testenv.AuthProxyConfig([]string{signer.Address()}, false),
 		withUsageClient(client),
 	)
-	conn := openSignedConn(t, proxy.Addr, signer)
+	conn := testenv.OpenSignedConn(t, proxy.Addr, signer)
 
 	var v uint8
 	if err := conn.QueryRow(context.Background(), "SELECT 1").Scan(&v); err != nil {
@@ -125,7 +125,7 @@ func TestUsage_Recorded(t *testing.T) {
 // carrying the INSUFFICIENT_BALANCE name; ReportUsage must NOT be called
 // (the query was rejected before it ran).
 func TestUsage_InsufficientBalanceRejects(t *testing.T) {
-	signer, err := auth.NewRelaySigner(authTestKey1)
+	signer, err := auth.NewRelaySigner(testenv.AuthTestKey1)
 	if err != nil {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
@@ -137,10 +137,10 @@ func TestUsage_InsufficientBalanceRejects(t *testing.T) {
 	rewriterOpt, _ := testenv.WithRewriterMock(t)
 	proxy := testenv.StartServerProxy(t, chEnv.Addr,
 		rewriterOpt,
-		authProxyConfig([]string{signer.Address()}, false),
+		testenv.AuthProxyConfig([]string{signer.Address()}, false),
 		withUsageClient(client),
 	)
-	conn := openSignedConn(t, proxy.Addr, signer)
+	conn := testenv.OpenSignedConn(t, proxy.Addr, signer)
 
 	err = conn.QueryRow(context.Background(), "SELECT 1").Scan(new(uint8))
 	if err == nil {
