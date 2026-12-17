@@ -23,6 +23,7 @@ import (
 	"github.com/housegate/housegate/pkg/route"
 	"github.com/housegate/housegate/pkg/sqlmeta"
 	pb "github.com/housegate/rewriter-proto/gen/pb"
+	"google.golang.org/protobuf/proto"
 )
 
 // statementTypeFromProto narrows the protobuf enum to the
@@ -270,12 +271,46 @@ type executionContext struct {
 	args               *pb.RewriteTableDynamicArgs
 }
 
-// Sensitive executions must be withheld even with a verified backend.
-// Keep neither the credentials nor the SQL containing them for a second RPC.
+// errorExecutionContext keeps what RewriteErrorMessage needs to map an error
+// of executed back, and never a credential of a route. It returns nil for a
+// statement whose error must be withheld without asking the backend.
+//
+// That is one that uses a route: executed holds route.Prefix, with which the
+// user of every route starts (buildRemoteUpstreams) and which no quoting
+// changes. Its error can quote the credential, whole or in part. args says
+// nothing about this, since it holds the routes of every database the account
+// can see. The check must not involve the credential: executed also holds the
+// client's own literals, and whether an error is withheld would tell the client
+// that a guess was right.
+//
+// It is also any statement of an account that has a route with a stored
+// password, not the token that a peer route gets for one rewrite. The password
+// may be in the definition of an older view, from where an error on a local
+// table could quote it.
+//
+// Any other statement keeps args without the passwords. The addresses stay, so
+// that the backend withholds a text that names one. The backend rewrites the
+// original again and compares the result with executed: for a route that went
+// unnoticed here the two differ and the client still gets no text.
 func errorExecutionContext(original, executed string, args *pb.RewriteTableDynamicArgs) *executionContext {
+	if strings.Contains(executed, route.Prefix) {
+		return nil
+	}
+	secret := false
 	for _, remote := range args.GetRemoteUpstreams() {
-		if remote.GetPassword() != "" {
+		if remote.GetPassword() == "" {
+			continue
+		}
+		_, user, _ := route.ParseRouteFromUser(remote.GetUser())
+		if _, _, isPeer := peer.ParseUser(user); !isPeer {
 			return nil
+		}
+		secret = true
+	}
+	if secret {
+		args = proto.Clone(args).(*pb.RewriteTableDynamicArgs)
+		for _, remote := range args.GetRemoteUpstreams() {
+			remote.Password = ""
 		}
 	}
 	return &executionContext{original: original, executed: executed, args: args}
