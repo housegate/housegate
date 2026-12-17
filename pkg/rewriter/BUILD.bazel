@@ -57,6 +57,7 @@ go_test(
     ],
     embed = [":rewriter"],
     deps = [
+        "//pkg/auth",
         "//pkg/ffifetch/ffitest",
         "//pkg/network",
         "//pkg/plugins/commitgate",
@@ -69,5 +70,6 @@ go_test(
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//connectivity",
         "@org_golang_google_grpc//status",
+        "@org_golang_google_protobuf//proto",
     ],
 )

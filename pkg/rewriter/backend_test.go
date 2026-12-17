@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	pb "github.com/housegate/rewriter-proto/gen/pb"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/reservedns"
@@ -691,9 +692,9 @@ func TestErrorInversionRequiresExecutionContext(t *testing.T) {
 		t.Fatal("lost execution inputs")
 	}
 	be.errMsgResp.ExecutionContextApplied = true
-	rw.last.args.RemoteUpstreams = map[string]*pb.RewriteTableDynamicArgs_RemoteUpstream{"peer": {Password: "fixture-secret"}}
+	rw.last.args.RemoteUpstreams = map[string]*pb.RewriteTableDynamicArgs_RemoteUpstream{"peer": {User: "__route__|two.example:9002|__peer__|0x00000000000000000000000000000000000000aa", Password: "fixture-secret"}}
 	be.lastErrReq = nil
-	rw.last = errorExecutionContext(rw.last.original, rw.last.executed, rw.last.args)
+	rw.last = errorExecutionContext(rw.last.original, "SELECT * FROM remote('', 'phys', 't', '__route__|two.example:9002|__peer__|0x00000000000000000000000000000000000000aa', 'fixture-secret')", rw.last.args)
 	if got, err := rw.RewriteErrorMessage(ctx, "partial fixture-sec"); err == nil || got != "" {
 		t.Fatal("credential-bearing execution was not withheld")
 	}
@@ -709,6 +710,68 @@ func TestErrorInversionRequiresExecutionContext(t *testing.T) {
 	}
 	if rw.last != nil {
 		t.Fatal("failed rewrite retained previous context")
+	}
+}
+
+// The routes of an account are in the arguments of every statement it sends. A
+// statement that uses none of them keeps its context, without the passwords;
+// one that uses a route has none.
+func TestErrorExecutionContext_OnlyStatementsThatUseARouteAreSensitive(t *testing.T) {
+	const user = "__route__|two.example:9002|__peer__|0x00000000000000000000000000000000000000aa"
+	args := func(user string) *pb.RewriteTableDynamicArgs {
+		return &pb.RewriteTableDynamicArgs{
+			DatabaseMap:                          map[string]string{"db1": "phys", "db2": "phys"},
+			LogicalDatabaseToRemoteUpstreamIndex: map[string]string{"db2": "2"},
+			RemoteUpstreams: map[string]*pb.RewriteTableDynamicArgs_RemoteUpstream{
+				"2": {Addr: "callback.example:9001", User: user, Password: "fixture'secret"},
+				"3": {Addr: "callback.example:9001", User: "__route__|three.example:9002|"},
+			},
+		}
+	}
+	for name, tc := range map[string]struct {
+		user     string
+		executed string
+		keeps    bool
+	}{
+		"local table":                  {user, "SELECT a FROM phys.`db1.t`", true},
+		"route without a password":     {user, "SELECT a FROM remote('callback.example:9001', phys, `db3.t`, '__route__|three.example:9002|', '')", false},
+		"the mark in a literal":        {user, "SELECT a, '__route__' FROM phys.`db1.t`", false},
+		"route":                        {user, "SELECT a FROM remote('callback.example:9001', phys, `db2.t`, '__route__|two.example:9002|__peer__|0x00000000000000000000000000000000000000aa', 'x')", false},
+		"route, every part is quoted":  {"__route__|two'example:9002|__peer__|0x00000000000000000000000000000000000000aa", `SELECT a FROM remote('callback\'example', phys, t, '__route__|two\'example:9002|__peer__|0x00000000000000000000000000000000000000aa', 'fixture\'secret')`, false},
+		"stored password, local table": {"__route__|two.example:9002|default", "SELECT a FROM phys.`db1.t`", false},
+		"route whose user has no mark": {"__peer__|0x00000000000000000000000000000000000000aa", "SELECT a FROM phys.`db1.t`", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := args(tc.user)
+			last := errorExecutionContext("SELECT 1", tc.executed, in)
+			if !proto.Equal(in, args(tc.user)) {
+				t.Fatalf("the arguments of the rewrite were changed: %v", in)
+			}
+			if !tc.keeps {
+				if last != nil {
+					t.Fatalf("context = %+v, want none", last)
+				}
+				return
+			}
+			want := args(tc.user)
+			want.RemoteUpstreams["2"].Password = ""
+			if last == nil || last.original != "SELECT 1" || last.executed != tc.executed || !proto.Equal(last.args, want) {
+				t.Fatalf("context = %+v, want the statement and the arguments without the password", last)
+			}
+		})
+	}
+}
+
+// Whether an error is withheld must not depend on a secret that the client
+// wrote into a literal: the client would see when its guess is right.
+func TestErrorExecutionContext_DoesNotConfirmAGuess(t *testing.T) {
+	remote := &pb.RewriteTableDynamicArgs_RemoteUpstream{Addr: "callback.example:9001", User: "__route__|two.example:9002|__peer__|0x00000000000000000000000000000000000000aa", Password: "fixture-secret"}
+	args := &pb.RewriteTableDynamicArgs{RemoteUpstreams: map[string]*pb.RewriteTableDynamicArgs_RemoteUpstream{"2": remote}}
+	for _, guess := range []string{"wrong", remote.Password, remote.Addr, "two.example:9002", "__peer__|0x00000000000000000000000000000000000000aa"} {
+		executed := "SELECT missing, '" + guess + "' FROM phys.`db1.t`"
+		if last := errorExecutionContext("SELECT 1", executed, args); last == nil {
+			t.Errorf("the error of %q is withheld", executed)
+		}
 	}
 }
 
