@@ -328,7 +328,7 @@ func TestRelay_AgentPreparePostPreparationRefusalIsUnmarked(t *testing.T) {
 			if err := sess.BindUpstream(context.Background(), up); err != nil {
 				t.Fatalf("BindUpstream: %v", err)
 			}
-			r := withIngressRefusalHooks(NewRelay(sess, hooks, nil, nil))
+			r := withRefusalHooks(NewRelay(sess, hooks, nil, nil))
 			client := chproto.NewCodec(clientPeer, chproto.DirToUpstream)
 			client.SetRevision(rev)
 			run := make(chan error, 1)

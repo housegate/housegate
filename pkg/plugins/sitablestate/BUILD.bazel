@@ -24,6 +24,7 @@ go_test(
     srcs = [
         "lexer_test.go",
         "plugin_test.go",
+        "relay_test.go",
         "snapshot_test.go",
     ],
     embed = [":sitablestate"],
@@ -32,10 +33,12 @@ go_test(
         "//pkg/chsession",
         "//pkg/plugin",
         "//pkg/plugins/rewrite",
+        "//pkg/proxy",
         "//pkg/rewriter",
         "//pkg/sirewrite",
         "//pkg/sitable",
         "//pkg/sitable/querysnapshot",
         "//pkg/sqlmeta",
+        "@com_github_clickhouse_ch_go//proto",
     ],
 )

@@ -19,7 +19,6 @@ import (
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/plugin"
-	"github.com/housegate/housegate/pkg/replay/nativepayload"
 )
 
 const synthesizedBody = "INSERT INTO db.t (v) FORMAT Native"
@@ -59,7 +58,7 @@ func (h *synthesizedInsertHooks) OnQuery(_ context.Context, qctx *plugin.QueryCo
 		Blocks:        [][]proto.InputColumn{synthesizedBlock()},
 		SampleColumns: cols,
 		Rows:          3,
-		Encode:        nativepayload.EncodeClientDataPacket,
+		Encode:        stubEncoder,
 	}
 	if h.noEncoder {
 		qctx.SynthesizedInsert.Encode = nil
@@ -140,9 +139,9 @@ func synthesizedBlock() []proto.InputColumn {
 
 func synthesizedPacket(t *testing.T, rev int) []byte {
 	t.Helper()
-	raw, err := nativepayload.EncodeClientDataPacket(rev, synthesizedBlock())
+	raw, err := stubEncoder(rev, synthesizedBlock())
 	if err != nil {
-		t.Fatalf("EncodeClientDataPacket: %v", err)
+		t.Fatal(err)
 	}
 	return raw
 }
@@ -198,7 +197,7 @@ func newSynthesizedHarness(t *testing.T, hooks plugin.Hooks, rev int, chunked, t
 	if err := sess.BindUpstream(context.Background(), up); err != nil {
 		t.Fatalf("BindUpstream: %v", err)
 	}
-	r := withIngressRefusalHooks(&Relay{sess: sess, hooks: hooks})
+	r := withRefusalHooks(&Relay{sess: sess, hooks: hooks})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	h := &deferredHarness{clientProxy: clientProxy, proxyClient: proxyClient, upstreamProxy: upstreamProxy, proxyUpstream: proxyUpstream, relay: r, loopErr: make(chan error, 2), cancel: cancel}
 	go func() { h.loopErr <- r.clientToUpstream(ctx) }()
@@ -875,7 +874,7 @@ func TestRelay_SynthesizedInsert_MultipleBlocksAndIndependentChunking(t *testing
 				hooks.skipPlanFor = "SELECT 1"
 				packets := make([][]byte, 0, 2)
 				for _, block := range hooks.blocks {
-					raw, err := nativepayload.EncodeClientDataPacket(rev, block)
+					raw, err := stubEncoder(rev, block)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -966,7 +965,7 @@ func TestRelay_SynthesizedInsert_BackpressureDisposition(t *testing.T) {
 				<-hooks.inputDone
 				msg := "too many parts"
 				if housegate {
-					msg = "storage_integrity: back-pressure: unsafe parts over limit"
+					msg = backpressureRefusal
 				}
 				if err := up.WriteRawPacket(encodeServerExceptionPacket(deferredTestRev, 252, msg)); err != nil {
 					return err
@@ -1066,7 +1065,7 @@ func newSynthesizedBarrierHarness(t *testing.T, hooks plugin.Hooks, wrap func(ne
 	if err := sess.BindUpstream(context.Background(), up); err != nil {
 		t.Fatal(err)
 	}
-	relay := withIngressRefusalHooks(NewRelay(sess, hooks, obs, nil))
+	relay := withRefusalHooks(NewRelay(sess, hooks, obs, nil))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	h := &deferredHarness{clientProxy: client, proxyClient: proxyClient, upstreamProxy: upstream, proxyUpstream: proxyUpstream, relay: relay, loopErr: make(chan error, 2), cancel: cancel}
 	go func() { h.loopErr <- relay.clientToUpstream(ctx) }()
