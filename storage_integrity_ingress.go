@@ -835,7 +835,7 @@ func (i *StorageIntegrityIngress) consumeStorageIntegrityAdmission(ctx context.C
 				// pass completes: retryable, and the session survives exactly
 				// like 252 back-pressure. A real per-table error stays fatal.
 				return &chproto.ClientError{Code: chproto.CodeTableIsBeingRestarted,
-					Message: chproto.TableActivatingMessage(adm.TableID), Err: err, KeepSession: true, SeqUnspent: true}
+					Message: sicore.TableActivatingMessage(adm.TableID), Err: err, KeepSession: true, SeqUnspent: true}
 			}
 			return chproto.MarkSeqUnspent(fmt.Errorf("storage_integrity ingress: merge health: %w", err))
 		}
@@ -1023,7 +1023,7 @@ func (i *StorageIntegrityIngress) consumeStorageIntegrityAdmission(ctx context.C
 			// statement terminated at a clean boundary, so the session survives
 			// (spec §7.4) and the relay recognises the exact message on the wire.
 			return &chproto.ClientError{Code: chproto.CodeQueryIsProhibited,
-				Message:     chproto.TableNoLongerAcceptsWritesMessage(rec.TableID),
+				Message:     sicore.TableNoLongerAcceptsWritesMessage(rec.TableID),
 				Err:         fmt.Errorf("arbiter %s: %s", res.Submit.AdmissionCode, res.Submit.Reason),
 				KeepSession: true,
 				SeqUnspent:  true}
@@ -1037,7 +1037,7 @@ func (i *StorageIntegrityIngress) consumeStorageIntegrityAdmission(ctx context.C
 			log.Warnw("storage_integrity statement refused: the table's source is not active",
 				"statement_id", rec.StatementID, "table", rec.TableID, "reason", res.Submit.Reason)
 			return &chproto.ClientError{Code: chproto.CodeTableIsBeingRestarted,
-				Message:     chproto.SourceUnavailableMessage(rec.TableID),
+				Message:     sicore.SourceUnavailableMessage(rec.TableID),
 				Err:         fmt.Errorf("arbiter %s: %s", res.Submit.AdmissionCode, res.Submit.Reason),
 				KeepSession: true,
 				SeqUnspent:  true}
@@ -1052,7 +1052,7 @@ func (i *StorageIntegrityIngress) consumeStorageIntegrityAdmission(ctx context.C
 			log.Warnw("storage_integrity statement refused: the table's indexer is quarantined",
 				"statement_id", rec.StatementID, "table", rec.TableID, "reason", res.Submit.Reason)
 			return &chproto.ClientError{Code: chproto.CodeQueryIsProhibited,
-				Message:     chproto.IndexerQuarantinedMessage(rec.TableID),
+				Message:     sicore.IndexerQuarantinedMessage(rec.TableID),
 				Err:         fmt.Errorf("arbiter %s: %s", res.Submit.AdmissionCode, res.Submit.Reason),
 				KeepSession: true,
 				SeqUnspent:  true}
@@ -1067,7 +1067,7 @@ func (i *StorageIntegrityIngress) consumeStorageIntegrityAdmission(ctx context.C
 			log.Warnw("storage_integrity statement refused: the table's verifiers are not available",
 				"statement_id", rec.StatementID, "table", rec.TableID, "reason", res.Submit.Reason)
 			return &chproto.ClientError{Code: chproto.CodeTableIsBeingRestarted,
-				Message:     chproto.VerifiersUnavailableMessage(rec.TableID),
+				Message:     sicore.VerifiersUnavailableMessage(rec.TableID),
 				Err:         fmt.Errorf("arbiter %s: %s", res.Submit.AdmissionCode, res.Submit.Reason),
 				KeepSession: true,
 				SeqUnspent:  true}
@@ -1084,7 +1084,7 @@ func (i *StorageIntegrityIngress) consumeStorageIntegrityAdmission(ctx context.C
 			log.Warnw("storage_integrity statement refused: the table's replica copies hold its cleanup",
 				"statement_id", rec.StatementID, "table", rec.TableID, "reason", res.Submit.Reason)
 			return &chproto.ClientError{Code: chproto.CodeTooManyParts,
-				Message:     chproto.CopiesBackpressureMessage(rec.TableID),
+				Message:     sicore.CopiesBackpressureMessage(rec.TableID),
 				Err:         fmt.Errorf("arbiter %s: %s", res.Submit.AdmissionCode, res.Submit.Reason),
 				KeepSession: true,
 				SeqUnspent:  true}
@@ -1103,7 +1103,7 @@ func (i *StorageIntegrityIngress) consumeStorageIntegrityAdmission(ctx context.C
 			log.Warnw("storage_integrity statement refused: the arbiter's write budget is exhausted",
 				"statement_id", rec.StatementID, "signer", rec.Signer, "reason", res.Submit.Reason)
 			return &chproto.ClientError{Code: chproto.CodeQuotaExceeded,
-				Message:     chproto.WriteBudgetExceededMessage(account, dimension, i.accountBudgetRetryAfterOrDefault()),
+				Message:     sicore.WriteBudgetExceededMessage(account, dimension, i.accountBudgetRetryAfterOrDefault()),
 				Err:         fmt.Errorf("arbiter %s: %s", res.Submit.AdmissionCode, res.Submit.Reason),
 				KeepSession: true,
 				SeqUnspent:  true}

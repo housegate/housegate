@@ -29,6 +29,7 @@ import (
 	"github.com/housegate/housegate/pkg/sitable"
 	"github.com/housegate/housegate/pkg/sitable/querysnapshot"
 	"github.com/housegate/housegate/pkg/sqlmeta"
+	"github.com/housegate/housegate/pkg/storageintegrity"
 )
 
 // The three refusal classes (plan ruling R3). They alias chproto so the
@@ -277,7 +278,7 @@ func decide(t sitable.Table, c class) (severity, error) {
 	case sitable.Refused:
 		switch c {
 		case classRead, classViewSource, classWrite, classOtherDDL, classViewTarget:
-			return nonRetryable, &chproto.ClientError{Code: CodeNonRetryable, Message: chproto.TableRefusedMessage(t.ID, t.RefusedCode, t.RefusedReason)}
+			return nonRetryable, &chproto.ClientError{Code: CodeNonRetryable, Message: storageintegrity.TableRefusedMessage(t.ID, t.RefusedCode, t.RefusedReason)}
 		case classCreateData:
 			// For data-carrying creation a Refused name is governed too
 			// (spec §7.3 rule 2), so it cannot be dropped and refilled by

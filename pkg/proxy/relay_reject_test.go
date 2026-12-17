@@ -15,6 +15,18 @@ import (
 	"github.com/housegate/housegate/pkg/plugin"
 )
 
+// Ingress refusals as an agent's relay reads them off the wire, for table
+// db1.t. They are spelled out here so that the deferred tests below show that
+// the installed hook recognises these bytes.
+const (
+	tableActivatingRefusal       = "storage_integrity: table db1.t is being activated; retry shortly (retryable)"
+	noLongerAcceptsWritesRefusal = "storage_integrity: table db1.t no longer accepts writes"
+	sourceUnavailableRefusal     = "storage_integrity: the source of table db1.t is not active yet; retry shortly (retryable)"
+	indexerQuarantinedRefusal    = "storage_integrity: the indexer that owns table db1.t is quarantined; writes to it are refused until the indexer is released (not retryable)"
+	verifiersUnavailableRefusal  = "storage_integrity: the verifiers of table db1.t are not available yet; retry shortly (retryable)"
+	copiesBackpressureRefusal    = "storage_integrity: back-pressure: table db1.t waits for its replica copies to catch up; retry later (retryable)"
+)
+
 // stagedRejectHooks mimics the storage-integrity ingress plugin: it stages the
 // first INSERT and rejects it at the end-of-input boundary with a retryable,
 // session-preserving 252.
@@ -158,38 +170,38 @@ func TestRelay_StagedRejection_KeepsSessionAndServesNextQuery(t *testing.T) {
 // not asserted yet (a newly Active table) is the retryable 733 with
 // KeepSession: the staged lane keeps the session exactly as for 252.
 func TestRelay_StagedTableActivatingRejection_KeepsSessionAndServesNextQuery(t *testing.T) {
-	testStagedSessionPreservingRejection(t, chproto.CodeTableIsBeingRestarted, chproto.TableActivatingMessage("db1.t"))
+	testStagedSessionPreservingRejection(t, chproto.CodeTableIsBeingRestarted, tableActivatingRefusal)
 }
 
 // Spec §9.6/§7.4: a statement whose table retired before the arbiter
 // sequenced it is refused non-retryably, but the session survives.
 func TestRelay_StagedNoLongerAcceptsWritesRejection_KeepsSessionAndServesNextQuery(t *testing.T) {
-	testStagedSessionPreservingRejection(t, chproto.CodeQueryIsProhibited, chproto.TableNoLongerAcceptsWritesMessage("db1.t"))
+	testStagedSessionPreservingRejection(t, chproto.CodeQueryIsProhibited, noLongerAcceptsWritesRefusal)
 }
 
 // Spec 2026-10-10 §6.4, §9: a statement whose table's owning indexer has no
 // Active SNode yet is refused retryably with 733, and the session survives.
 func TestRelay_StagedSourceUnavailableRejection_KeepsSessionAndServesNextQuery(t *testing.T) {
-	testStagedSessionPreservingRejection(t, chproto.CodeTableIsBeingRestarted, chproto.SourceUnavailableMessage("db1.t"))
+	testStagedSessionPreservingRejection(t, chproto.CodeTableIsBeingRestarted, sourceUnavailableRefusal)
 }
 
 // Spec 2026-10-10 §7.4, §9: a statement whose table's owning SI indexer is
 // quarantined is refused non-retryably with 392, and the session survives.
 func TestRelay_StagedIndexerQuarantinedRejection_KeepsSessionAndServesNextQuery(t *testing.T) {
-	testStagedSessionPreservingRejection(t, chproto.CodeQueryIsProhibited, chproto.IndexerQuarantinedMessage("db1.t"))
+	testStagedSessionPreservingRejection(t, chproto.CodeQueryIsProhibited, indexerQuarantinedRefusal)
 }
 
 // Spec 2026-10-14 §7.3: a statement whose table's group has fewer than three
 // eligible verifiers is refused retryably with 733, and the session survives.
 func TestRelay_StagedVerifiersUnavailableRejection_KeepsSessionAndServesNextQuery(t *testing.T) {
-	testStagedSessionPreservingRejection(t, chproto.CodeTableIsBeingRestarted, chproto.VerifiersUnavailableMessage("db1.t"))
+	testStagedSessionPreservingRejection(t, chproto.CodeTableIsBeingRestarted, verifiersUnavailableRefusal)
 }
 
 // Spec 2026-10-14 §9.3 (plan S3-E1 K59): a strict-mode statement whose table's
 // cleanup waits for its replica copies is refused with 252 back-pressure, and
 // the session survives.
 func TestRelay_StagedCopiesBackpressureRejection_KeepsSessionAndServesNextQuery(t *testing.T) {
-	testStagedSessionPreservingRejection(t, chproto.CodeTooManyParts, chproto.CopiesBackpressureMessage("db1.t"))
+	testStagedSessionPreservingRejection(t, chproto.CodeTooManyParts, copiesBackpressureRefusal)
 }
 
 func testStagedSessionPreservingRejection(t *testing.T, code int32, message string) {
@@ -405,7 +417,7 @@ func TestRelay_DeferredUpstreamTableActivating_KeepsSessionAndServesNextQuery(t 
 	testDeferredUpstreamSessionPreservingRejection(t, &chproto.Exception{
 		Code:    proto.Error(chproto.CodeTableIsBeingRestarted),
 		Name:    "DB::Exception",
-		Message: chproto.TableActivatingMessage("db1.t"),
+		Message: tableActivatingRefusal,
 	})
 }
 
@@ -416,7 +428,7 @@ func TestRelay_DeferredUpstreamNoLongerAcceptsWrites_KeepsSessionAndServesNextQu
 	testDeferredUpstreamSessionPreservingRejection(t, &chproto.Exception{
 		Code:    proto.Error(chproto.CodeQueryIsProhibited),
 		Name:    "DB::Exception",
-		Message: chproto.TableNoLongerAcceptsWritesMessage("db1.t"),
+		Message: noLongerAcceptsWritesRefusal,
 	})
 }
 
@@ -427,7 +439,7 @@ func TestRelay_DeferredUpstreamSourceUnavailable_KeepsSessionAndServesNextQuery(
 	testDeferredUpstreamSessionPreservingRejection(t, &chproto.Exception{
 		Code:    proto.Error(chproto.CodeTableIsBeingRestarted),
 		Name:    "DB::Exception",
-		Message: chproto.SourceUnavailableMessage("db1.t"),
+		Message: sourceUnavailableRefusal,
 	})
 }
 
@@ -438,7 +450,7 @@ func TestRelay_DeferredUpstreamIndexerQuarantined_KeepsSessionAndServesNextQuery
 	testDeferredUpstreamSessionPreservingRejection(t, &chproto.Exception{
 		Code:    proto.Error(chproto.CodeQueryIsProhibited),
 		Name:    "DB::Exception",
-		Message: chproto.IndexerQuarantinedMessage("db1.t"),
+		Message: indexerQuarantinedRefusal,
 	})
 }
 
@@ -449,7 +461,7 @@ func TestRelay_DeferredUpstreamVerifiersUnavailable_KeepsSessionAndServesNextQue
 	testDeferredUpstreamSessionPreservingRejection(t, &chproto.Exception{
 		Code:    proto.Error(chproto.CodeTableIsBeingRestarted),
 		Name:    "DB::Exception",
-		Message: chproto.VerifiersUnavailableMessage("db1.t"),
+		Message: verifiersUnavailableRefusal,
 	})
 }
 
@@ -461,7 +473,7 @@ func TestRelay_DeferredUpstreamCopiesBackpressure_KeepsSessionAndServesNextQuery
 	testDeferredUpstreamSessionPreservingRejection(t, &chproto.Exception{
 		Code:    proto.Error(chproto.CodeTooManyParts),
 		Name:    "DB::Exception",
-		Message: chproto.CopiesBackpressureMessage("db1.t"),
+		Message: copiesBackpressureRefusal,
 	})
 }
 
@@ -541,68 +553,4 @@ func serveDeferredRejectionThenSelect(t *testing.T, conn net.Conn, rejection *ch
 	}
 	_, err = conn.Write([]byte{byte(chproto.ServerEndOfStreamCode)})
 	return err
-}
-
-// TestSessionPreservingIngressException pins the narrow wire contract: only
-// Housegate's own storage-integrity back-pressure and table-activation
-// refusals preserve the session; every other late payload exception, including
-// the other 733 lifecycle refusals and a native TOO_MANY_PARTS, stays fatal.
-func TestSessionPreservingIngressException(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		code int32
-		msg  string
-		want bool
-	}{
-		{"back-pressure", chproto.CodeTooManyParts, "storage_integrity: back-pressure: retry later", true},
-		{"table activating", chproto.CodeTableIsBeingRestarted, chproto.TableActivatingMessage("net1.events"), true},
-		{"native too many parts", chproto.CodeTooManyParts, "Too many parts (300)", false},
-		{"activation text under 252", chproto.CodeTooManyParts, chproto.TableActivatingMessage("net1.events"), false},
-		{"pending activation", chproto.CodeTableIsBeingRestarted, "storage_integrity: table net1.events is pending activation (retryable)", false},
-		{"native table restarting", chproto.CodeTableIsBeingRestarted, "Table db.t is being restarted", false},
-		{"no table id", chproto.CodeTableIsBeingRestarted, chproto.TableActivatingMessage(""), false},
-		{"activation id with whitespace", chproto.CodeTableIsBeingRestarted, chproto.TableActivatingMessage("net1 events"), false},
-		{"no longer accepts writes", chproto.CodeQueryIsProhibited, chproto.TableNoLongerAcceptsWritesMessage("net1.events"), true},
-		{"no longer accepts writes under 733", chproto.CodeTableIsBeingRestarted, chproto.TableNoLongerAcceptsWritesMessage("net1.events"), false},
-		{"activation under 392", chproto.CodeQueryIsProhibited, chproto.TableActivatingMessage("net1.events"), false},
-		{"source unavailable", chproto.CodeTableIsBeingRestarted, chproto.SourceUnavailableMessage("net1.events"), true},
-		{"source unavailable under 392", chproto.CodeQueryIsProhibited, chproto.SourceUnavailableMessage("net1.events"), false},
-		{"source unavailable under 252", chproto.CodeTooManyParts, chproto.SourceUnavailableMessage("net1.events"), false},
-		{"source unavailable without a table id", chproto.CodeTableIsBeingRestarted, chproto.SourceUnavailableMessage(""), false},
-		{"indexer quarantined", chproto.CodeQueryIsProhibited, chproto.IndexerQuarantinedMessage("net1.events"), true},
-		{"indexer quarantined under 733", chproto.CodeTableIsBeingRestarted, chproto.IndexerQuarantinedMessage("net1.events"), false},
-		{"indexer quarantined under 252", chproto.CodeTooManyParts, chproto.IndexerQuarantinedMessage("net1.events"), false},
-		{"indexer quarantined without a table id", chproto.CodeQueryIsProhibited, chproto.IndexerQuarantinedMessage(""), false},
-		{"indexer quarantined id with whitespace", chproto.CodeQueryIsProhibited, chproto.IndexerQuarantinedMessage("net1 events"), false},
-		{"verifiers unavailable", chproto.CodeTableIsBeingRestarted, chproto.VerifiersUnavailableMessage("net1.events"), true},
-		{"verifiers unavailable under 392", chproto.CodeQueryIsProhibited, chproto.VerifiersUnavailableMessage("net1.events"), false},
-		{"verifiers unavailable under 252", chproto.CodeTooManyParts, chproto.VerifiersUnavailableMessage("net1.events"), false},
-		{"verifiers unavailable without a table id", chproto.CodeTableIsBeingRestarted, chproto.VerifiersUnavailableMessage(""), false},
-		{"verifiers unavailable id with whitespace", chproto.CodeTableIsBeingRestarted, chproto.VerifiersUnavailableMessage("net1 events"), false},
-		{"copies back-pressure", chproto.CodeTooManyParts, chproto.CopiesBackpressureMessage("net1.events"), true},
-		{"copies back-pressure under 733", chproto.CodeTableIsBeingRestarted, chproto.CopiesBackpressureMessage("net1.events"), false},
-		{"copies back-pressure under 392", chproto.CodeQueryIsProhibited, chproto.CopiesBackpressureMessage("net1.events"), false},
-		{"peer guard refusal", chproto.CodeQueryIsProhibited, "storage_integrity: table net1.events is governed by storage integrity and must be read through its host indexer; connect with --database net1 or USE net1", false},
-		{"quarantined host refused table", chproto.CodeQueryIsProhibited, "storage_integrity: table net1.events was refused: indexer_quarantined: storage-integrity indexer 1 is quarantined", false},
-		{"refused", chproto.CodeQueryIsProhibited, "storage_integrity: table net1.events was refused: SCHEMA_INVALID: bad column", false},
-		{"table state unavailable", chproto.CodeQueryIsProhibited, "storage_integrity: table state is unavailable for this query", false},
-		{"governed create", chproto.CodeQueryIsProhibited, "storage_integrity: table net1.events is governed by storage integrity and cannot be created with data; create the table first, then INSERT", false},
-		{"no longer accepts writes id with whitespace", chproto.CodeQueryIsProhibited, chproto.TableNoLongerAcceptsWritesMessage("net1 events"), false},
-		{"account write budget", chproto.CodeQuotaExceeded, chproto.WriteBudgetExceededMessage("0xabc", "statements", time.Minute), true},
-		{"network write budget", chproto.CodeQuotaExceeded, chproto.WriteBudgetExceededMessage("", "bytes", time.Minute), true},
-		{"marked write budget", chproto.CodeQuotaExceeded, chproto.WriteBudgetExceededMessage("0xabc", "bytes", time.Second) + chproto.SeqUnspentSuffix, true},
-		{"write budget under 252", chproto.CodeTooManyParts, chproto.WriteBudgetExceededMessage("0xabc", "statements", time.Minute), false},
-		{"ingress account quota", chproto.CodeQuotaExceeded, chproto.AccountQuotaExceededMessage("0xabc", "statements", time.Second), false},
-		{"native quota exceeded", chproto.CodeQuotaExceeded, "Quota for user `default` for 3600s has been exceeded", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			exc := &chproto.Exception{Code: proto.Error(tc.code), Name: "DB::Exception", Message: tc.msg}
-			if got := isSessionPreservingIngressException(exc); got != tc.want {
-				t.Fatalf("isSessionPreservingIngressException(%d, %q) = %v, want %v", tc.code, tc.msg, got, tc.want)
-			}
-		})
-	}
-	if isSessionPreservingIngressException(nil) || isSessionPreservingIngressException("not an exception") {
-		t.Fatal("a non-Exception packet must not preserve the session")
-	}
 }

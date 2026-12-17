@@ -21,6 +21,7 @@ import (
 	"github.com/housegate/housegate/pkg/log"
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/proxy"
+	"github.com/housegate/housegate/pkg/storageintegrity"
 )
 
 // fakeReplicaDiscovery answers StorageIntegrityReplicaHosts with hosts or err
@@ -91,7 +92,7 @@ func TestReplicaFailoverCandidatesSkipTheOwnerAndUnboundIndexers(t *testing.T) {
 // both reasons are exported by the proxy's counters from startup.
 func TestReplicaFailoverReasonClassifiesQuarantineAndUnreachable(t *testing.T) {
 	f := &ReplicaFailover{}
-	quarantined := chproto.TableRefusedMessage("db2.t", "indexer_quarantined", "storage-integrity indexer 1 is quarantined")
+	quarantined := storageintegrity.TableRefusedMessage("db2.t", "indexer_quarantined", "storage-integrity indexer 1 is quarantined")
 	exc := func(code int32, msg string) *chproto.Exception {
 		return &chproto.Exception{Code: proto.Error(code), Name: "DB::Exception", Message: msg}
 	}
@@ -106,8 +107,8 @@ func TestReplicaFailoverReasonClassifiesQuarantineAndUnreachable(t *testing.T) {
 		{"read refused as quarantined", proxy.FailoverAtRead, nil, exc(392, quarantined), FailoverReasonOwnerQuarantined, true},
 		{"read refused as quarantined, seq unspent", proxy.FailoverAtRead, nil, exc(392, quarantined+chproto.SeqUnspentSuffix), FailoverReasonOwnerQuarantined, true},
 		{"read connection broke", proxy.FailoverAtRead, io.EOF, nil, FailoverReasonOwnerUnreachable, true},
-		{"read refused for another reason", proxy.FailoverAtRead, nil, exc(392, chproto.TableRefusedMessage("db2.t", "SCHEMA_INVALID", "bad column")), "", false},
-		{"read refused by the arbiter's write-side quarantine", proxy.FailoverAtRead, nil, exc(392, chproto.IndexerQuarantinedMessage("db2.t")), "", false},
+		{"read refused for another reason", proxy.FailoverAtRead, nil, exc(392, storageintegrity.TableRefusedMessage("db2.t", "SCHEMA_INVALID", "bad column")), "", false},
+		{"read refused by the arbiter's write-side quarantine", proxy.FailoverAtRead, nil, exc(392, storageintegrity.IndexerQuarantinedMessage("db2.t")), "", false},
 		{"read refused as pending", proxy.FailoverAtRead, nil, exc(733, "storage_integrity: table db2.t is pending activation (retryable)"), "", false},
 		{"read refused by ClickHouse", proxy.FailoverAtRead, nil, exc(60, "Table db2.t does not exist"), "", false},
 		{"hello dial failed", proxy.FailoverAtHello, errors.New("dial upstream: dial tcp 127.0.0.1:1: connect: connection refused"), nil, FailoverReasonOwnerUnreachable, true},

@@ -123,6 +123,12 @@ type Relay struct {
 	failoverTLS   *endpointtls.Config
 	failoverMu    sync.Mutex
 	failoverQuery *failoverQuery
+	// keepsSessionHook and markRefusalHook are Server.KeepsSessionOnException
+	// and Server.MarkPreInputRefusal, set by Server.handle before Run and only
+	// read afterwards. Either may be nil; call them through
+	// keepsSessionOnException and markPreInputRefusal.
+	keepsSessionHook func(*chproto.Exception) bool
+	markRefusalHook  func(*chproto.Query, error) error
 	// closing is set once one of the two pump goroutines has returned and
 	// runPostHandshake closes the session: an upstream read error after it is
 	// the session's own teardown, never a reason to fail over.
@@ -1070,7 +1076,7 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 			if limitQctx != nil {
 				// limitQctx has not reached OnQueryInputCompleteStrict: curQctx
 				// is cleared at its terminator and rejectedQctx never runs it.
-				err = markUnspentIfSigned(limitQctx.Query, err)
+				err = r.markPreInputRefusal(limitQctx.Query, err)
 			}
 			r.writeExceptionToClient(ctx, err)
 			// A rejected query already ran its abort and completion hooks
@@ -1147,14 +1153,14 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 			if curQctx != nil {
 				// Neither query reached OnQueryInputCompleteStrict and q was not
 				// forwarded, so a signed q is unspent.
-				err := markUnspentIfSigned(q, fmt.Errorf("client sent query %q before completing input for query %q", q.ID, curQctx.Query.ID))
+				err := r.markPreInputRefusal(q, fmt.Errorf("client sent query %q before completing input for query %q", q.ID, curQctx.Query.ID))
 				r.writeExceptionToClient(ctx, err)
 				r.hooks.OnQueryAbort(ctx, curQctx)
 				r.hooks.OnQueryComplete(ctx, r.sess)
 				return err
 			}
 			if rejectedQctx != nil {
-				err := markUnspentIfSigned(q, fmt.Errorf("client sent query %q before completing rejected input for query %q", q.ID, rejectedQctx.Query.ID))
+				err := r.markPreInputRefusal(q, fmt.Errorf("client sent query %q before completing rejected input for query %q", q.ID, rejectedQctx.Query.ID))
 				r.writeExceptionToClient(ctx, err)
 				return err
 			}
@@ -1165,17 +1171,17 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 			// terminal packet to the new query.
 			if err := r.waitAndRejectOpaqueReuse(ctx); err != nil {
 				if !errors.Is(err, errOpaqueConnectionNotReusable) {
-					r.writeExceptionToClient(ctx, markUnspentIfSigned(q, err))
+					r.writeExceptionToClient(ctx, r.markPreInputRefusal(q, err))
 				}
 				return err
 			}
 			if previousQueryID, active := r.currentActiveQuery(); active {
-				err := markUnspentIfSigned(q, fmt.Errorf("client sent query %q before upstream completed query %q", q.ID, previousQueryID))
+				err := r.markPreInputRefusal(q, fmt.Errorf("client sent query %q before upstream completed query %q", q.ID, previousQueryID))
 				r.writeExceptionToClient(ctx, err)
 				return err
 			}
 			if err := r.hooks.OnQuery(ctx, qctx); err != nil {
-				err = markUnspentIfSigned(qctx.Query, err)
+				err = r.markPreInputRefusal(qctx.Query, err)
 				r.writeExceptionToClient(ctx, err)
 				// Chain rejected the query — its lifecycle ends here.
 				r.hooks.OnQueryAbort(ctx, qctx)
@@ -1187,7 +1193,7 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 				r.noteFailoverStatement(qctx)
 			}
 			if qctx.SynthesizedInsert != nil && (qctx.AgentPrepare != nil || qctx.QueryOnly != nil || qctx.DeferredInsert != nil || qctx.SuppressUpstreamExecution || qctx.AbortWithSuccess) {
-				err := markUnspentIfSigned(qctx.Query, fmt.Errorf("query %q: SynthesizedInsert conflicts with another ownership plan", q.ID))
+				err := r.markPreInputRefusal(qctx.Query, fmt.Errorf("query %q: SynthesizedInsert conflicts with another ownership plan", q.ID))
 				r.hooks.OnQueryAbort(ctx, qctx)
 				r.hooks.OnQueryComplete(ctx, r.sess)
 				r.writeExceptionToClient(ctx, err)
@@ -1198,14 +1204,14 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 			if qctx.AgentPrepare != nil {
 				continuationHooks, supported := r.hooks.(plugin.QueryContinuationSupport)
 				if !supported || !continuationHooks.SupportsQueryContinuation() {
-					err := markUnspentIfSigned(qctx.Query, fmt.Errorf("query %q: hooks do not support agent preparation continuation", q.ID))
+					err := r.markPreInputRefusal(qctx.Query, fmt.Errorf("query %q: hooks do not support agent preparation continuation", q.ID))
 					r.writeExceptionToClient(ctx, err)
 					r.hooks.OnQueryAbort(ctx, qctx)
 					r.hooks.OnQueryComplete(ctx, r.sess)
 					return err
 				}
 				if qctx.QueryOnly != nil || qctx.DeferredInsert != nil || qctx.SynthesizedInsert != nil || qctx.SuppressUpstreamExecution || qctx.AbortWithSuccess {
-					err := markUnspentIfSigned(qctx.Query, fmt.Errorf("query %q: AgentPrepare conflicts with another ownership plan", q.ID))
+					err := r.markPreInputRefusal(qctx.Query, fmt.Errorf("query %q: AgentPrepare conflicts with another ownership plan", q.ID))
 					r.writeExceptionToClient(ctx, err)
 					r.hooks.OnQueryAbort(ctx, qctx)
 					r.hooks.OnQueryComplete(ctx, r.sess)
@@ -1213,7 +1219,7 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 					continue
 				}
 				if !r.beginActiveQuery(q.ID) {
-					err := markUnspentIfSigned(qctx.Query, fmt.Errorf("query %q raced with another active query", q.ID))
+					err := r.markPreInputRefusal(qctx.Query, fmt.Errorf("query %q raced with another active query", q.ID))
 					r.writeExceptionToClient(ctx, err)
 					r.hooks.OnQueryAbort(ctx, qctx)
 					r.hooks.OnQueryComplete(ctx, r.sess)
@@ -1261,7 +1267,7 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 						r.takeActiveQuery()
 					} else {
 						// Without a completed preparation nothing of q left Relay.
-						err = markUnspentIfSigned(qctx.Query, err)
+						err = r.markPreInputRefusal(qctx.Query, err)
 					}
 					r.writeExceptionToClient(ctx, err)
 					r.hooks.OnQueryAbort(ctx, qctx)
@@ -1298,7 +1304,7 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 						r.takeActiveQuery()
 					} else {
 						// Without a completed preparation nothing of q left Relay.
-						err = markUnspentIfSigned(qctx.Query, err)
+						err = r.markPreInputRefusal(qctx.Query, err)
 					}
 					r.hooks.OnQueryAbort(ctx, qctx)
 					r.hooks.OnQueryComplete(ctx, r.sess)
@@ -1343,7 +1349,7 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 						r.takeActiveQuery()
 					} else {
 						// Without a completed preparation nothing of q left Relay.
-						err = markUnspentIfSigned(qctx.Query, err)
+						err = r.markPreInputRefusal(qctx.Query, err)
 					}
 					r.hooks.OnQueryAbort(ctx, qctx)
 					r.hooks.OnQueryComplete(ctx, r.sess)
@@ -1351,7 +1357,7 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 					return err
 				}
 				if qctx.SuppressUpstreamExecution {
-					err := markUnspentIfSigned(qctx.Query, fmt.Errorf("query %q: DeferredInsert and SuppressUpstreamExecution are mutually exclusive", q.ID))
+					err := r.markPreInputRefusal(qctx.Query, fmt.Errorf("query %q: DeferredInsert and SuppressUpstreamExecution are mutually exclusive", q.ID))
 					r.hooks.OnQueryAbort(ctx, qctx)
 					r.hooks.OnQueryComplete(ctx, r.sess)
 					r.writeExceptionToClient(ctx, err)
@@ -1384,7 +1390,7 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 			qctx.Query.Compression = clientCompression
 			up.SetCompression(clientCompression)
 			if agentPrepared == nil && !r.beginActiveQuery(q.ID) {
-				err := markUnspentIfSigned(qctx.Query, fmt.Errorf("query %q raced with another active upstream query", q.ID))
+				err := r.markPreInputRefusal(qctx.Query, fmt.Errorf("query %q raced with another active upstream query", q.ID))
 				r.writeExceptionToClient(ctx, err)
 				r.hooks.OnQueryAbort(ctx, qctx)
 				r.hooks.OnQueryComplete(ctx, r.sess)
@@ -1482,7 +1488,7 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 			} else if !inputComplete {
 				curQctxSawPayload = true
 				if err := r.hooks.OnClientDataStrict(ctx, curQctx, pkt.Raw); err != nil {
-					err = markUnspentIfSigned(curQctx.Query, err)
+					err = r.markPreInputRefusal(curQctx.Query, err)
 					r.writeExceptionToClient(ctx, err)
 					r.hooks.OnQueryAbort(ctx, curQctx)
 					r.hooks.OnQueryComplete(ctx, r.sess)
@@ -2134,12 +2140,12 @@ func (r *Relay) upstreamToClient(ctx context.Context) error {
 					deferredTerminal.abort(ctx, r.hooks)
 					return ctx.Err()
 				}
-			} else if isSessionPreservingIngressException(pkt.Decoded) {
-				// A server-mode Housegate emits this narrow wire class only after
-				// it consumed the complete staged input and returned its own upstream
-				// connection to a framed terminal boundary. Wait for our writer-side
-				// input hook, then abort this query without poisoning the agent
-				// session. Generic ClickHouse payload exceptions remain fatal below.
+			} else if r.keepsSessionOnException(pkt.Decoded) {
+				// The host's hook vouches that the upstream raised this Exception
+				// only after it consumed the complete staged input and returned its
+				// own upstream connection to a framed terminal boundary. Wait for our
+				// writer-side input hook, then abort this query without poisoning the
+				// agent session. Every other payload exception remains fatal below.
 				select {
 				case <-deferredTerminal.done:
 				case <-ctx.Done():
@@ -2420,74 +2426,27 @@ func exceptionForPluginError(pluginErr error) *chproto.Exception {
 	return exception
 }
 
-// statementTokenSetting mirrors auth.StatementTokenSettingKey without the
-// import; TestStatementTokenSettingMatchesAuth keeps them equal.
-const statementTokenSetting = "SQL_x_statement_token"
-
-// markUnspentIfSigned flags a pre-submission refusal of a signed SI statement
-// as provably unspent (spec 2026-10-09 §6.6 (1)): submission to the arbiter
-// happens only inside OnQueryInputCompleteStrict, so no refusal raised before
-// it can have spent the coordinate. Callers use it only where nothing of the
-// refused statement has reached that hook. OnQueryInputCompleteStrict
-// refusals are not marked here, because they may follow a submission; the
-// ingress marks its own. The agent-side signed lanes (runDeferredInsert,
-// runSynthesizedInsert) are not marked either: the marker is a server-to-agent
-// signal, and the agent releases its own pre-forward failures directly.
-func markUnspentIfSigned(q *chproto.Query, err error) error {
-	if err == nil || q == nil {
-		return err
-	}
-	for _, setting := range q.Settings {
-		if setting.Key == statementTokenSetting {
-			return chproto.MarkSeqUnspent(err)
-		}
-	}
-	return err
+// keepsSessionOnException asks the host's hook whether the session outlives
+// the upstream Exception decoded (see Server.KeepsSessionOnException). Without
+// a hook, or when decoded holds no Exception, it does not.
+func (r *Relay) keepsSessionOnException(decoded any) bool {
+	exc, ok := decoded.(*chproto.Exception)
+	return ok && exc != nil && r.keepsSessionHook != nil && r.keepsSessionHook(exc)
 }
 
-// isSessionPreservingIngressException recognises the on-wire projection
-// of a KeepSession ClientError. The ClickHouse Exception frame has no metadata
-// bit for this property, so the contract is deliberately narrower than the
-// codes alone: only Housegate's storage-integrity ingress refusals qualify —
-// code 252 with the back-pressure prefix (local part pressure, and the
-// arbiter's strict-mode COPIES_BACKPRESSURE: the copy floor holds the table's
-// cleanup, spec 2026-10-14 §9.3), code 733 with the exact table-activation
-// message (a newly Active table whose merge latch is not asserted yet), the
-// exact source-unavailable message (the arbiter's SOURCE_UNAVAILABLE: the
-// table's owning indexer has no registered, Active SNode yet, spec 2026-10-10
-// §6.4) or the exact verifiers-unavailable message (the arbiter's
-// VERIFIERS_UNAVAILABLE: the eligible ring of the table's group holds fewer
-// than three verifiers, spec 2026-10-14 §7.3), and code 392 with the exact spec §9.6 "no longer accepts
-// writes" message (the table retired before the arbiter sequenced the
-// statement) or the exact indexer-quarantined message (the arbiter's
-// INDEXER_QUARANTINED: the table's owning SI indexer is quarantined, spec
-// 2026-10-10 §7.4), and code 201 with the exact write-budget message (the
-// arbiter's ACCOUNT_BUDGET_EXCEEDED, sentioxyz/arbiter#143; the ingress's own
-// per-account quota refusal, raised before the payload is read, keeps its
-// other message and is not matched here). All are raised only after the server consumed the complete
-// staged input. A native ClickHouse TOO_MANY_PARTS, the other 733/392
-// lifecycle refusals (392 is also sipeerguard's and sitablestate's code), or
-// any other late payload exception stays fail-closed because it does not
-// prove the INSERT stream was fully consumed.
-func isSessionPreservingIngressException(decoded any) bool {
-	exc, ok := decoded.(*chproto.Exception)
-	if !ok || exc == nil {
-		return false
+// markPreInputRefusal passes err, the refusal of q, through the host's marking
+// hook (see Server.MarkPreInputRefusal); without one it returns err. Callers
+// use it only where nothing of the refused query has reached
+// OnQueryInputCompleteStrict. The refusals of that hook do not go through it,
+// because a plugin may already have submitted the statement there; the plugin
+// marks its own. The agent-side signed lanes (runDeferredInsert,
+// runSynthesizedInsert) do not use it either: the marker is a server-to-agent
+// signal, and the agent releases its own pre-forward failures directly.
+func (r *Relay) markPreInputRefusal(q *chproto.Query, err error) error {
+	if r.markRefusalHook == nil {
+		return err
 	}
-	message := chproto.TrimSeqUnspentSuffix(exc.Message)
-	switch int32(exc.Code) {
-	case chproto.CodeTooManyParts:
-		return strings.HasPrefix(message, "storage_integrity: back-pressure:")
-	case chproto.CodeTableIsBeingRestarted:
-		return chproto.IsTableActivatingMessage(message) || chproto.IsSourceUnavailableMessage(message) ||
-			chproto.IsVerifiersUnavailableMessage(message)
-	case chproto.CodeQueryIsProhibited:
-		return chproto.IsTableNoLongerAcceptsWritesMessage(message) || chproto.IsIndexerQuarantinedMessage(message)
-	case chproto.CodeQuotaExceeded:
-		return chproto.IsWriteBudgetExceededMessage(message)
-	default:
-		return false
-	}
+	return r.markRefusalHook(q, err)
 }
 
 // writeExceptionToClient converts a plugin error into a synthetic ClickHouse

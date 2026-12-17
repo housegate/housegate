@@ -2064,7 +2064,13 @@ func TestRelay_ClientToUpstream_RejectsPipelinedQueryBeforeInputComplete(t *test
 		upstreamPackets <- types
 	}()
 	go func() {
+		// Only query-b is signed: the refusal is about query-b, so its marker
+		// must come from query-b and not from the query still waiting for input.
 		for _, id := range []string{"query-a", "query-b"} {
+			var settings []proto.Setting
+			if id == "query-b" {
+				settings = signedSettings()
+			}
 			var qb proto.Buffer
 			(&proto.Query{
 				ID: id, Body: "INSERT INTO t VALUES (1)",
@@ -2073,6 +2079,7 @@ func TestRelay_ClientToUpstream_RejectsPipelinedQueryBeforeInputComplete(t *test
 					Interface: proto.InterfaceTCP,
 					Query:     proto.ClientQueryInitial,
 				},
+				Settings: settings,
 			}).EncodeAware(&qb, rev)
 			_, _ = clientProxy.Write(qb.Buf)
 		}
@@ -2090,10 +2097,13 @@ func TestRelay_ClientToUpstream_RejectsPipelinedQueryBeforeInputComplete(t *test
 		t.Fatalf("BindUpstream: %v", err)
 	}
 	hooks := &pipelineHooks{}
-	r := &Relay{sess: sess, hooks: hooks}
+	r := withIngressRefusalHooks(&Relay{sess: sess, hooks: hooks})
 	err := r.clientToUpstream(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "before completing input") {
 		t.Fatalf("clientToUpstream err = %v, want pipelined query rejection", err)
+	}
+	if !chproto.IsSeqUnspent(err) {
+		t.Fatalf("the refusal of the signed query-b is not marked unspent: %v", err)
 	}
 	_ = proxyUpstream.Close()
 	types := <-upstreamPackets
@@ -2154,7 +2164,7 @@ func TestRelay_ClientToUpstream_RejectsNewQueryBeforeRejectedInputIsDrained(t *t
 		t.Fatalf("BindUpstream: %v", err)
 	}
 	hooks := &rejectedPipelineHooks{}
-	r := &Relay{sess: sess, hooks: hooks}
+	r := withIngressRefusalHooks(&Relay{sess: sess, hooks: hooks})
 	err := r.clientToUpstream(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "before completing rejected input") {
 		t.Fatalf("clientToUpstream err = %v, want rejected-input pipeline rejection", err)
@@ -2216,7 +2226,7 @@ func TestRelay_ClientToUpstream_DrainsCompressedDataAfterQueryRejection(t *testi
 		t.Fatalf("BindUpstream: %v", err)
 	}
 	hooks := &rejectedPipelineHooks{}
-	r := &Relay{sess: sess, hooks: hooks}
+	r := withIngressRefusalHooks(&Relay{sess: sess, hooks: hooks})
 	err := r.clientToUpstream(context.Background())
 	if err != nil && !errors.Is(err, io.EOF) {
 		t.Fatalf("clientToUpstream: %v", err)
@@ -2599,7 +2609,7 @@ func TestRelay_ClientToUpstream_RefusesRowsAfterQueryRejection(t *testing.T) {
 		t.Fatalf("BindUpstream: %v", err)
 	}
 	hooks := &rejectedPipelineHooks{}
-	r := &Relay{sess: sess, hooks: hooks}
+	r := withIngressRefusalHooks(&Relay{sess: sess, hooks: hooks})
 	err := r.clientToUpstream(context.Background())
 	if !errors.Is(err, chproto.ErrClientDataRefused) {
 		t.Fatalf("clientToUpstream err = %v, want ErrClientDataRefused", err)

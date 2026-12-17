@@ -56,6 +56,30 @@ type Server struct {
 	// nil dials plaintext, as before endpoint TLS existed.
 	FailoverTLS *endpointtls.Config
 
+	// KeepsSessionOnException, if non-nil, decides whether a session outlives
+	// an upstream Exception that ends an INSERT whose input the relay feeds
+	// upstream itself (plugin.DeferredInsertPlan, plugin.SynthesizedInsertPlan).
+	// Such an Exception does not by itself show that the upstream consumed the
+	// complete input, so the relay closes the session unless the hook reports
+	// that this one does. exc is the decoded Exception and never nil. The relay
+	// does not ask about a query the client canceled, nor about an Exception
+	// that arrives in place of the sample block once the external-tables marker
+	// is written; neither closes the session. A nil hook answers false.
+	//
+	// Both hooks must be set before Serve and not changed afterwards: each
+	// session's relay takes a copy when its connection is accepted. They are
+	// called concurrently, from the goroutines of every session.
+	KeepsSessionOnException func(exc *chproto.Exception) bool
+
+	// MarkPreInputRefusal, if non-nil, may mark a refusal of q that the relay
+	// is about to write to the client (see chproto.MarkSeqUnspent). The relay
+	// calls it with a non-nil err, only for refusals raised while nothing of q
+	// had reached OnQueryInputCompleteStrict, and uses the error it returns,
+	// which must not be nil, in place of err. Not every such refusal passes
+	// through it. Nil leaves every refusal as it is. Set it before Serve; it is
+	// called concurrently, like KeepsSessionOnException.
+	MarkPreInputRefusal func(q *chproto.Query, err error) error
+
 	// Limits bounds how long each client connection may live, stay idle,
 	// or take to complete its handshake. The zero value imposes none.
 	Limits ConnLimits
@@ -188,6 +212,8 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 	r := NewRelay(sess, s.Hooks, s.Observer, UpstreamDialer(s.UpstreamDialer))
 	r.failover = s.UpstreamFailover
 	r.failoverTLS = s.FailoverTLS
+	r.keepsSessionHook = s.KeepsSessionOnException
+	r.markRefusalHook = s.MarkPreInputRefusal
 	if activity != nil {
 		// Expiry cancels the session's context (aborting upstream dials and
 		// peer handshakes that honour it) and closes the session, which

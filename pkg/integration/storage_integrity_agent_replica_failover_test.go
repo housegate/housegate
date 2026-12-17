@@ -25,6 +25,7 @@ import (
 	"github.com/housegate/housegate/pkg/integration/testenv"
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/sitable"
+	"github.com/housegate/housegate/pkg/storageintegrity"
 )
 
 // The agent replica-failover test (spec 2026-10-14 §11, Plan S3-C4 K46) runs
@@ -40,7 +41,7 @@ import (
 // negotiate it.
 const failoverOwnerRevision = 54453
 
-var failoverOwnerRefusal = chproto.TableRefusedMessage(replicaReadsDB+".a", "indexer_quarantined", "storage-integrity indexer 2 is quarantined")
+var failoverOwnerRefusal = storageintegrity.TableRefusedMessage(replicaReadsDB+".a", "indexer_quarantined", "storage-integrity indexer 2 is quarantined")
 
 // startQuarantinedOwner is the fake owner host: it answers the hello with
 // ClickHouse's timezone, a SET with EndOfStream and every other statement

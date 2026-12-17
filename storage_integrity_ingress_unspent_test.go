@@ -344,7 +344,7 @@ func TestConsumeAdmission_AccountBudgetRetryAfterIsConfigurable(t *testing.T) {
 	if !errors.As(err, &clientErr) || clientErr.Code != chproto.CodeQuotaExceeded || !chproto.KeepsSession(err) || !chproto.IsSeqUnspent(err) {
 		t.Fatalf("err = %v, want an unspent session-preserving 201", err)
 	}
-	if !strings.Contains(clientErr.Message, "(statements); retry in 15s (retryable)") || !chproto.IsWriteBudgetExceededMessage(clientErr.Message) {
+	if !strings.Contains(clientErr.Message, "(statements); retry in 15s (retryable)") || !sicore.IsWriteBudgetExceededMessage(clientErr.Message) {
 		t.Fatalf("message = %q", clientErr.Message)
 	}
 }

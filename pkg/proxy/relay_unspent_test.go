@@ -18,12 +18,6 @@ import (
 	"github.com/housegate/housegate/pkg/plugin"
 )
 
-func TestStatementTokenSettingMatchesAuth(t *testing.T) {
-	if statementTokenSetting != auth.StatementTokenSettingKey {
-		t.Fatalf("relay statement-token key %q drifted from auth %q", statementTokenSetting, auth.StatementTokenSettingKey)
-	}
-}
-
 func TestExceptionForPluginError_RendersUnspentMarkerOnce(t *testing.T) {
 	for name, tc := range map[string]struct {
 		err  error
@@ -34,7 +28,7 @@ func TestExceptionForPluginError_RendersUnspentMarkerOnce(t *testing.T) {
 		"plain":        {chproto.MarkSeqUnspent(errors.New("storage_integrity rejects compressed payloads")), "storage_integrity rejects compressed payloads [client_seq unspent]"},
 		"already":      {chproto.MarkSeqUnspent(errors.New("x [client_seq unspent]")), "x [client_seq unspent]"},
 		"unmarked":     {errors.New("jws invalid"), "jws invalid"},
-		"quota":        {&chproto.ClientError{Code: chproto.CodeQuotaExceeded, Message: chproto.AccountQuotaExceededMessage("0xa", "bytes", 3*time.Second), SeqUnspent: true}, "storage_integrity: account 0xa exceeded its write quota (bytes); retry in 3s (retryable) [client_seq unspent]"},
+		"quota":        {&chproto.ClientError{Code: chproto.CodeQuotaExceeded, Message: "storage_integrity: account 0xa exceeded its write quota (bytes); retry in 3s (retryable)", SeqUnspent: true}, "storage_integrity: account 0xa exceeded its write quota (bytes); retry in 3s (retryable) [client_seq unspent]"},
 	} {
 		if got := exceptionForPluginError(tc.err).Message; got != tc.want {
 			t.Errorf("%s: message = %q, want %q", name, got, tc.want)
@@ -62,22 +56,6 @@ func TestExceptionForPluginError_StripsAnUnflaggedMarker(t *testing.T) {
 		}
 		if !chproto.IsSeqUnspent(tc.err) && chproto.HasSeqUnspentSuffix(got) {
 			t.Errorf("%s: an unflagged refusal rendered the marker: %q", name, got)
-		}
-	}
-}
-
-func TestSessionPreservingIngressException_AcceptsMarker(t *testing.T) {
-	for _, exc := range []*chproto.Exception{
-		{Code: proto.Error(chproto.CodeTooManyParts), Message: "storage_integrity: back-pressure: retry later" + chproto.SeqUnspentSuffix},
-		{Code: proto.Error(chproto.CodeTableIsBeingRestarted), Message: chproto.TableActivatingMessage("db1.t") + chproto.SeqUnspentSuffix},
-		{Code: proto.Error(chproto.CodeQueryIsProhibited), Message: chproto.TableNoLongerAcceptsWritesMessage("db1.t") + chproto.SeqUnspentSuffix},
-		{Code: proto.Error(chproto.CodeTableIsBeingRestarted), Message: chproto.SourceUnavailableMessage("db1.t") + chproto.SeqUnspentSuffix},
-		{Code: proto.Error(chproto.CodeQueryIsProhibited), Message: chproto.IndexerQuarantinedMessage("db1.t") + chproto.SeqUnspentSuffix},
-		{Code: proto.Error(chproto.CodeTableIsBeingRestarted), Message: chproto.VerifiersUnavailableMessage("db1.t") + chproto.SeqUnspentSuffix},
-		{Code: proto.Error(chproto.CodeTooManyParts), Message: chproto.CopiesBackpressureMessage("db1.t") + chproto.SeqUnspentSuffix},
-	} {
-		if !isSessionPreservingIngressException(exc) {
-			t.Errorf("marked %d %q must stay session-preserving", exc.Code, exc.Message)
 		}
 	}
 }
@@ -192,8 +170,11 @@ func TestRelay_DataLimitRefusalOfSignedQueryCarriesMarker(t *testing.T) {
 // pre-forward plan check refuses the Query before anything reaches upstream.
 type planHooks struct {
 	plugin.NoopHooks
-	install func(*plugin.QueryContext)
+	install   func(*plugin.QueryContext)
+	continues bool // whether the hooks support an agent preparation
 }
+
+func (h *planHooks) SupportsQueryContinuation() bool { return h.continues }
 
 func (h *planHooks) OnQuery(_ context.Context, qctx *plugin.QueryContext) error {
 	h.install(qctx)
@@ -201,22 +182,36 @@ func (h *planHooks) OnQuery(_ context.Context, qctx *plugin.QueryContext) error 
 }
 
 func TestRelay_PlanConflictRefusalOfSignedQueryCarriesMarker(t *testing.T) {
-	for name, install := range map[string]func(*plugin.QueryContext){
-		"synthesized insert": func(qctx *plugin.QueryContext) {
+	for name, tc := range map[string]struct {
+		hooks planHooks
+		want  string
+	}{
+		"synthesized insert": {planHooks{install: func(qctx *plugin.QueryContext) {
 			qctx.SynthesizedInsert = &plugin.SynthesizedInsertPlan{}
 			qctx.SuppressUpstreamExecution = true
-		},
-		"deferred insert": func(qctx *plugin.QueryContext) {
+		}}, "SynthesizedInsert conflicts with another ownership plan"},
+		"deferred insert": {planHooks{install: func(qctx *plugin.QueryContext) {
 			qctx.DeferredInsert = &plugin.DeferredInsertPlan{MaxPayloadBytes: 1}
 			qctx.SuppressUpstreamExecution = true
-		},
+		}}, "DeferredInsert and SuppressUpstreamExecution are mutually exclusive"},
+		"query only": {planHooks{install: func(qctx *plugin.QueryContext) {
+			qctx.QueryOnly = &plugin.QueryOnlyPlan{}
+			qctx.SuppressUpstreamExecution = true
+		}}, "query-only conflicts with another ownership plan"},
+		"agent preparation": {planHooks{continues: true, install: func(qctx *plugin.QueryContext) {
+			qctx.AgentPrepare = &plugin.AgentPreparePlan{}
+			qctx.SuppressUpstreamExecution = true
+		}}, "AgentPrepare conflicts with another ownership plan"},
+		"agent preparation without continuation": {planHooks{install: func(qctx *plugin.QueryContext) {
+			qctx.AgentPrepare = &plugin.AgentPreparePlan{}
+		}}, "hooks do not support agent preparation continuation"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := newDeferredHarness(t, &planHooks{install: install})
+			h := newDeferredHarness(t, &tc.hooks)
 			writeAllConn(t, h.clientProxy, encodeQueryWithSettings(t, "q1", "INSERT INTO db.t FORMAT Native", signedSettings()))
 			exc := readServerException(t, h.clientProxy)
-			if !strings.Contains(exc.Message, "q1") || !chproto.HasSeqUnspentSuffix(exc.Message) {
-				t.Fatalf("message = %q, want the plan conflict with the unspent marker", exc.Message)
+			if !strings.Contains(exc.Message, tc.want) || !chproto.HasSeqUnspentSuffix(exc.Message) {
+				t.Fatalf("message = %q, want %q with the unspent marker", exc.Message, tc.want)
 			}
 		})
 	}
@@ -333,7 +328,7 @@ func TestRelay_AgentPreparePostPreparationRefusalIsUnmarked(t *testing.T) {
 			if err := sess.BindUpstream(context.Background(), up); err != nil {
 				t.Fatalf("BindUpstream: %v", err)
 			}
-			r := NewRelay(sess, hooks, nil, nil)
+			r := withIngressRefusalHooks(NewRelay(sess, hooks, nil, nil))
 			client := chproto.NewCodec(clientPeer, chproto.DirToUpstream)
 			client.SetRevision(rev)
 			run := make(chan error, 1)

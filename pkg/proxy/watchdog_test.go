@@ -228,7 +228,7 @@ func TestRelay_QueryInFlightCoversQueryPlugins(t *testing.T) {
 		t.Fatalf("BindUpstream: %v", err)
 	}
 	hooks := &blockingQueryHooks{entered: make(chan struct{}), release: make(chan struct{})}
-	r := &Relay{sess: sess, hooks: hooks}
+	r := withIngressRefusalHooks(&Relay{sess: sess, hooks: hooks})
 	done := make(chan error, 1)
 	go func() { done <- r.clientToUpstream(context.Background()) }()
 	go func() { // drain whatever the relay writes back

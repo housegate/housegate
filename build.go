@@ -61,6 +61,7 @@ import (
 	"github.com/housegate/housegate/pkg/sirewrite"
 	"github.com/housegate/housegate/pkg/sitable"
 	"github.com/housegate/housegate/pkg/sqlmeta"
+	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -110,6 +111,16 @@ func routeRelaySigner(injected auth.Signer, relaySigner auth.Signer, peerSigner 
 // clientHandshakeGrace is how long a client gets to finish its hello and
 // addendum on top of the upstream dial the handshake waits for.
 const clientHandshakeGrace = 30 * time.Second
+
+// setRefusalHooks gives srv the storage-integrity refusal hooks. Every
+// proxy.Server built here needs them, whether or not its process enables
+// storage integrity: without them the server closes the session on each late
+// ingress refusal and never marks a refusal of a signed statement unspent, and
+// reports neither.
+func setRefusalHooks(srv *proxy.Server) {
+	srv.KeepsSessionOnException = sicore.KeepsSessionOnIngressRefusal
+	srv.MarkPreInputRefusal = sicore.MarkUnspentIfSigned
+}
 
 // clientConnLimits bounds every client connection of a listener: idle_timeout
 // and max_connection_lifetime from the config, and a handshake deadline so a
@@ -1298,6 +1309,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 	srv := proxy.NewServerWithObserver(chain, dialer, obs)
 	srv.ShutdownTimeout = cfg.ShutdownTimeout.Duration
 	srv.Limits = clientConnLimits(cfg)
+	setRefusalHooks(srv)
 
 	listeners := []serverListener{
 		{Runner: &proxyServerRunner{server: srv}, ListenAddr: cfg.Listen, Label: "external"},
@@ -1307,6 +1319,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		internalSrv := proxy.NewServerWithObserver(chain, dialer, obs)
 		internalSrv.ShutdownTimeout = cfg.ShutdownTimeout.Duration
 		internalSrv.Limits = clientConnLimits(cfg)
+		setRefusalHooks(internalSrv)
 		// The internal port is for peer housegates only, but reaching it
 		// proves nothing: only the listener is marked here, and
 		// credential.Plugin refuses any hello on it that is not a valid
@@ -1704,6 +1717,7 @@ func buildAgentWithBuilders(
 	srv := proxy.NewServerWithObserver(chain, dialer, obs)
 	srv.ShutdownTimeout = cfg.ShutdownTimeout.Duration
 	srv.Limits = clientConnLimits(cfg)
+	setRefusalHooks(srv)
 	failover, err := buildAgentReplicaFailover(opts, rf)
 	if err != nil {
 		return nil, err

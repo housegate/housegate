@@ -15,6 +15,7 @@ go_library(
         "//pkg/sitable",
         "//pkg/sitable/querysnapshot",
         "//pkg/sqlmeta",
+        "//pkg/storageintegrity",
     ],
 )
 

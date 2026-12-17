@@ -19,6 +19,7 @@ import (
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/plugin"
+	"github.com/housegate/housegate/pkg/storageintegrity"
 )
 
 // The RPC reference pins every JSON-RPC request the storage-integrity calls
@@ -324,7 +325,7 @@ func rpcReferenceCases() []refCase {
 
 	// The classification. A quarantined owner refuses the read; the hosts then
 	// come from Candidates as above.
-	quarantined := chproto.TableRefusedMessage("shop.orders", "indexer_quarantined", "storage-integrity indexer 1 is quarantined")
+	quarantined := storageintegrity.TableRefusedMessage("shop.orders", "indexer_quarantined", "storage-integrity indexer 1 is quarantined")
 	var reasons []refStep
 	for _, phase := range []struct {
 		name  string
@@ -341,8 +342,8 @@ func rpcReferenceCases() []refCase {
 				{"no exception", nil},
 				{"quarantined", &chproto.Exception{Code: proto.Error(392), Message: quarantined}},
 				{"quarantined, seq unspent", &chproto.Exception{Code: proto.Error(392), Message: quarantined + chproto.SeqUnspentSuffix}},
-				{"write-side quarantine", &chproto.Exception{Code: proto.Error(392), Message: chproto.IndexerQuarantinedMessage("shop.orders")}},
-				{"another refusal", &chproto.Exception{Code: proto.Error(392), Message: chproto.TableRefusedMessage("shop.orders", "column_type", "column b")}},
+				{"write-side quarantine", &chproto.Exception{Code: proto.Error(392), Message: storageintegrity.IndexerQuarantinedMessage("shop.orders")}},
+				{"another refusal", &chproto.Exception{Code: proto.Error(392), Message: storageintegrity.TableRefusedMessage("shop.orders", "column_type", "column b")}},
 				{"unknown table", &chproto.Exception{Code: proto.Error(60), Message: "Table shop.orders does not exist"}},
 			} {
 				reasons = append(reasons, refStep{name: phase.name + ", " + cause.name + ", " + exc.name, run: func(_ context.Context, s rpcReferenceSubject) (any, error) {
