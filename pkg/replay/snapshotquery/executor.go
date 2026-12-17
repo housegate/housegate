@@ -14,7 +14,7 @@ import (
 	"github.com/housegate/housegate/pkg/lthash"
 	"github.com/housegate/housegate/pkg/replay"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
-	"github.com/housegate/housegate/pkg/rewriter"
+	"github.com/housegate/housegate/pkg/sirewrite"
 	pb "github.com/housegate/rewriter-proto/gen/pb"
 	"google.golang.org/protobuf/proto"
 )
@@ -28,7 +28,7 @@ type ExecutorOptions struct {
 	ExecutorProfileID string
 	QueryProfileID    string
 	Snapshots         SnapshotReadStore
-	Analyzer          rewriter.SnapshotQueryAnalyzer
+	Analyzer          sirewrite.SnapshotQueryAnalyzer
 	Profiles          ProfileRegistry
 	Appender          *payloadexec.Executor
 	HistoricalPolicy  HistoricalPolicy
@@ -44,7 +44,7 @@ type Executor struct {
 	networkID    string
 	profile      Profile
 	snapshots    SnapshotReadStore
-	analyzer     rewriter.SnapshotQueryAnalyzer
+	analyzer     sirewrite.SnapshotQueryAnalyzer
 	appender     *payloadexec.Executor
 	policy       HistoricalPolicy
 	uses         QueryUseAdmission
@@ -55,10 +55,10 @@ type Executor struct {
 }
 
 func NewExecutor(ctx context.Context, opts ExecutorOptions) (*Executor, error) {
-	return newExecutor(ctx, opts, rewriter.ProbeSnapshotQuery)
+	return newExecutor(ctx, opts, sirewrite.ProbeSnapshotQuery)
 }
 
-type snapshotQueryProbe func(context.Context, rewriter.SnapshotQueryAnalyzer, string, []*pb.SnapshotQueryCatalogTable) error
+type snapshotQueryProbe func(context.Context, sirewrite.SnapshotQueryAnalyzer, string, []*pb.SnapshotQueryCatalogTable) error
 
 func newExecutor(ctx context.Context, opts ExecutorOptions, probe snapshotQueryProbe) (*Executor, error) {
 	if ctx == nil {

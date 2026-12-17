@@ -1,4 +1,4 @@
-package rewriter
+package sirewrite
 
 import (
 	"context"
@@ -16,6 +16,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/housegate/housegate/pkg/rewriter"
 )
 
 const snapshotTestProfile = "0x1111111111111111111111111111111111111111111111111111111111111111"
@@ -428,8 +430,8 @@ func TestSnapshotQueryDeadlineReleasesBlockedCallForClose(t *testing.T) {
 				}
 			})
 
-			analyzer, err = NewSnapshotQueryAnalyzer(Options{
-				Engine: EngineGRPC, ServiceAddr: listener.Addr().String(), Timeout: 80 * time.Millisecond,
+			analyzer, err = NewSnapshotQueryAnalyzer(rewriter.Options{
+				Engine: rewriter.EngineGRPC, ServiceAddr: listener.Addr().String(), Timeout: 80 * time.Millisecond,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -473,13 +475,13 @@ func TestSnapshotQueryDeadlineReleasesBlockedCallForClose(t *testing.T) {
 }
 
 func TestSnapshotQueryUnknownEngineRejected(t *testing.T) {
-	if _, err := NewSnapshotQueryAnalyzer(Options{Engine: "carrier-pigeon"}); err == nil {
+	if _, err := NewSnapshotQueryAnalyzer(rewriter.Options{Engine: "carrier-pigeon"}); err == nil {
 		t.Fatal("accepted unknown engine")
 	}
 }
 
 func TestSnapshotQueryNativeRequiresExplicitMeasuredPaths(t *testing.T) {
-	if _, err := NewSnapshotQueryAnalyzer(Options{Engine: EngineNative}); err == nil || !strings.Contains(err.Error(), "explicit") {
+	if _, err := NewSnapshotQueryAnalyzer(rewriter.Options{Engine: rewriter.EngineNative}); err == nil || !strings.Contains(err.Error(), "explicit") {
 		t.Fatalf("err = %v, want explicit measured path rejection", err)
 	}
 }
@@ -614,9 +616,9 @@ func TestSnapshotQueryMeasuredNativeAndGRPC(t *testing.T) {
 	if profilePath == "" || profileID == "" || ffiPath == "" || grpcAddr == "" {
 		t.Skip("set HOUSEGATE_SNAPSHOT_QUERY_PROFILE_PATH, HOUSEGATE_SNAPSHOT_QUERY_PROFILE_ID, HOUSEGATE_SNAPSHOT_QUERY_FFI_PATH, and HOUSEGATE_SNAPSHOT_QUERY_GRPC_ADDR")
 	}
-	for name, opts := range map[string]Options{
-		"native": {Engine: EngineNative, NativeLibraryPath: ffiPath, SnapshotQueryProfilePath: profilePath},
-		"grpc":   {Engine: EngineGRPC, ServiceAddr: grpcAddr},
+	for name, opts := range map[string]rewriter.Options{
+		"native": {Engine: rewriter.EngineNative, NativeLibraryPath: ffiPath, SnapshotQueryProfilePath: profilePath},
+		"grpc":   {Engine: rewriter.EngineGRPC, ServiceAddr: grpcAddr},
 	} {
 		t.Run(name, func(t *testing.T) {
 			analyzer, err := NewSnapshotQueryAnalyzer(opts)
@@ -668,8 +670,8 @@ func TestSnapshotQueryMeasuredNativeRefusesOldProfile(t *testing.T) {
 	if profilePath == "" || profileID == "" || ffiPath == "" {
 		t.Skip("set HOUSEGATE_SNAPSHOT_QUERY_OLD_PROFILE_PATH, HOUSEGATE_SNAPSHOT_QUERY_OLD_PROFILE_ID, and HOUSEGATE_SNAPSHOT_QUERY_FFI_PATH")
 	}
-	analyzer, err := NewSnapshotQueryAnalyzer(Options{
-		Engine: EngineNative, NativeLibraryPath: ffiPath, SnapshotQueryProfilePath: profilePath,
+	analyzer, err := NewSnapshotQueryAnalyzer(rewriter.Options{
+		Engine: rewriter.EngineNative, NativeLibraryPath: ffiPath, SnapshotQueryProfilePath: profilePath,
 	})
 	if err != nil {
 		t.Fatalf("NewSnapshotQueryAnalyzer: %v", err)
@@ -1085,5 +1087,90 @@ func TestExpectSnapshotProbeRejectionWrapsCause(t *testing.T) {
 	err := expectSnapshotProbeRejection(context.Background(), &probeFailingAnalyzer{err: sentinel}, &pb.AnalyzeSnapshotQueryRequest{}, pb.SnapshotQueryCode_INVALID_INPUT)
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("probe error does not wrap its cause: %v", err)
+	}
+}
+
+// TestSnapshotQueryDigestAcceptsLowerHexOnly: a profile id and a schema hash
+// are 0x and 64 lower-case hex digits. A letter digit is accepted and the
+// request reaches the backend; an upper-case one, or a letter past f, is
+// refused before it.
+func TestSnapshotQueryDigestAcceptsLowerHexOnly(t *testing.T) {
+	for name, tc := range map[string]struct {
+		digest string
+		valid  bool
+	}{
+		"letters":        {"0x" + strings.Repeat("0123456789abcdef", 4), true},
+		"upper case":     {"0x" + strings.Repeat("0123456789ABCDEF", 4), false},
+		"past f":         {"0x" + strings.Repeat("0123456789abcdeg", 4), false},
+		"one digit less": {"0x" + strings.Repeat("a", 63), false},
+	} {
+		for field, set := range map[string]func(*pb.AnalyzeSnapshotQueryRequest){
+			"profile id":  func(r *pb.AnalyzeSnapshotQueryRequest) { r.QueryProfileId = tc.digest },
+			"schema hash": func(r *pb.AnalyzeSnapshotQueryRequest) { r.Catalog[0].SchemaHash = tc.digest },
+		} {
+			t.Run(name+"/"+field, func(t *testing.T) {
+				req := snapshotTestRequest("INSERT INTO tenant.copy SELECT 7")
+				set(req)
+				calls := 0
+				analyzer := newSnapshotQueryAnalyzer(&fakeBackend{analyzeFn: func(_ context.Context, r *pb.AnalyzeSnapshotQueryRequest) (*pb.AnalyzeSnapshotQueryResponse, error) {
+					calls++
+					return snapshotSuccess(r), nil
+				}})
+				_, err := analyzer.AnalyzeSnapshotQuery(context.Background(), req)
+				if tc.valid && (err != nil || calls != 1) {
+					t.Fatalf("err = %v after %d backend calls, want the request accepted", err, calls)
+				}
+				var typed *SnapshotQueryError
+				if !tc.valid && (!errors.As(err, &typed) || typed.Code != pb.SnapshotQueryCode_INVALID_INPUT || calls != 0) {
+					t.Fatalf("err = %v after %d backend calls, want an input refusal before the backend", err, calls)
+				}
+			})
+		}
+	}
+}
+
+// TestSnapshotQueryTimeoutStartsUnderTheLock: the per-call timeout starts once
+// the call holds the read lock, so time spent waiting for the lock does not
+// count against the backend call.
+func TestSnapshotQueryTimeoutStartsUnderTheLock(t *testing.T) {
+	const timeout = time.Hour
+	analysis := snapshotTestRequest("INSERT INTO tenant.copy SELECT 7")
+	for name, invoke := range map[string]func(*snapshotQueryAnalyzer){
+		"analyze": func(a *snapshotQueryAnalyzer) { _, _ = a.AnalyzeSnapshotQuery(context.Background(), analysis) },
+		"prepare": func(a *snapshotQueryAnalyzer) {
+			_, _ = a.PrepareSnapshotQuery(context.Background(), &pb.PrepareSnapshotQueryRequest{Analysis: analysis})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			deadlines := make(chan time.Time, 1)
+			record := func(ctx context.Context) error {
+				deadline, _ := ctx.Deadline()
+				deadlines <- deadline
+				return errors.New("recorded")
+			}
+			analyzer := newSnapshotQueryAnalyzerWithTimeout(&fakeBackend{
+				analyzeFn: func(ctx context.Context, _ *pb.AnalyzeSnapshotQueryRequest) (*pb.AnalyzeSnapshotQueryResponse, error) {
+					return nil, record(ctx)
+				},
+				prepareFn: func(ctx context.Context, _ *pb.PrepareSnapshotQueryRequest) (*pb.PrepareSnapshotQueryResponse, error) {
+					return nil, record(ctx)
+				},
+			}, timeout)
+
+			analyzer.mu.Lock()
+			go invoke(analyzer)
+			time.Sleep(50 * time.Millisecond) // let the call reach the lock
+			released := time.Now()
+			analyzer.mu.Unlock()
+
+			select {
+			case deadline := <-deadlines:
+				if deadline.Before(released.Add(timeout)) {
+					t.Fatalf("deadline is %v before lock release plus the timeout: the wait for the lock was counted", released.Add(timeout).Sub(deadline))
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the backend was not called after the lock was released")
+			}
+		})
 	}
 }

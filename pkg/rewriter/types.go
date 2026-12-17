@@ -255,7 +255,7 @@ type Options struct {
 	NativeLibraryPath string
 
 	// SnapshotQueryProfilePath identifies the explicit canonical measured-profile
-	// file used only by NewSnapshotQueryAnalyzer in native mode. Ordinary native
+	// file used only by NewSnapshotQueryBackend in native mode. Ordinary native
 	// rewriting never reads it.
 	SnapshotQueryProfilePath string
 

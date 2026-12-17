@@ -3,6 +3,7 @@ package rewriter
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -31,12 +32,6 @@ type fakeBackend struct {
 	// recent MaterializeSQL call carried a deadline — used to assert
 	// that sentioMaterializer applies its per-call timeout.
 	lastMatCtxHadDeadline bool
-
-	analyzeFn       func(context.Context, *pb.AnalyzeSnapshotQueryRequest) (*pb.AnalyzeSnapshotQueryResponse, error)
-	prepareFn       func(context.Context, *pb.PrepareSnapshotQueryRequest) (*pb.PrepareSnapshotQueryResponse, error)
-	analyzeRequests []*pb.AnalyzeSnapshotQueryRequest
-	prepareRequests []*pb.PrepareSnapshotQueryRequest
-	closeFn         func() error
 }
 
 func (f *fakeBackend) Rewrite(_ context.Context, req *pb.RewriteSQLRequest) (*pb.RewriteSQLResponse, error) {
@@ -59,28 +54,17 @@ func (f *fakeBackend) MaterializeSQL(ctx context.Context, req *pb.MaterializeSQL
 	return f.matResp, f.matErr
 }
 
-func (f *fakeBackend) AnalyzeSnapshotQuery(ctx context.Context, req *pb.AnalyzeSnapshotQueryRequest) (*pb.AnalyzeSnapshotQueryResponse, error) {
-	f.analyzeRequests = append(f.analyzeRequests, req)
-	if f.analyzeFn == nil {
-		return nil, nil
-	}
-	return f.analyzeFn(ctx, req)
+// The factory never makes a snapshot-query call; the analyzer that does is
+// tested in the package that owns it.
+func (*fakeBackend) AnalyzeSnapshotQuery(context.Context, *pb.AnalyzeSnapshotQueryRequest) (*pb.AnalyzeSnapshotQueryResponse, error) {
+	return nil, errors.New("not scripted")
 }
 
-func (f *fakeBackend) PrepareSnapshotQuery(ctx context.Context, req *pb.PrepareSnapshotQueryRequest) (*pb.PrepareSnapshotQueryResponse, error) {
-	f.prepareRequests = append(f.prepareRequests, req)
-	if f.prepareFn == nil {
-		return nil, nil
-	}
-	return f.prepareFn(ctx, req)
+func (*fakeBackend) PrepareSnapshotQuery(context.Context, *pb.PrepareSnapshotQueryRequest) (*pb.PrepareSnapshotQueryResponse, error) {
+	return nil, errors.New("not scripted")
 }
 
-func (f *fakeBackend) Close() error {
-	if f.closeFn != nil {
-		return f.closeFn()
-	}
-	return nil
-}
+func (*fakeBackend) Close() error { return nil }
 
 type fakeSession struct {
 	account, logical, physical string
@@ -725,5 +709,55 @@ func TestErrorInversionRequiresExecutionContext(t *testing.T) {
 	}
 	if rw.last != nil {
 		t.Fatal("failed rewrite retained previous context")
+	}
+}
+
+func TestNewSnapshotQueryBackend_NativeRequiresExplicitPaths(t *testing.T) {
+	const want = "snapshot query native analyzer requires explicit native_library_path and snapshot_query_profile_path"
+	// The ordinary native loader falls back to this variable; the snapshot-query
+	// one must not.
+	t.Setenv("POLYGLOT_SQL_FFI_PATH", "/nonexistent/from-env")
+	for name, opts := range map[string]Options{
+		"neither path":    {Engine: EngineNative},
+		"no library path": {Engine: EngineNative, SnapshotQueryProfilePath: "/nonexistent/profile.json"},
+		"no profile path": {Engine: EngineNative, NativeLibraryPath: "/nonexistent/lib"},
+		"blank paths":     {Engine: EngineNative, NativeLibraryPath: " ", SnapshotQueryProfilePath: "\t"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			be, err := NewSnapshotQueryBackend(opts)
+			if err == nil || err.Error() != want {
+				t.Fatalf("err = %v, want %q", err, want)
+			}
+			if be != nil {
+				t.Fatalf("backend = %T, want nil on a refusal", be)
+			}
+		})
+	}
+	// With both paths given, a construction failure is wrapped and returns a
+	// nil interface, not a backend holding a nil pointer.
+	t.Run("missing profile file", func(t *testing.T) {
+		be, err := NewSnapshotQueryBackend(Options{Engine: EngineNative, NativeLibraryPath: "/nonexistent/lib", SnapshotQueryProfilePath: "/nonexistent/profile.json"})
+		if !errors.Is(err, os.ErrNotExist) || !strings.HasPrefix(err.Error(), "create snapshot query analyzer: ") {
+			t.Fatalf("err = %v, want a wrapped missing-file error", err)
+		}
+		if be != nil {
+			t.Fatalf("backend = %T, want nil on a refusal", be)
+		}
+	})
+}
+
+func TestNewSnapshotQueryBackend_UnknownEngine(t *testing.T) {
+	// EngineAuto is an engine of the ordinary factory only.
+	for _, engine := range []string{"carrier-pigeon", EngineAuto} {
+		t.Run(engine, func(t *testing.T) {
+			want := `unknown rewriter engine "` + engine + `" (want "grpc" or "native")`
+			be, err := NewSnapshotQueryBackend(Options{Engine: engine, ServiceAddr: "127.0.0.1:1"})
+			if err == nil || err.Error() != want {
+				t.Fatalf("err = %v, want %q", err, want)
+			}
+			if be != nil {
+				t.Fatalf("backend = %T, want nil on a refusal", be)
+			}
+		})
 	}
 }

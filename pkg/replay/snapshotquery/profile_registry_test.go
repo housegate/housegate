@@ -6,14 +6,14 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/housegate/housegate/pkg/rewriter"
+	"github.com/housegate/housegate/pkg/sirewrite"
 	pb "github.com/housegate/rewriter-proto/gen/pb"
 )
 
 func TestConstructorFreezesExactProfileAndNames(t *testing.T) {
 	f := newExecutionFixture(t)
 	calls := 0
-	e, err := newExecutor(context.Background(), f.opts, func(_ context.Context, a rewriter.SnapshotQueryAnalyzer, q string, c []*pb.SnapshotQueryCatalogTable) error {
+	e, err := newExecutor(context.Background(), f.opts, func(_ context.Context, a sirewrite.SnapshotQueryAnalyzer, q string, c []*pb.SnapshotQueryCatalogTable) error {
 		calls++
 		if a != f.analyzer || q != f.opts.QueryProfileID || len(c) != 2 || c[0].Database != "tenant" || c[0].Table != "copy" || c[1].Table != "events" {
 			t.Fatal("probe did not receive exact pair/analyzer and private catalog")
@@ -104,7 +104,7 @@ func (a *unacknowledgedAnalyzer) AnalyzeSnapshotQuery(_ context.Context, r *pb.A
 	if a.positiveErr != nil {
 		return nil, a.positiveErr
 	}
-	return nil, &rewriter.SnapshotQueryError{Code: pb.SnapshotQueryCode_UNSUPPORTED, Message: "non-authoritative code-only fixture"}
+	return nil, &sirewrite.SnapshotQueryError{Code: pb.SnapshotQueryCode_UNSUPPORTED, Message: "non-authoritative code-only fixture"}
 }
 func TestPublicConstructorDoesNotBypassStrictProbe(t *testing.T) {
 	for _, cause := range []error{nil, errors.New("probe transport failure"), context.Canceled} {
@@ -126,7 +126,7 @@ func TestPublicConstructorDoesNotBypassStrictProbe(t *testing.T) {
 func TestPrivateProbeFailureCannotReturnExecutor(t *testing.T) {
 	f := newExecutionFixture(t)
 	cause := errors.New("private probe fixture failure")
-	e, err := newExecutor(context.Background(), f.opts, func(context.Context, rewriter.SnapshotQueryAnalyzer, string, []*pb.SnapshotQueryCatalogTable) error {
+	e, err := newExecutor(context.Background(), f.opts, func(context.Context, sirewrite.SnapshotQueryAnalyzer, string, []*pb.SnapshotQueryCatalogTable) error {
 		return cause
 	})
 	if e != nil || !errors.Is(err, cause) || !reflect.DeepEqual(f.events, []string(nil)) {

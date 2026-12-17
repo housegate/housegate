@@ -15,7 +15,7 @@ import (
 	"github.com/housegate/housegate/pkg/lthash"
 	"github.com/housegate/housegate/pkg/replay"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
-	"github.com/housegate/housegate/pkg/rewriter"
+	"github.com/housegate/housegate/pkg/sirewrite"
 	pb "github.com/housegate/rewriter-proto/gen/pb"
 )
 
@@ -297,7 +297,7 @@ func newExecutionFixture(t *testing.T) *executionFixture {
 	f.opts = ExecutorOptions{NetworkID: p.NetworkID, ExecutorProfileID: m.ExecutorProfileID, QueryProfileID: q, Snapshots: f.store, Analyzer: f.analyzer, Profiles: f.registry, Appender: app, HistoricalPolicy: f.policy, Uses: f.uses, TempDir: t.TempDir(), LogicalNames: SnapshotLogicalNames{Pin: p, SchemaArtifactDigest: digest, Tables: []LogicalTableName{{TableID: "R.with.dots", Database: "tenant", Table: "events"}, {TableID: "opaque-W", Database: "tenant", Table: "copy"}, {TableID: "untouched-U", Database: "strange.db", Table: "a.b"}}}}
 	return f
 }
-func fixtureProbe(context.Context, rewriter.SnapshotQueryAnalyzer, string, []*pb.SnapshotQueryCatalogTable) error {
+func fixtureProbe(context.Context, sirewrite.SnapshotQueryAnalyzer, string, []*pb.SnapshotQueryCatalogTable) error {
 	return nil
 }
 func (f *executionFixture) executor(t *testing.T) *Executor {

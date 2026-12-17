@@ -1,4 +1,4 @@
-package rewriter
+package sirewrite
 
 import (
 	"context"
@@ -8,9 +8,10 @@ import (
 	"sync"
 	"time"
 
-	rewritergo "github.com/housegate/rewriter-go"
 	pb "github.com/housegate/rewriter-proto/gen/pb"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/housegate/housegate/pkg/rewriter"
 )
 
 const (
@@ -58,7 +59,7 @@ type SnapshotQueryAnalyzer interface {
 
 type snapshotQueryAnalyzer struct {
 	mu      sync.RWMutex
-	backend Backend
+	backend rewriter.Backend
 	// timeout bounds every RPC. Native FFI observes the deadline only after
 	// returning; the read lock deliberately preserves its handle until then.
 	timeout  time.Duration
@@ -66,40 +67,25 @@ type snapshotQueryAnalyzer struct {
 	closeErr error
 }
 
-func newSnapshotQueryAnalyzer(be Backend) *snapshotQueryAnalyzer {
+func newSnapshotQueryAnalyzer(be rewriter.Backend) *snapshotQueryAnalyzer {
 	return newSnapshotQueryAnalyzerWithTimeout(be, 0)
 }
 
-func newSnapshotQueryAnalyzerWithTimeout(be Backend, timeout time.Duration) *snapshotQueryAnalyzer {
+func newSnapshotQueryAnalyzerWithTimeout(be rewriter.Backend, timeout time.Duration) *snapshotQueryAnalyzer {
 	if timeout == 0 {
 		timeout = snapshotQueryDefaultTimeout
 	}
 	return &snapshotQueryAnalyzer{backend: be, timeout: timeout}
 }
 
-// NewSnapshotQueryAnalyzer constructs a separate snapshot-query backend. Native
-// mode requires explicit measured library and profile paths; it never falls back
-// to the ordinary native loader's environment/default search.
-func NewSnapshotQueryAnalyzer(opts Options) (SnapshotQueryAnalyzer, error) {
-	var (
-		be  Backend
-		err error
-	)
-	switch opts.Engine {
-	case "", EngineGRPC:
-		be, err = newGRPCBackend(opts)
-	case EngineNative:
-		if strings.TrimSpace(opts.NativeLibraryPath) == "" || strings.TrimSpace(opts.SnapshotQueryProfilePath) == "" {
-			return nil, fmt.Errorf("snapshot query native analyzer requires explicit native_library_path and snapshot_query_profile_path")
-		}
-		var svc *rewritergo.Service
-		svc, err = rewritergo.NewServiceWithSnapshotQueryProfiles(opts.NativeLibraryPath, opts.SnapshotQueryProfilePath)
-		be = svc
-	default:
-		return nil, fmt.Errorf("unknown rewriter engine %q (want %q or %q)", opts.Engine, EngineGRPC, EngineNative)
-	}
+// NewSnapshotQueryAnalyzer constructs an analyzer over a separate backend.
+// rewriter.NewSnapshotQueryBackend selects that backend from opts, and its
+// refusals are returned as they are. opts.Timeout bounds each call; zero means
+// the snapshot-query default.
+func NewSnapshotQueryAnalyzer(opts rewriter.Options) (SnapshotQueryAnalyzer, error) {
+	be, err := rewriter.NewSnapshotQueryBackend(opts)
 	if err != nil {
-		return nil, fmt.Errorf("create snapshot query analyzer: %w", err)
+		return nil, err
 	}
 	return newSnapshotQueryAnalyzerWithTimeout(be, opts.Timeout), nil
 }

@@ -3,6 +3,7 @@ package rewriter
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -59,10 +60,12 @@ const EngineVersionUnknown = "unknown"
 // mid-flight, but calls are local and fast, so deadlines effectively
 // never fire there.
 //
-// It is exported so that a package outside rewriter can drive a factory over
-// a transport of its own (NewSentioNetworkFactoryWithBackend), as the
-// storage-integrity tests do with a scripted one (internal design doc
-// 2026-12-16-repo-consolidation).
+// It is exported for two uses outside rewriter (internal design doc
+// 2026-12-16-repo-consolidation): driving a factory over a transport of the
+// caller's own (NewSentioNetworkFactoryWithBackend), as the storage-integrity
+// tests do with a scripted one, and calling AnalyzeSnapshotQuery and
+// PrepareSnapshotQuery, which nothing in this package calls, on a transport
+// from NewSnapshotQueryBackend, as pkg/sirewrite's snapshot-query analyzer does.
 type Backend interface {
 	Rewrite(ctx context.Context, req *pb.RewriteSQLRequest) (*pb.RewriteSQLResponse, error)
 	RewriteErrorMessage(ctx context.Context, req *pb.RewriteErrorMessageRequest) (*pb.RewriteErrorMessageResponse, error)
@@ -284,6 +287,33 @@ func newAutoBackend(opts Options) (selectedBackend, error) {
 	}
 	log.Infow("rewriter engine auto: selected native", "lib", path, "version", nativeVersion(opts))
 	return selectedBackend{backend: be, engine: EngineNative, version: nativeVersion(opts)}, nil
+}
+
+// NewSnapshotQueryBackend constructs a backend for snapshot-query analysis,
+// separate from the one a factory owns; the caller closes it. Native mode
+// requires explicit measured library and profile paths; it never falls back
+// to the ordinary native loader's environment/default search. EngineAuto is
+// refused.
+func NewSnapshotQueryBackend(opts Options) (Backend, error) {
+	var (
+		be  Backend
+		err error
+	)
+	switch opts.Engine {
+	case "", EngineGRPC:
+		be, err = newGRPCBackend(opts)
+	case EngineNative:
+		if strings.TrimSpace(opts.NativeLibraryPath) == "" || strings.TrimSpace(opts.SnapshotQueryProfilePath) == "" {
+			return nil, fmt.Errorf("snapshot query native analyzer requires explicit native_library_path and snapshot_query_profile_path")
+		}
+		be, err = rewritergo.NewServiceWithSnapshotQueryProfiles(opts.NativeLibraryPath, opts.SnapshotQueryProfilePath)
+	default:
+		return nil, fmt.Errorf("unknown rewriter engine %q (want %q or %q)", opts.Engine, EngineGRPC, EngineNative)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("create snapshot query analyzer: %w", err)
+	}
+	return be, nil
 }
 
 // nativeVersion is the release tag the native library came from, when known.
