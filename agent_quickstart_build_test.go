@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/ClickHouse/ch-go/proto"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/housegate/housegate/pkg/auth"
 	"github.com/housegate/housegate/pkg/chproto"
@@ -285,6 +286,36 @@ func TestBuildAgent_DefaultSeqStoreIsPerDiscoveredNetwork(t *testing.T) {
 	requireSeq(t, runSIInsert(t, bs), 1)
 	signer := agentSignerAddress(t, cfg)
 	requireCounterHeldThenReleased(t, bs, config.AgentSIStateDir(base, "itest-net", signer), signer, 1)
+}
+
+// A built agent reports its signed INSERTs: one between reservation and
+// outcome moves the in-flight gauge. An unset observer would report nothing.
+func TestBuildAgent_SignedInsertsAreCounted(t *testing.T) {
+	inflight := func() float64 {
+		families, err := prometheus.DefaultGatherer.Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, family := range families {
+			if family.GetName() == "clickhouse_proxy_agent_si_inflight" {
+				return family.GetMetric()[0].GetGauge().GetValue()
+			}
+		}
+		t.Fatal("the in-flight gauge is not registered")
+		return 0
+	}
+	ns := newDiscoveringState("itest-net")
+	declareOrders(t, ns.InMemoryNetworkState, "itest-net")
+	bs, err := buildAgent(Options{Config: agentSIConfig(t), NetworkState: ns}, nil)
+	if err != nil {
+		t.Fatalf("buildAgent: %v", err)
+	}
+	t.Cleanup(bs.teardown)
+	before := inflight()
+	runSIInsert(t, bs)
+	if got := inflight(); got != before+1 {
+		t.Fatalf("in-flight statements = %g, want %g", got, before+1)
+	}
 }
 
 // An explicit state_dir keeps <state_dir>/<signer>.seq (plan decision P4);

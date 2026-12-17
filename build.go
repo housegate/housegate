@@ -1667,7 +1667,7 @@ func buildAgentWithBuilders(
 		siOpts.Signer = stmtSigner
 		siOpts.Evaluator = evaluator
 		siOpts.InlineValues.Enabled = inlineEnabled
-		siOpts.Observer = obs
+		siOpts.Observer = sistatement.Metrics{}
 		siPlug, err := sistatement.New(siOpts)
 		if err != nil {
 			return nil, fmt.Errorf("storage_integrity.agent: %w", err)

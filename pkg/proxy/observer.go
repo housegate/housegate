@@ -65,38 +65,6 @@ var (
 		Name: "clickhouse_proxy_agent_materialize_total",
 		Help: "Agent-mode Phase-1 materialization outcomes",
 	}, []string{"result", "code"})
-	agentInlineValuesTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "clickhouse_proxy_agent_inline_values_total",
-		Help: "Agent-mode signed inline INSERT ... VALUES outcomes",
-	}, []string{"result"})
-	agentSITableStatusFailuresTotal = prometheus.NewCounter(prometheus.CounterOpts{
-		Name: "clickhouse_proxy_agent_si_table_status_failures_total",
-		Help: "Agent-mode storage-integrity table status lookups that failed; the INSERT passed through unsigned",
-	})
-	agentSISeqRecycledTotal = prometheus.NewCounter(prometheus.CounterOpts{
-		Name: "clickhouse_proxy_agent_si_seq_recycled_total",
-		Help: "Agent-mode client_seq values returned to the free list after a provably-unspent refusal",
-	})
-	agentSISeqBurnedTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "clickhouse_proxy_agent_si_seq_burned_total",
-		Help: "Agent-mode client_seq values that may have been spent or could not be recycled, by reason",
-	}, []string{"reason"})
-	agentSIDiscoveryFailuresTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "clickhouse_proxy_agent_si_discovery_failures_total",
-		Help: "Agent-mode storage-integrity discovery failures by step",
-	}, []string{"step"})
-	agentSIUpstreamSwitchesTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "clickhouse_proxy_agent_si_upstream_switches_total",
-		Help: "Agent-mode upstream switches to the indexer hosting a storage-integrity INSERT's database, by result",
-	}, []string{"result"})
-	agentSILaneRotationsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "clickhouse_proxy_agent_si_lane_rotations_total",
-		Help: "Agent client_seq lane changes by reason: gap_budget (abandoned after GAP_BUDGET_EXCEEDED), lost_state (no lane files existed), new_process (every existing lane was held or abandoned)",
-	}, []string{"reason"})
-	agentSIInflight = prometheus.NewGauge(prometheus.GaugeOpts{
-		Name: "clickhouse_proxy_agent_si_inflight",
-		Help: "Agent SI statements between client_seq reservation and outcome",
-	})
 	agentReplicaFailoversTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "clickhouse_proxy_agent_replica_failovers_total",
 		Help: "Agent sessions moved to a replica host after their owner refused a read as quarantined or could not be reached, by reason",
@@ -126,14 +94,6 @@ func init() {
 	prometheus.MustRegister(agentTokenErrors)
 	prometheus.MustRegister(agentBootstrapFallbackTotal)
 	prometheus.MustRegister(agentMaterializeTotal)
-	prometheus.MustRegister(agentInlineValuesTotal)
-	prometheus.MustRegister(agentSITableStatusFailuresTotal)
-	prometheus.MustRegister(agentSISeqRecycledTotal)
-	prometheus.MustRegister(agentSISeqBurnedTotal)
-	prometheus.MustRegister(agentSIDiscoveryFailuresTotal)
-	prometheus.MustRegister(agentSIUpstreamSwitchesTotal)
-	prometheus.MustRegister(agentSILaneRotationsTotal)
-	prometheus.MustRegister(agentSIInflight)
 	prometheus.MustRegister(agentReplicaFailoversTotal)
 	prometheus.MustRegister(agentReplicaFailoverExhaustedTotal)
 	for _, reason := range replicaFailoverReasons {
@@ -215,35 +175,6 @@ func (m *MetricsObserver) MaterializeCallError() {
 	agentMaterializeTotal.WithLabelValues("call_error", "").Inc()
 }
 
-func (m *MetricsObserver) TableStatusLookupFailed() { agentSITableStatusFailuresTotal.Inc() }
-
-// SeqRecycled and SeqBurned implement sistatement.SeqObserver (spec 2026-10-09
-// §10). reason is unknown_outcome or free_list_overflow.
-func (m *MetricsObserver) SeqRecycled() { agentSISeqRecycledTotal.Inc() }
-func (m *MetricsObserver) SeqBurned(reason string) {
-	agentSISeqBurnedTotal.WithLabelValues(reason).Inc()
-}
-
-// SIDiscoveryFailed counts an agent discovery failure by step ("info",
-// "network_id", "precheck"; spec 2026-10-09 §10).
-func (m *MetricsObserver) SIDiscoveryFailed(step string) {
-	agentSIDiscoveryFailuresTotal.WithLabelValues(step).Inc()
-}
-
-// SIUpstreamSwitch counts an agent upstream-switch outcome ("switched",
-// "refused_state", "refused_database", "refused_revision", "dial_failed";
-// spec 2026-10-09 §10).
-func (m *MetricsObserver) SIUpstreamSwitch(result string) {
-	agentSIUpstreamSwitchesTotal.WithLabelValues(result).Inc()
-}
-
-// LaneRotated and SIInflight implement sistatement.LaneObserver (spec
-// 2026-10-09 §6.5, §10). reason is gap_budget, lost_state or new_process.
-func (m *MetricsObserver) LaneRotated(reason string) {
-	agentSILaneRotationsTotal.WithLabelValues(reason).Inc()
-}
-func (m *MetricsObserver) SIInflight(delta int) { agentSIInflight.Add(float64(delta)) }
-
 // ReplicaFailover counts an agent session that a replica failover moved to a
 // serving replica host; ReplicaFailoverExhausted counts a failover in which
 // every candidate failed (spec 2026-10-14 §11, Plan S3-C4 K46).
@@ -252,14 +183,4 @@ func (m *MetricsObserver) ReplicaFailover(reason string) {
 }
 func (m *MetricsObserver) ReplicaFailoverExhausted(reason string) {
 	agentReplicaFailoverExhaustedTotal.WithLabelValues(reason).Inc()
-}
-
-func (m *MetricsObserver) InlineValuesSynthesized() {
-	agentInlineValuesTotal.WithLabelValues("synthesized").Inc()
-}
-func (m *MetricsObserver) InlineValuesEvaluationFailed() {
-	agentInlineValuesTotal.WithLabelValues("evaluation_failed").Inc()
-}
-func (m *MetricsObserver) InlineValuesClosureRefused() {
-	agentInlineValuesTotal.WithLabelValues("closure_refused").Inc()
 }

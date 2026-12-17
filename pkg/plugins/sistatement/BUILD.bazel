@@ -10,6 +10,7 @@ go_library(
         "lanepool_lock_unix.go",
         "lanepool_other.go",
         "lanes.go",
+        "metrics.go",
         "observer.go",
         "plugin.go",
         "prewarm.go",
@@ -41,6 +42,7 @@ go_library(
         "//pkg/sqlsurface",
         "//pkg/storageintegrity",
         "@com_github_clickhouse_ch_go//proto",
+        "@com_github_prometheus_client_golang//prometheus",
     ],
 )
 
@@ -56,6 +58,9 @@ go_test(
         "lanes_plugin_test.go",
         "lanes_test.go",
         "late_reservation_test.go",
+        "metrics_test.go",
+        "observer_inline_values_test.go",
+        "observer_table_status_test.go",
         "plugin_test.go",
         "prewarm_test.go",
         "read_mode_test.go",
@@ -84,5 +89,7 @@ go_test(
         "//pkg/sinetwork",
         "//pkg/storageintegrity",
         "@com_github_clickhouse_ch_go//proto",
+        "@com_github_prometheus_client_golang//prometheus",
+        "@com_github_prometheus_client_golang//prometheus/testutil",
     ],
 )

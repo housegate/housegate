@@ -1,4 +1,4 @@
-package proxy
+package sistatement
 
 import (
 	"fmt"
@@ -6,14 +6,12 @@ import (
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
-
-	"github.com/housegate/housegate/pkg/plugins/sistatement"
 )
 
 // The metric globals are init()-registered, so this asserts deltas rather than
 // absolute values and never re-registers a collector.
 func TestMetricsObserver_InlineValuesCounters(t *testing.T) {
-	var obs sistatement.Observer = NewMetricsObserver()
+	var obs Observer = Metrics{}
 	results := []string{"synthesized", "evaluation_failed", "closure_refused"}
 	before := map[string]float64{}
 	for _, result := range results {

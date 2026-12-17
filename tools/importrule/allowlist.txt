@@ -32,8 +32,6 @@ pkg/integration/storage_integrity_replica_reads_test.go
 pkg/integration/storage_integrity_table_state_test.go
 pkg/integration/storage_integrity_v2_types_test.go
 pkg/integration/table_reference_hardening_test.go
-pkg/proxy/observer_inline_values_test.go
-pkg/proxy/observer_table_status_test.go
 pkg/proxy/relay_presend_seq_test.go
 pkg/proxy/relay_replica_failover_test.go
 pkg/proxy/relay_synthesized_test.go
