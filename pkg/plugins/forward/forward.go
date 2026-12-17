@@ -149,7 +149,7 @@ func (p *Plugin) OnHello(ctx context.Context, sess chsession.Session, hello *chp
 		return nil // defer; first USE will re-evaluate (Task 3)
 	}
 	if p.PhysicalDatabase != "" && hello.Database == p.PhysicalDatabase {
-		// Internal services (sentio analytic-server, indexer-side jobs)
+		// Internal services (analytics servers, indexer-side jobs)
 		// connect with hello.Database set to the configured physical
 		// ClickHouse database. That name is intentionally not in
 		// NetworkState's logical-database registry — treat it as local

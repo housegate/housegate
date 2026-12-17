@@ -271,8 +271,7 @@ func TestReplicaReads_WritesAndDDLAreRefusedNamingTheOwner(t *testing.T) {
 
 // startQuarantinedOwnerHost starts rrdb's owner (indexer 2) as an SI host
 // whose SI indexer is quarantined: its table state reports rrdb.a Refused
-// with the host's code indexer_quarantined, as the devnet2 P3 drill's
-// indexer-c did. Auth admits the member host's forwarded __peer__ hello and
+// with the host's code indexer_quarantined. Auth admits the member host's forwarded __peer__ hello and
 // the client's queries, both signed with testenv.AuthTestKey1, which may write rrdb.
 func startQuarantinedOwnerHost(t *testing.T) *testenv.TestProxy {
 	t.Helper()
@@ -313,9 +312,8 @@ func startQuarantinedOwnerHost(t *testing.T) *testenv.TestProxy {
 	)
 }
 
-// TestReplicaReads_AWriteReachesTheQuarantinedOwner reproduces the devnet2 P3
-// drill (Plan S3-C4 Task 48): an INSERT into a quarantined owner's table got
-// the replica host's engine 403 when the client's session landed on a member
+// TestReplicaReads_AWriteReachesTheQuarantinedOwner (Plan S3-C4 Task 48): an
+// INSERT into a quarantined owner's table used to get the replica host's engine 403 when the client's session landed on a member
 // host, and the owner's 392 when it landed on the owner. A session kept local
 // for rrdb still reads the copy, and its INSERT is sent to the owner, so the
 // client gets exactly the owner's quarantine refusal on either path, and

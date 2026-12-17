@@ -1090,8 +1090,7 @@ func (i *StorageIntegrityIngress) consumeStorageIntegrityAdmission(ctx context.C
 				SeqUnspent:  true}
 		}
 		if res.Submit.AdmissionCode == sicore.AdmissionCodeAccountBudgetExceeded {
-			// The arbiter's consensus-level write budget (sentioxyz/arbiter#143
-			// layer C): the signer's bucket or the network-wide total is
+			// The arbiter's consensus-level write budget: the signer's bucket or the network-wide total is
 			// exhausted. The arbiter changed nothing, so the coordinate is
 			// unspent, and the terminal-submit path has already removed the
 			// prepared parts. The client gets the retryable 201 QUOTA_EXCEEDED
