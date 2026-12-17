@@ -19,8 +19,8 @@ import (
 )
 
 // snapshotRestorer restores authenticated read tables onto restricted scratch
-// relations. It is constructed explicitly and is not wired into production
-// build.go; the snapshot-query lane stays default-off.
+// relations. It is constructed explicitly and is not wired into a
+// production build; the snapshot-query lane stays default-off.
 type snapshotRestorer struct {
 	admin   clickhouse.Conn
 	factory func(context.Context, []snapshotquery.Relation) (clickhouse.Conn, error)

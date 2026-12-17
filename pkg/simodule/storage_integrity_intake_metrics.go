@@ -1,4 +1,4 @@
-package housegate
+package simodule
 
 import (
 	"time"

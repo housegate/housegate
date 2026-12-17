@@ -49,8 +49,8 @@ type Plugin struct {
 	// host's fence of each such database is open (ReplicaReads.Admit): the
 	// host releases a database's serving lease only once none is in flight,
 	// and no read starts once its lease's local deadline minus
-	// serve.HostDeadlineMargin passed. build.go then also registers the plugin
-	// as a QueryCompletePlugin and a ClosePlugin. Nil counts nothing.
+	// serve.HostDeadlineMargin passed. The module then also registers the
+	// plugin as a QueryCompletePlugin and a ClosePlugin. Nil counts nothing.
 	ReplicaReads *sitable.ReplicaReads
 	// TableState is the port rewrite took the query's snapshot from. With
 	// ReplicaReads, a read is admitted only once it is counted and

@@ -58,6 +58,7 @@ go_test(
         "//pkg/rewriter",
         "//pkg/schemaregistry",
         "//pkg/siauth",
+        "//pkg/simodule",
         "//pkg/sinetwork",
         "//pkg/sitable",
         "//pkg/storageintegrity",

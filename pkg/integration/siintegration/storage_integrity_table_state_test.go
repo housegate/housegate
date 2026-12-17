@@ -16,6 +16,7 @@ import (
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/simodule"
 	"github.com/housegate/housegate/pkg/sinetwork"
 	"github.com/housegate/housegate/pkg/sitable"
 )
@@ -115,12 +116,10 @@ func TestStorageIntegrityTableStateLifecycle(t *testing.T) {
 				cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{signer.Address()}
 				cfg.TableRefGuard.Mode = guardMode
 			}),
-			func(_ *config.Config, opts *housegate.Options) {
-				opts.StorageIntegrityTableState = state
-				opts.StorageIntegrityAdmissionConsumer = consumer
-			},
+			withStorageIntegrity(simodule.Options{TableState: state, AdmissionConsumer: consumer}),
 		)
 		return testenv.StartAgentProxy(t, testenv.AuthTestKey1, server.Addr,
+			withStorageIntegrity(simodule.Options{}),
 			testenv.WithConfigMutator(func(cfg *config.Config) {
 				cfg.StorageIntegrity.Agent.Enabled = true
 				cfg.StorageIntegrity.Agent.NetworkID = networkID

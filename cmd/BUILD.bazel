@@ -20,6 +20,7 @@ go_library(
         "//pkg/log",
         "//pkg/metricshttp",
         "//pkg/secretsload",
+        "//pkg/simodule",
         "//pkg/version",
     ],
 )

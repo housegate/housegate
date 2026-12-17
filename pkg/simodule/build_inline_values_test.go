@@ -1,27 +1,30 @@
-package housegate
+package simodule
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"net"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ClickHouse/ch-go/proto"
+	"github.com/housegate/housegate"
 	"github.com/housegate/housegate/pkg/auth"
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/config"
+	"github.com/housegate/housegate/pkg/module"
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/plugins/materialize"
 	"github.com/housegate/housegate/pkg/plugins/sistatement"
-	"github.com/housegate/housegate/pkg/rewriter"
-	pb "github.com/housegate/rewriter-proto/gen/pb"
 )
 
+// TestBuildAgent_InlineValuesPrerequisites calls the module itself: housegate.New
+// refuses some of these configurations in Config.Validate already.
 func TestBuildAgent_InlineValuesPrerequisites(t *testing.T) {
 	for _, tc := range []struct {
 		name, want string
@@ -29,8 +32,6 @@ func TestBuildAgent_InlineValuesPrerequisites(t *testing.T) {
 	}{
 		{"materializer disabled", "requires materialize.enabled", func(c *config.Config) { c.Materialize.Enabled = false }},
 		{"statement lane disabled", "requires storage_integrity.agent.enabled", func(c *config.Config) { c.StorageIntegrity.Agent.Enabled = false }},
-		{"signer missing", "failed to create agent signer", func(c *config.Config) { c.Agent.PrivateKeyHex = "" }},
-		{"selector unavailable", "network_state", func(c *config.Config) { c.Agent.Upstream = ""; c.NetworkState.Source = "" }},
 		{"timeout too small", "evaluation timeout", func(c *config.Config) {
 			c.StorageIntegrity.Agent.InlineValues.EvaluationTimeout.Duration = time.Millisecond
 		}},
@@ -40,10 +41,35 @@ func TestBuildAgent_InlineValuesPrerequisites(t *testing.T) {
 			cfg := agentSICfg(t)
 			cfg.Materialize.Enabled = true
 			cfg.StorageIntegrity.Agent.InlineValues.Enabled = true
+			env := agentEnv(t, housegate.Options{Config: cfg})
 			tc.mutate(cfg)
-			bs, err := buildAgentWithMaterializerBuilder(Options{Config: cfg, StorageIntegrityTableSchemas: inMemorySchemas(network.NewInMemoryNetworkState())}, nil,
-				func(*config.Config) (rewriter.Materializer, error) { return &recordingAgentMaterializer{}, nil })
-			if bs != nil {
+			m, err := New(Options{TableSchemas: inMemorySchemas(network.NewInMemoryNetworkState())}).BeginAgent(module.AgentEnv{Config: cfg})
+			if err == nil {
+				var contributed module.AgentContribution
+				if contributed, err = m.Contribute(env); err == nil {
+					contributed.Teardown()
+				}
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("build error=%v, want %q", err, tc.want)
+			}
+		})
+	}
+	// What core refuses before the module contributes.
+	for _, tc := range []struct {
+		name, want string
+		mutate     func(*config.Config)
+	}{
+		{"signer missing", "private_key_hex", func(c *config.Config) { c.Agent.PrivateKeyHex = "" }},
+		{"selector unavailable", "network_state", func(c *config.Config) { c.Agent.Upstream = ""; c.NetworkState.Source = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := agentSICfg(t)
+			enableMaterializer(t, cfg)
+			cfg.StorageIntegrity.Agent.InlineValues.Enabled = true
+			tc.mutate(cfg)
+			bs, err := build(housegate.Options{Config: cfg}, Options{TableSchemas: inMemorySchemas(network.NewInMemoryNetworkState())})
+			if err == nil {
 				bs.teardown()
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -64,16 +90,15 @@ func TestBuildAgent_InlineValuesLifecycleAndSelectedEndpoint(t *testing.T) {
 	for _, failed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "normal teardown", true: "failed build"}[failed], func(t *testing.T) {
 			cfg := agentSICfg(t)
-			cfg.Materialize.Enabled = true
+			enableMaterializer(t, cfg)
 			cfg.StorageIntegrity.Agent.InlineValues.Enabled = true
 			cfg.Agent.Upstream = ""
 			if failed {
 				cfg.StorageIntegrity.Agent.NetworkID = ""
 			}
-			m, e := &recordingAgentMaterializer{}, &recordingInlineEvaluator{}
+			e := &recordingInlineEvaluator{}
 			var capturedDial func(context.Context, string) (net.Conn, error)
-			bs, err := buildAgentWithBuilders(Options{Config: cfg, NetworkState: network.NewInMemoryNetworkState(), StorageIntegrityTableSchemas: inMemorySchemas(network.NewInMemoryNetworkState())}, nil,
-				func(*config.Config) (rewriter.Materializer, error) { return m, nil },
+			bs, err := buildWithEvaluator(housegate.Options{Config: cfg, NetworkState: network.NewInMemoryNetworkState()}, Options{TableSchemas: inMemorySchemas(network.NewInMemoryNetworkState())},
 				func(dial func(context.Context, string) (net.Conn, error), signer auth.Signer) inlineValuesEvaluator {
 					if signer == nil {
 						t.Fatal("evaluator signer missing")
@@ -89,8 +114,8 @@ func TestBuildAgent_InlineValuesLifecycleAndSelectedEndpoint(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if m.closeCalls != 0 || e.closeCalls != 0 {
-					t.Fatal("resources closed before teardown")
+				if e.closeCalls != 0 {
+					t.Fatal("evaluator closed before teardown")
 				}
 				// Empty topology makes Selector.Pick fail. The helper callback
 				// must instead dial the supplied, already selected endpoint.
@@ -124,8 +149,8 @@ func TestBuildAgent_InlineValuesLifecycleAndSelectedEndpoint(t *testing.T) {
 				}
 				bs.teardown()
 			}
-			if m.closeCalls != 1 || e.closeCalls != 1 {
-				t.Fatalf("close calls materializer=%d evaluator=%d, want 1/1", m.closeCalls, e.closeCalls)
+			if e.closeCalls != 1 {
+				t.Fatalf("evaluator close calls = %d, want 1", e.closeCalls)
 			}
 		})
 	}
@@ -134,11 +159,7 @@ func TestBuildAgent_InlineValuesLifecycleAndSelectedEndpoint(t *testing.T) {
 func TestBuildAgent_InlineValuesDisabledDoesNotBuildEvaluator(t *testing.T) {
 	cfg := agentSICfg(t)
 	called := false
-	bs, err := buildAgentWithBuilders(Options{Config: cfg, StorageIntegrityTableSchemas: inMemorySchemas(network.NewInMemoryNetworkState())}, nil,
-		func(*config.Config) (rewriter.Materializer, error) {
-			t.Fatal("disabled materializer constructed")
-			return nil, nil
-		},
+	bs, err := buildWithEvaluator(housegate.Options{Config: cfg}, Options{TableSchemas: inMemorySchemas(network.NewInMemoryNetworkState())},
 		func(func(context.Context, string) (net.Conn, error), auth.Signer) inlineValuesEvaluator {
 			called = true
 			return &recordingInlineEvaluator{}
@@ -166,7 +187,7 @@ func TestBuildAgent_InlineValuesHelperPreservesConfiguredAccountContext(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := agentSICfg(t)
-			cfg.Materialize.Enabled = true
+			enableMaterializer(t, cfg)
 			cfg.Agent.Owner, cfg.Agent.Driver = tc.owner, tc.driver
 			cfg.StorageIntegrity.Agent.InlineValues.Enabled = tc.enabled
 			seen := make(chan *chproto.Query, 1)
@@ -174,8 +195,7 @@ func TestBuildAgent_InlineValuesHelperPreservesConfiguredAccountContext(t *testi
 			stop := make(chan struct{})
 			defer close(stop)
 			builtEvaluator := false
-			bs, err := buildAgentWithBuilders(Options{Config: cfg, StorageIntegrityTableSchemas: inMemorySchemas(buildTestStorageIntegrityNetworkState())}, nil,
-				func(*config.Config) (rewriter.Materializer, error) { return &recordingAgentMaterializer{}, nil },
+			bs, err := buildWithEvaluator(housegate.Options{Config: cfg}, Options{TableSchemas: inMemorySchemas(buildTestStorageIntegrityNetworkState())},
 				func(_ func(context.Context, string) (net.Conn, error), signer auth.Signer) inlineValuesEvaluator {
 					builtEvaluator = true
 					return sistatement.NewUpstreamValuesEvaluator(func(context.Context, string) (net.Conn, error) {
@@ -197,7 +217,7 @@ func TestBuildAgent_InlineValuesHelperPreservesConfiguredAccountContext(t *testi
 				t.Fatal(err)
 			}
 			defer bs.teardown()
-			chain := requireProxyServer(t, bs.listeners[0]).Hooks.(*plugin.PluginChain)
+			chain := bs.chains["agent"]
 			var si *sistatement.Plugin
 			for _, p := range chain.QueryPlugins {
 				if p, ok := p.(*sistatement.Plugin); ok {
@@ -213,7 +233,7 @@ func TestBuildAgent_InlineValuesHelperPreservesConfiguredAccountContext(t *testi
 			defer sess.Close()
 			upClient, upPeer := net.Pipe()
 			defer upPeer.Close()
-			up := chproto.NewCodec(&configuredAddressConn{Conn: upClient, upstreamAddress: "selected:9000"}, chproto.DirToUpstream)
+			up := chproto.NewCodec(namedConn{upClient, "selected:9000"}, chproto.DirToUpstream)
 			up.SetRevision(54460)
 			if err := sess.BindUpstream(context.Background(), up); err != nil {
 				t.Fatal(err)
@@ -327,32 +347,28 @@ func serveInlineAccountContext(conn net.Conn, seen chan<- *chproto.Query) error 
 func TestBuildAgent_OptionalMaterializerFailureDisablesInlineValues(t *testing.T) {
 	cfg := agentSICfg(t)
 	cfg.Materialize.Enabled, cfg.Materialize.Engine, cfg.Materialize.Optional = true, "native", true
+	cfg.Materialize.NativeLibraryPath = filepath.Join(t.TempDir(), "missing") // cannot be loaded
 	cfg.StorageIntegrity.Agent.InlineValues.Enabled = true
-	failing := func(*config.Config) (rewriter.Materializer, error) { return nil, errors.New("fetch failed") }
-	bs, err := buildAgentWithMaterializerBuilder(Options{Config: cfg, StorageIntegrityTableSchemas: inMemorySchemas(network.NewInMemoryNetworkState())}, nil, failing)
+	built := 0
+	evaluator := func(func(context.Context, string) (net.Conn, error), auth.Signer) inlineValuesEvaluator {
+		built++
+		return &recordingInlineEvaluator{}
+	}
+	bs, err := buildWithEvaluator(housegate.Options{Config: cfg}, Options{TableSchemas: inMemorySchemas(network.NewInMemoryNetworkState())}, evaluator)
 	if err != nil {
 		t.Fatalf("an optional materializer must not fail startup: %v", err)
 	}
 	bs.teardown()
+	if built != 0 {
+		t.Fatal("inline VALUES is on without a materializer")
+	}
 
 	cfg.Materialize.Optional = false
-	if bs, err := buildAgentWithMaterializerBuilder(Options{Config: cfg, StorageIntegrityTableSchemas: inMemorySchemas(network.NewInMemoryNetworkState())}, nil, failing); err == nil {
+	if bs, err := buildWithEvaluator(housegate.Options{Config: cfg}, Options{TableSchemas: inMemorySchemas(network.NewInMemoryNetworkState())}, evaluator); err == nil {
 		bs.teardown()
 		t.Fatal("an explicit materializer must stay fail-fast")
 	}
 }
-
-// literalisingMaterializer stands in for the native engine: it replaces every
-// non-deterministic call with one literal and records each statement it saw.
-type literalisingMaterializer struct{ calls []string }
-
-func (m *literalisingMaterializer) Materialize(_ context.Context, sql string) (rewriter.MaterializeOutcome, error) {
-	m.calls = append(m.calls, sql)
-	out := strings.NewReplacer("now()", "'2026-10-09 00:00:00'", "rand()", "42", "generateUUIDv4()", "'00000000-0000-0000-0000-000000000001'").Replace(sql)
-	return rewriter.MaterializeOutcome{SQL: out, Changed: out != sql, Code: pb.MaterializeCode_MaterializeSuccess}, nil
-}
-
-func (*literalisingMaterializer) Close() error { return nil }
 
 // Final review I3 (ruling): the materializer the quickstart enables for the
 // inline VALUES lane rewrites only the statements that lane's classifier
@@ -382,13 +398,11 @@ func TestBuildAgent_ImplicitMaterializerRewritesOnlyInlineValues(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := agentSICfg(t)
-			cfg.Materialize.Enabled, cfg.Materialize.Engine = true, rewriter.EngineNative
+			service := enableMaterializer(t, cfg)
 			// The quickstart's -si-inline-values auto sets both.
 			cfg.Materialize.Optional, cfg.Materialize.Implicit = tc.implicit, tc.implicit
 			cfg.StorageIntegrity.Agent.InlineValues.Enabled = true
-			mat := &literalisingMaterializer{}
-			bs, err := buildAgentWithBuilders(Options{Config: cfg, StorageIntegrityTableSchemas: inMemorySchemas(network.NewInMemoryNetworkState())}, nil,
-				func(*config.Config) (rewriter.Materializer, error) { return mat, nil },
+			bs, err := buildWithEvaluator(housegate.Options{Config: cfg}, Options{TableSchemas: inMemorySchemas(network.NewInMemoryNetworkState())},
 				func(func(context.Context, string) (net.Conn, error), auth.Signer) inlineValuesEvaluator {
 					return &recordingInlineEvaluator{}
 				})
@@ -396,7 +410,7 @@ func TestBuildAgent_ImplicitMaterializerRewritesOnlyInlineValues(t *testing.T) {
 				t.Fatalf("buildAgent: %v", err)
 			}
 			defer bs.teardown()
-			chain := requireProxyServer(t, bs.listeners[0]).Hooks.(*plugin.PluginChain)
+			chain := bs.chains["agent"]
 			var mp *materialize.Plugin
 			for _, p := range chain.QueryPlugins {
 				if p, ok := p.(*materialize.Plugin); ok {
@@ -423,7 +437,7 @@ func TestBuildAgent_ImplicitMaterializerRewritesOnlyInlineValues(t *testing.T) {
 					t.Errorf("%q -> %q, want %q", sql, got, want)
 				}
 			}
-			for _, sql := range mat.calls {
+			for _, sql := range service.statements() {
 				for _, untouched := range tc.untouched {
 					if sql == untouched {
 						t.Errorf("materializer was called for %q", sql)

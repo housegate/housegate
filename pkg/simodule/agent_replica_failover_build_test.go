@@ -1,4 +1,4 @@
-package housegate
+package simodule
 
 import (
 	"context"
@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/housegate/housegate"
 	"github.com/housegate/housegate/pkg/config"
 	"github.com/housegate/housegate/pkg/network"
-	"github.com/housegate/housegate/pkg/proxy"
 )
 
 // TestBuildAgentWiresReplicaFailoverOnlyForAnUnpinnedRPCNetworkState: the
@@ -27,39 +27,39 @@ func TestBuildAgentWiresReplicaFailoverOnlyForAnUnpinnedRPCNetworkState(t *testi
 	if err := os.WriteFile(yamlState, []byte("indexer_infos: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	build := func(t *testing.T, mutate func(*config.Config, *Options)) *proxy.Server {
+	buildAgent := func(t *testing.T, mutate func(*config.Config, *housegate.Options)) *process {
 		t.Helper()
 		cfg := config.Default()
 		cfg.Listen = "127.0.0.1:0"
 		cfg.MetricsListen = ""
 		cfg.Agent.Mode = true
 		cfg.Agent.PrivateKeyHex = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-		opts := Options{Config: &cfg}
+		opts := housegate.Options{Config: &cfg}
 		mutate(&cfg, &opts)
-		bs, err := buildAgent(opts, nil)
+		bs, err := build(opts, Options{})
 		if err != nil {
 			t.Fatalf("buildAgent: %v", err)
 		}
 		t.Cleanup(bs.teardown)
-		return requireProxyServer(t, bs.listeners[0])
+		return bs
 	}
 
-	srv := build(t, func(cfg *config.Config, _ *Options) { cfg.NetworkState.Source = "http://127.0.0.1:9" })
+	srv := buildAgent(t, func(cfg *config.Config, _ *housegate.Options) { cfg.NetworkState.Source = "http://127.0.0.1:9" })
 	requireReplicaFailover(t, srv)
 
-	for name, mutate := range map[string]func(*config.Config, *Options){
-		"pinned upstream": func(cfg *config.Config, _ *Options) {
+	for name, mutate := range map[string]func(*config.Config, *housegate.Options){
+		"pinned upstream": func(cfg *config.Config, _ *housegate.Options) {
 			cfg.Agent.Upstream = "127.0.0.1:9000"
 			cfg.NetworkState.Source = "http://127.0.0.1:9"
 		},
-		"yaml network state": func(cfg *config.Config, _ *Options) { cfg.NetworkState.Source = yamlState },
-		"host-injected in-memory state": func(_ *config.Config, opts *Options) {
+		"yaml network state": func(cfg *config.Config, _ *housegate.Options) { cfg.NetworkState.Source = yamlState },
+		"host-injected in-memory state": func(_ *config.Config, opts *housegate.Options) {
 			opts.NetworkState = network.NewInMemoryNetworkState()
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if srv := build(t, mutate); srv.UpstreamFailover != nil {
-				t.Fatalf("UpstreamFailover = %T, want nil", srv.UpstreamFailover)
+			if srv := buildAgent(t, mutate); srv.agent.UpstreamFailover != nil {
+				t.Fatalf("UpstreamFailover = %T, want nil", srv.agent.UpstreamFailover)
 			}
 		})
 	}
@@ -99,12 +99,12 @@ func TestBuildAgentReplicaFailoverKeepsItsReplicaHosts(t *testing.T) {
 	cfg.Agent.Mode = true
 	cfg.Agent.PrivateKeyHex = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	cfg.NetworkState.Source = source.URL
-	bs, err := buildAgent(Options{Config: &cfg}, nil)
+	bs, err := build(housegate.Options{Config: &cfg}, Options{})
 	if err != nil {
 		t.Fatalf("buildAgent: %v", err)
 	}
 	t.Cleanup(bs.teardown)
-	failover := requireReplicaFailover(t, requireProxyServer(t, bs.listeners[0]))
+	failover := requireReplicaFailover(t, bs)
 
 	const lookups = 3
 	started := time.Now()
@@ -141,16 +141,16 @@ func TestBuildKeepsThePortsOfAnEmbeddingHostRegistry(t *testing.T) {
 	}
 	cfg := agentSIConfig(t)
 	cfg.Agent.Upstream = ""
-	opts := Options{Config: cfg, NetworkState: rpcStateHost{rpc}}
-	env := agentChainEnv(opts, nil, nil, nil, false)
+	opts := housegate.Options{Config: cfg, NetworkState: rpcStateHost{rpc}}
+	env := agentEnv(t, opts)
 	failover, err := buildAgentReplicaFailover(cfg, env)
 	if err != nil || failover == nil {
 		t.Fatalf("replica failover = %v, %v; want one", failover, err)
 	}
-	if _, fromRegistry, err := resolveAgentTableStatuses(opts, opts.NetworkState); err != nil || !fromRegistry {
+	if _, fromRegistry, err := resolveAgentTableStatuses(nil, opts.NetworkState); err != nil || !fromRegistry {
 		t.Fatalf("statuses: fromRegistry=%v err=%v; want the host's own answers", fromRegistry, err)
 	}
-	siOpts, _, err := agentStatementOptions(cfg, opts, env, opts.NetworkState, agentSignerAddress(t, cfg))
+	siOpts, _, err := agentStatementOptions(cfg, Options{}, env, opts.NetworkState, agentSignerAddress(t, cfg))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestBuildKeepsThePortsOfAnEmbeddingHostRegistry(t *testing.T) {
 
 	ns := network.NewInMemoryNetworkState()
 	ns.TableSchemas["shop/orders@1"] = network.TableSchemaInfo{DatabaseId: "shop", TableId: "orders", Version: 1, SchemaHash: "0x1", SchemaJson: "{}"}
-	schemas, err := resolveTableSchemas(Options{Config: cfg}, memoryStateHost{ns}, "storage_integrity.ingress")
+	schemas, err := resolveTableSchemas(nil, memoryStateHost{ns}, "storage_integrity.ingress")
 	if err != nil {
 		t.Fatal(err)
 	}

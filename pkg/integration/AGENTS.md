@@ -24,7 +24,7 @@ pkg/integration/
 | ClickHouse replay materializer | `siintegration/chreplay_test.go` | Docker-bound replay equivalence/fraud tests. |
 
 ## CONVENTIONS
-- A test file belongs in `siintegration` when it imports a storage-integrity package (`tools/importrule/si_packages.txt`) or starts a proxy with `storage_integrity` or `lthash` enabled; every other file stays in `pkg/integration`. Split a file that holds both kinds. The storage promotion probe starts no proxy; it is in `siintegration` because it tests the storage-integrity promotion path.
+- A test file belongs in `siintegration` when it imports a storage-integrity package (`tools/importrule/si_packages.txt`) or starts a proxy with `storage_integrity` or `lthash` enabled; every other file stays in `pkg/integration`. Split a file that holds both kinds. A proxy of `siintegration` gets the storage-integrity module from `withStorageIntegrity(simodule.Options{...})`, exactly once; a proxy of `pkg/integration` runs without it. The storage promotion probe starts no proxy; it is in `siintegration` because it tests the storage-integrity promotion path.
 - A helper both packages use is exported by `testenv`, which must not import a storage-integrity package. A helper only one package uses stays there, unexported.
 - Integration targets are Bazel `manual` and `requires-docker`; `bazel test //...` does not run all of them by default.
 - The ClickHouse image is pinned to `clickhouse/clickhouse-server:25.8` in testenv/CI.

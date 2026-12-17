@@ -16,6 +16,7 @@ import (
 	"github.com/housegate/housegate/pkg/integration/testenv"
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/rewriter"
+	"github.com/housegate/housegate/pkg/simodule"
 )
 
 type siReadStateStub struct {
@@ -85,7 +86,9 @@ func TestStorageIntegrityRead_SafeAndUnsafeLatest(t *testing.T) {
 	}
 	proxy := testenv.StartServerProxy(t, chEnv.Addr,
 		testenv.WithExtraDatabases("db1"),
-		testenv.WithHousegateOptions(func(o *housegate.Options) { o.StorageIntegrityReadState = port }),
+		// An enabled ingress needs a consumer; this test issues no signed
+		// statement, so nothing is ever handed to it.
+		withStorageIntegrity(simodule.Options{ReadState: port, AdmissionConsumer: &capturingConsumer{}}),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			cfg.Rewriter.Engine = "native"
 			cfg.Rewriter.NativeLibraryPath = lib
@@ -101,11 +104,6 @@ func TestStorageIntegrityRead_SafeAndUnsafeLatest(t *testing.T) {
 			cfg.StorageIntegrity.Ingress.NetworkID = "itest-net-read"
 			cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{ingressSigner.Address()}
 		}),
-		func(_ *config.Config, opts *housegate.Options) {
-			// An enabled ingress needs a consumer; this test issues no signed
-			// statement, so nothing is ever handed to it.
-			opts.StorageIntegrityAdmissionConsumer = &capturingConsumer{}
-		},
 	)
 	conn := testenv.OpenConn(t, proxy.Addr)
 	count := func(mode string) (uint64, error) {
@@ -265,7 +263,7 @@ func TestStorageIntegrityRead_CriticalStatementsAreRefused(t *testing.T) {
 	for _, mode := range []string{"observe", "enforce"} {
 		proxy := testenv.StartServerProxy(t, chEnv.Addr,
 			testenv.WithExtraDatabases("db1"),
-			testenv.WithHousegateOptions(func(o *housegate.Options) { o.StorageIntegrityReadState = port }),
+			withStorageIntegrity(simodule.Options{ReadState: port}),
 			testenv.WithConfigMutator(func(cfg *config.Config) {
 				cfg.Rewriter.Engine = "native"
 				cfg.Rewriter.NativeLibraryPath = lib
@@ -398,6 +396,7 @@ func TestStorageIntegrityRead_HeredocCannotHideAReservedName(t *testing.T) {
 		// Options.Signer is the host attestation build.go requires before the
 		// validator will honour SQL_sentio_maintenance (build.go:374-385).
 		func(_ *config.Config, opts *housegate.Options) { opts.Signer = signer },
+		withStorageIntegrity(simodule.Options{}),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			cfg.Rewriter.Engine = "native"
 			cfg.Rewriter.NativeLibraryPath = lib
@@ -500,9 +499,7 @@ func TestStorageIntegrityRead_SessionLevelSetIsRefused(t *testing.T) {
 
 	withSI := testenv.StartServerProxy(t, chEnv.Addr,
 		testenv.WithExtraDatabases("db1"),
-		testenv.WithHousegateOptions(func(o *housegate.Options) {
-			o.StorageIntegrityReadState = &siReadStateStub{parts: map[string][]string{}}
-		}),
+		withStorageIntegrity(simodule.Options{ReadState: &siReadStateStub{parts: map[string][]string{}}}),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			cfg.Rewriter.Engine = "native"
 			cfg.Rewriter.NativeLibraryPath = lib
@@ -512,6 +509,7 @@ func TestStorageIntegrityRead_SessionLevelSetIsRefused(t *testing.T) {
 		}),
 	)
 	withoutSI := testenv.StartServerProxy(t, chEnv.Addr,
+		withStorageIntegrity(simodule.Options{}),
 		testenv.WithExtraDatabases("db1"),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			cfg.Rewriter.Engine = "native"

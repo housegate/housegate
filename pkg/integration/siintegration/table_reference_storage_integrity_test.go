@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	housegate "github.com/housegate/housegate"
 	"github.com/housegate/housegate/pkg/config"
 	"github.com/housegate/housegate/pkg/integration/testenv"
+	"github.com/housegate/housegate/pkg/simodule"
 	"github.com/housegate/housegate/pkg/sitable"
 )
 
@@ -44,7 +44,7 @@ func TestTableReference_StorageIntegrity(t *testing.T) {
 			enabled := true
 			cfg.StorageIntegrity.Enabled = &enabled
 		}),
-		func(_ *config.Config, opts *housegate.Options) { opts.StorageIntegrityTableState = state },
+		withStorageIntegrity(simodule.Options{TableState: state}),
 	)
 	conn := testenv.OpenConn(t, proxy.Addr)
 	for _, q := range []string{

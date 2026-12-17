@@ -23,6 +23,7 @@ import (
 	"github.com/housegate/housegate/pkg/replay/nativepayload"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/siauth"
+	"github.com/housegate/housegate/pkg/simodule"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 	pb "github.com/housegate/rewriter-proto/gen/pb"
 )
@@ -120,7 +121,7 @@ func startSIAgentPair(t *testing.T, networkID string) (*testenv.TestProxy, *capt
 // (spec 2026-10-09 D15).
 type siAgentPairOptions struct {
 	// ClientLanes makes both proxies report client lanes active on the
-	// network (housegate.Options.StorageIntegrityClientLanes). The agent has
+	// network (simodule.Options.ClientLanes). The agent has
 	// no RPC discovery here, so that port is what it reads.
 	ClientLanes bool
 	// AgentStateDir replaces the agent's fresh state_dir when non-empty.
@@ -155,12 +156,7 @@ func startSIAgentPairWith(t *testing.T, networkID string, o siAgentPairOptions) 
 			cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{signer.Address()}
 			cfg.StorageIntegrity.Ingress.NetworkID = networkID
 		}),
-		func(_ *config.Config, opts *housegate.Options) {
-			opts.StorageIntegrityAdmissionConsumer = consumer
-		},
-	}
-	if o.ClientLanes {
-		opts = append(opts, withClientLanes())
+		withStorageIntegrity(simodule.Options{AdmissionConsumer: consumer, ClientLanes: clientLanesPort(o.ClientLanes)}),
 	}
 	server = testenv.StartServerProxy(t, chEnv.Addr, opts...)
 	stateDir := o.AgentStateDir
@@ -171,18 +167,21 @@ func startSIAgentPairWith(t *testing.T, networkID string, o siAgentPairOptions) 
 	return agent, server, consumer
 }
 
-// withClientLanes reports client lanes active on the proxy's network.
-func withClientLanes() testenv.ProxyOption {
-	return func(_ *config.Config, opts *housegate.Options) {
-		opts.StorageIntegrityClientLanes = func() bool { return true }
+// clientLanesPort reports client lanes active on the proxy's network, or is no
+// port at all.
+func clientLanesPort(active bool) func() bool {
+	if !active {
+		return nil
 	}
+	return func() bool { return true }
 }
 
 // startSIAgent starts one signing agent with testenv.AuthTestKey1 against serverAddr.
 func startSIAgent(t *testing.T, serverAddr, networkID, stateDir, lanes string, clientLanes bool) *testenv.TestProxy {
 	t.Helper()
-	opts := []testenv.ProxyOption{
+	return testenv.StartAgentProxy(t, testenv.AuthTestKey1, serverAddr,
 		withDeclaredSchema(t, networkID),
+		withStorageIntegrity(simodule.Options{ClientLanes: clientLanesPort(clientLanes)}),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			cfg.StorageIntegrity.Agent.Enabled = true
 			cfg.StorageIntegrity.Agent.NetworkID = networkID
@@ -190,11 +189,7 @@ func startSIAgent(t *testing.T, serverAddr, networkID, stateDir, lanes string, c
 			cfg.StorageIntegrity.Agent.RequireNetworkState = false
 			cfg.StorageIntegrity.Agent.Lanes = lanes
 		}),
-	}
-	if clientLanes {
-		opts = append(opts, withClientLanes())
-	}
-	return testenv.StartAgentProxy(t, testenv.AuthTestKey1, serverAddr, opts...)
+	)
 }
 
 // startSecondAgent starts another agent with the same key and the identical

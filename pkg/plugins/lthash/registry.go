@@ -22,7 +22,7 @@ type Registry struct {
 	tables map[string]*TableDigest
 }
 
-// DefaultRegistry is the registry build.go wires when the plugin is
+// DefaultRegistry is the registry pkg/simodule wires when the plugin is
 // enabled via config; tests read it back for verification.
 var DefaultRegistry = NewRegistry()
 
