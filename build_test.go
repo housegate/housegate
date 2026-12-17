@@ -162,23 +162,54 @@ type buildFakeReadState struct{}
 
 func (buildFakeReadState) PromotedUnsafeParts(string) ([]string, error) { return nil, nil }
 
+// buildRecordingReadState records the table ids it is asked for.
+type buildRecordingReadState struct{ calls []string }
+
+func (r *buildRecordingReadState) PromotedUnsafeParts(tableID string) ([]string, error) {
+	r.calls = append(r.calls, tableID)
+	return nil, nil
+}
+
 func TestStorageIntegrityRewriterOptions_CarriesTheTableState(t *testing.T) {
 	cfg := minimalServerCfg(t)
 	cfg.StorageIntegrity.Tables = []string{"tenant.events", "db1.t"}
 	cfg.StorageIntegrity.Read.DefaultMode = "unsafe_latest"
 	cfg.StorageIntegrity.Ingress.Enabled = false
-	rs := &buildFakeReadState{}
+	rs := &buildRecordingReadState{}
 	state := sitable.NewStatic(cfg.StorageIntegrity.Tables, nil, "")
 
 	got := storageIntegrityRewriterOptions(cfg, rs, state)
-	if !got.Enabled || got.TableState != state {
-		t.Fatalf("opts = %+v, want enabled over the given state", got)
+	if !got.Enabled || got.Args == nil {
+		t.Fatalf("opts = %+v, want enabled with an args source", got)
 	}
-	if got.DefaultReadMode != rewriter.ReadModeUnsafeLatest || got.ReadState != rs || got.InsertLaneEnabled {
+	if got.DefaultReadMode != rewriter.ReadModeUnsafeLatest || got.InsertLaneEnabled {
 		t.Fatalf("opts = %+v", got)
 	}
-	if storageIntegrityRewriterOptions(cfg, rs, nil).Enabled {
+	// The source reads the given state and the given read-state port.
+	pass, err := got.Args.Begin(context.Background(), "SELECT 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := pass.First(got.DefaultReadMode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tables := block.GetTables(); len(tables) != 2 || tables["tenant.events"] == nil || tables["db1.t"] == nil {
+		t.Fatalf("block tables = %v, want the two tables of the given state", tables)
+	}
+	if _, err := pass.Second(got.DefaultReadMode, []string{"db1.t"}); err != nil || len(rs.calls) != 1 || rs.calls[0] != "db1.t" {
+		t.Fatalf("read-state port calls = %v, err = %v; want the given port asked for db1.t", rs.calls, err)
+	}
+	disabled := storageIntegrityRewriterOptions(cfg, rs, nil)
+	if disabled.Enabled {
 		t.Fatal("no table state means storage integrity is disabled")
+	}
+	pass, err = disabled.Args.Begin(context.Background(), "SELECT 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if block, err := pass.First(rewriter.ReadModeSafe); block != nil || err != nil {
+		t.Fatalf("disabled block = %v, %v; want none", block, err)
 	}
 
 	cfg.StorageIntegrity.Ingress.Enabled = true
@@ -314,7 +345,7 @@ func TestBuildServer_UnsafeLatestDefaultRequiresReadState(t *testing.T) {
 	if rewritePlugin == nil {
 		t.Fatal("configured SI surface did not wire rewrite plugin")
 	}
-	if rewritePlugin.FailOpenOnUnavailable || !rewritePlugin.RejectUndecodableQuery() || rewritePlugin.RequiredStorageIntegrityContractVersion != rewriter.StorageIntegrityContractV2 || rewritePlugin.TableState == nil {
+	if rewritePlugin.FailOpenOnUnavailable || !rewritePlugin.RejectUndecodableQuery() || rewritePlugin.RequiredStorageIntegrityContractVersion != rewriter.StorageIntegrityContractV2 || rewritePlugin.Extension == nil {
 		t.Fatalf("SI rewrite plugin safety fields = fail_open_on_unavailable:%v contract:%s",
 			rewritePlugin.FailOpenOnUnavailable, rewritePlugin.RequiredStorageIntegrityContractVersion)
 	}

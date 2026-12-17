@@ -50,7 +50,7 @@ func NewMaterializer(opts Options, poolSize int, profileID string) (Materializer
 }
 
 type sentioMaterializer struct {
-	be        backend
+	be        Backend
 	poolSize  int
 	profileID string
 	// timeout, when > 0, bounds each Materialize call with a per-call

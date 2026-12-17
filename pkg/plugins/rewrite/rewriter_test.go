@@ -17,8 +17,6 @@ import (
 	"github.com/housegate/housegate/pkg/log"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/rewriter"
-	"github.com/housegate/housegate/pkg/sitable"
-	"github.com/housegate/housegate/pkg/sitable/querysnapshot"
 )
 
 func TestPlugin_RunOnForward_False(t *testing.T) {
@@ -84,6 +82,7 @@ type fakeRewriter struct {
 	errMsgCalls                     int
 	errMsgOut                       *string
 	errMsgErr                       error
+	lastErrMsg                      string
 	lastCtx                         context.Context
 	lastEffectiveAccount            string
 	storageIntegrityContractVersion pb.StorageIntegrityContractVersion
@@ -101,6 +100,7 @@ func (f *fakeRewriter) Rewrite(ctx context.Context, _, effectiveAccount string) 
 
 func (f *fakeRewriter) RewriteErrorMessage(_ context.Context, message string) (string, error) {
 	f.errMsgCalls++
+	f.lastErrMsg = message
 	if f.errMsgErr != nil {
 		return message, f.errMsgErr
 	}
@@ -451,86 +451,192 @@ func TestOnQuery_AcknowledgedCustomRewriterAllowsNormalQuery(t *testing.T) {
 	}
 }
 
-func TestOnException_ScrubsStorageIntegrityNames(t *testing.T) {
-	rw := &fakeRewriter{out: "REWRITTEN-SQL"}
-	p := &Plugin{
-		Factory:    &fakeFactory{rw: rw},
-		TableState: sitable.NewStatic([]string{"db1.t"}, nil, "net"),
-	}
-	sess := newSessionForTest(t, 48)
-
-	exc := &chproto.Exception{Message: "Unknown identifier _hg_row_id in table hg_safe.db1__t"}
-	if err := p.OnException(context.Background(), sess, exc); err != nil {
-		t.Fatalf("OnException: %v", err)
-	}
-	if strings.Contains(exc.Message, "hg_safe") || strings.Contains(exc.Message, "_hg_row_id") {
-		t.Fatalf("protocol-owned names leaked to the client: %q", exc.Message)
-	}
-	if !strings.Contains(exc.Message, "db1.t") {
-		t.Fatalf("the logical name must survive scrubbing: %q", exc.Message)
-	}
+// recordingExtension is a QueryExtension that records every call and scrubs
+// with a fixed replacement.
+type recordingExtension struct {
+	beginQueries []*plugin.QueryContext
+	// beginRewriteCalls is the rewriter's call count seen by each BeginQuery.
+	beginRewriteCalls []int
+	rw                *fakeRewriter
+	scrubbed          []string
+	closed            []int64
 }
 
-func TestOnQuery_TakesOneSnapshotIntoContextAndQueryContext(t *testing.T) {
-	fake := sitable.NewFake(sitable.Ordinary, sitable.Table{ID: "db1.t", Status: sitable.Active})
-	rw := &fakeRewriter{out: "SELECT 1", storageIntegrityContractVersion: rewriter.StorageIntegrityContractV2}
-	p := &Plugin{Factory: &fakeFactory{rw: rw}, TableState: fake}
-	sess := newSessionForTest(t, 50)
-	qctx := &plugin.QueryContext{Session: sess, OriginalSQL: "SELECT a FROM db1.t", Query: &chproto.Query{Body: "SELECT a FROM db1.t"}}
-	if err := p.OnQuery(context.Background(), qctx); err != nil {
-		t.Fatal(err)
+type extensionCtxKey struct{}
+
+func (e *recordingExtension) BeginQuery(ctx context.Context, qctx *plugin.QueryContext) context.Context {
+	e.beginQueries = append(e.beginQueries, qctx)
+	if e.rw != nil {
+		e.beginRewriteCalls = append(e.beginRewriteCalls, e.rw.rewriteCalls)
 	}
-	querySnap := querysnapshot.From(qctx)
-	if querySnap == nil || querySnap.Version() != 1 {
-		t.Fatalf("the query's table snapshot = %v, want version 1", querySnap)
-	}
-	ctxSnap, ok := rewriter.TableSnapshotFromContext(rw.lastCtx)
-	if !ok || ctxSnap != querySnap {
-		t.Fatal("the rewriter must receive the same snapshot the query context carries")
-	}
+	return context.WithValue(ctx, extensionCtxKey{}, len(e.beginQueries))
 }
 
-func TestOnQuery_DisabledTakesNoSnapshot(t *testing.T) {
+func (e *recordingExtension) ScrubException(_ chsession.Session, message string) string {
+	e.scrubbed = append(e.scrubbed, message)
+	return strings.ReplaceAll(message, "hg_safe.db1__t", "db1.t")
+}
+
+func (e *recordingExtension) SessionClosed(sess chsession.Session) {
+	e.closed = append(e.closed, sess.ID())
+}
+
+// TestOnQuery_ExtensionRunsBeforeMaintenanceBypass: the extension sees every
+// query the plugin sees, before the maintenance and platform-operator bypass
+// returns and before the rewriter runs, and the context it returns is the one
+// the rewriter is called with.
+func TestOnQuery_ExtensionRunsBeforeMaintenanceBypass(t *testing.T) {
+	for name, setup := range map[string]func(chsession.Session){
+		"maintenance":       func(s chsession.Session) { s.State().SetMaintenance(true) },
+		"platform operator": func(s chsession.Session) { s.State().SetPlatformOperator(true) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			rw := &fakeRewriter{out: "REWRITTEN-SQL"}
+			ext := &recordingExtension{rw: rw}
+			p := &Plugin{Factory: &fakeFactory{rw: rw}, Extension: ext}
+			sess := newSessionForTest(t, 60)
+			setup(sess)
+			qctx := &plugin.QueryContext{Session: sess, OriginalSQL: "DROP TABLE phys.x", Query: &chproto.Query{Body: "DROP TABLE phys.x"}}
+			if err := p.OnQuery(context.Background(), qctx); err != nil {
+				t.Fatal(err)
+			}
+			if len(ext.beginQueries) != 1 || ext.beginQueries[0] != qctx {
+				t.Fatalf("BeginQuery calls = %v, want one with the query's context", ext.beginQueries)
+			}
+			if rw.rewriteCalls != 0 || qctx.RewrittenSQL != "DROP TABLE phys.x" {
+				t.Fatalf("rewrite calls = %d, RewrittenSQL = %q; want the bypass", rw.rewriteCalls, qctx.RewrittenSQL)
+			}
+		})
+	}
+
+	t.Run("ordinary", func(t *testing.T) {
+		rw := &fakeRewriter{out: "REWRITTEN-SQL"}
+		ext := &recordingExtension{rw: rw}
+		p := &Plugin{Factory: &fakeFactory{rw: rw}, Extension: ext}
+		qctx := &plugin.QueryContext{Session: newSessionForTest(t, 61), OriginalSQL: "SELECT 1", Query: &chproto.Query{Body: "SELECT 1"}}
+		if err := p.OnQuery(context.Background(), qctx); err != nil {
+			t.Fatal(err)
+		}
+		if len(ext.beginQueries) != 1 || ext.beginQueries[0] != qctx || ext.beginRewriteCalls[0] != 0 {
+			t.Fatalf("BeginQuery calls = %v after %v rewrites, want one before the rewriter ran", ext.beginQueries, ext.beginRewriteCalls)
+		}
+		if rw.rewriteCalls != 1 || rw.lastCtx.Value(extensionCtxKey{}) != 1 {
+			t.Fatalf("rewrite calls = %d, context value = %v; want the rewriter called with the extension's context", rw.rewriteCalls, rw.lastCtx.Value(extensionCtxKey{}))
+		}
+	})
+
+	t.Run("a query without a session", func(t *testing.T) {
+		ext := &recordingExtension{}
+		p := &Plugin{Extension: ext}
+		qctx := &plugin.QueryContext{OriginalSQL: "SELECT 1"}
+		if err := p.OnQuery(context.Background(), qctx); err != nil {
+			t.Fatal(err)
+		}
+		if len(ext.beginQueries) != 1 {
+			t.Fatalf("BeginQuery calls = %d, want 1", len(ext.beginQueries))
+		}
+	})
+}
+
+// TestOnException_ScrubsBeforeReverseMap: the extension scrubs the upstream
+// text first. Without an active rewrite the scrubbed text is what the client
+// gets; with one, the scrubbed text is what the rewriter is asked to map back,
+// and a failed mapping withholds it.
+func TestOnException_ScrubsBeforeReverseMap(t *testing.T) {
+	const upstream = "Table hg_safe.db1__t does not exist"
+	const scrubbed = "Table db1.t does not exist"
+
+	t.Run("no active rewrite", func(t *testing.T) {
+		rw := &fakeRewriter{}
+		ext := &recordingExtension{}
+		p := &Plugin{Factory: &fakeFactory{rw: rw}, Extension: ext}
+		exc := &chproto.Exception{Message: upstream}
+		if err := p.OnException(context.Background(), newSessionForTest(t, 62), exc); err != nil {
+			t.Fatal(err)
+		}
+		if exc.Message != scrubbed || rw.errMsgCalls != 0 || len(ext.scrubbed) != 1 || ext.scrubbed[0] != upstream {
+			t.Fatalf("message = %q, reverse-map calls = %d, scrub inputs = %v; want the scrubbed text and no reverse-map", exc.Message, rw.errMsgCalls, ext.scrubbed)
+		}
+	})
+
+	t.Run("active rewrite", func(t *testing.T) {
+		mapped := "mapped back"
+		rw := &fakeRewriter{errMsgOut: &mapped}
+		ext := &recordingExtension{}
+		p := &Plugin{Factory: &fakeFactory{rw: rw}, Extension: ext}
+		sess := newSessionForTest(t, 63)
+		sess.State().MarkActiveRewrite(nil)
+		exc := &chproto.Exception{Message: upstream}
+		if err := p.OnException(context.Background(), sess, exc); err != nil {
+			t.Fatal(err)
+		}
+		if rw.errMsgCalls != 1 || rw.lastErrMsg != scrubbed {
+			t.Fatalf("reverse-map calls = %d with %q, want one with the scrubbed text", rw.errMsgCalls, rw.lastErrMsg)
+		}
+		if exc.Message != mapped {
+			t.Fatalf("message = %q, want the reverse-mapped text", exc.Message)
+		}
+	})
+
+	t.Run("active rewrite, reverse-map fails", func(t *testing.T) {
+		rw := &fakeRewriter{errMsgErr: errors.New("rewriter down")}
+		ext := &recordingExtension{}
+		p := &Plugin{Factory: &fakeFactory{rw: rw}, Extension: ext}
+		sess := newSessionForTest(t, 64)
+		sess.State().MarkActiveRewrite(nil)
+		exc := &chproto.Exception{Message: upstream}
+		if err := p.OnException(context.Background(), sess, exc); err != nil {
+			t.Fatal(err)
+		}
+		if len(ext.scrubbed) != 1 || rw.lastErrMsg != scrubbed || exc.Message != WithheldExceptionMessage {
+			t.Fatalf("scrub inputs = %v, reverse-map input = %q, message = %q; want the text scrubbed, then withheld", ext.scrubbed, rw.lastErrMsg, exc.Message)
+		}
+	})
+
+	t.Run("no extension", func(t *testing.T) {
+		p := &Plugin{Factory: &fakeFactory{rw: &fakeRewriter{}}}
+		exc := &chproto.Exception{Message: upstream}
+		if err := p.OnException(context.Background(), newSessionForTest(t, 65), exc); err != nil {
+			t.Fatal(err)
+		}
+		if exc.Message != upstream {
+			t.Fatalf("message = %q, want it unchanged without an extension", exc.Message)
+		}
+	})
+}
+
+// TestOnClose_NotifiesExtension: closing or disconnecting a session tells the
+// extension, before the session's rewriter is closed, and a plugin without an
+// extension still evicts its rewriter.
+func TestOnClose_NotifiesExtension(t *testing.T) {
 	rw := &fakeRewriter{out: "SELECT 1"}
-	p := &Plugin{Factory: &fakeFactory{rw: rw}}
-	qctx := &plugin.QueryContext{Session: newSessionForTest(t, 51), OriginalSQL: "SELECT 1", Query: &chproto.Query{Body: "SELECT 1"}}
+	ext := &recordingExtension{}
+	p := &Plugin{Factory: &fakeFactory{rw: rw}, Extension: ext}
+	sess := newSessionForTest(t, 66)
+	qctx := &plugin.QueryContext{Session: sess, OriginalSQL: "SELECT 2", Query: &chproto.Query{Body: "SELECT 2"}}
 	if err := p.OnQuery(context.Background(), qctx); err != nil {
 		t.Fatal(err)
-	}
-	if querysnapshot.From(qctx) != nil {
-		t.Fatal("a disabled deployment must not take a snapshot")
-	}
-	if _, ok := rewriter.TableSnapshotFromContext(rw.lastCtx); ok {
-		t.Fatal("a disabled deployment must not attach a snapshot to the rewriter context")
-	}
-}
-
-// TestOnException_ScrubsWithTheSessionsQuerySnapshot pins that the scrubber
-// follows the snapshot the failing query ran under, not a later version.
-func TestOnException_ScrubsWithTheSessionsQuerySnapshot(t *testing.T) {
-	fake := sitable.NewFake(sitable.Ordinary, sitable.Table{ID: "db1.t", Status: sitable.Active})
-	rw := &fakeRewriter{out: "SELECT 1", storageIntegrityContractVersion: rewriter.StorageIntegrityContractV2}
-	p := &Plugin{Factory: &fakeFactory{rw: rw}, TableState: fake}
-	sess := newSessionForTest(t, 52)
-	qctx := &plugin.QueryContext{Session: sess, OriginalSQL: "SELECT a FROM db1.t", Query: &chproto.Query{Body: "SELECT a FROM db1.t"}}
-	if err := p.OnQuery(context.Background(), qctx); err != nil {
-		t.Fatal(err)
-	}
-	fake.Set() // db1.t leaves the Active set while the query runs
-	exc := &chproto.Exception{Message: "Table hg_safe.db1__t does not exist"}
-	if err := p.OnException(context.Background(), sess, exc); err != nil {
-		t.Fatal(err)
-	}
-	if exc.Message != "Table db1.t does not exist" {
-		t.Fatalf("scrubbed = %q, want the query snapshot's logical name", exc.Message)
 	}
 	p.OnClose(sess)
-	exc = &chproto.Exception{Message: "Table hg_safe.db1__t does not exist"}
-	if err := p.OnException(context.Background(), sess, exc); err != nil {
+	if len(ext.closed) != 1 || ext.closed[0] != 66 {
+		t.Fatalf("SessionClosed calls = %v, want one for session 66", ext.closed)
+	}
+	if _, cached := p.rewriters.Load(sess.ID()); cached {
+		t.Fatal("OnClose must evict the session's rewriter")
+	}
+	p.OnDisconnect(sess)
+	if len(ext.closed) != 2 || ext.closed[1] != 66 {
+		t.Fatalf("SessionClosed calls = %v, want OnDisconnect to notify too", ext.closed)
+	}
+
+	bare := &Plugin{Factory: &fakeFactory{rw: rw}}
+	other := newSessionForTest(t, 67)
+	if err := bare.OnQuery(context.Background(), &plugin.QueryContext{Session: other, OriginalSQL: "SELECT 2", Query: &chproto.Query{Body: "SELECT 2"}}); err != nil {
 		t.Fatal(err)
 	}
-	if exc.Message != "Table <storage-integrity>.db1__t does not exist" {
-		t.Fatalf("after close the current snapshot applies and still redacts the database, got %q", exc.Message)
+	bare.OnClose(other)
+	if _, cached := bare.rewriters.Load(other.ID()); cached {
+		t.Fatal("a plugin without an extension must still evict the rewriter")
 	}
 }
 

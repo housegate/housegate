@@ -1,0 +1,54 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "sirewrite",
+    srcs = [
+        "args.go",
+        "query_extension.go",
+        "scrubber.go",
+        "snapshot_ctx.go",
+    ],
+    importpath = "github.com/housegate/housegate/pkg/sirewrite",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pkg/chsession",
+        "//pkg/plugin",
+        "//pkg/plugins/rewrite",
+        "//pkg/rewriter",
+        "//pkg/sitable",
+        "//pkg/sitable/querysnapshot",
+        "//pkg/sqlsurface",
+        "@com_github_housegate_rewriter_proto//gen/pb",
+    ],
+)
+
+go_test(
+    name = "sirewrite_test",
+    srcs = [
+        "fakes_test.go",
+        "query_extension_test.go",
+        "read_mode_key_test.go",
+        "replica_parity_test.go",
+        "request_reference_test.go",
+        "storage_integrity_test.go",
+        "table_state_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":sirewrite"],
+    deps = [
+        "//pkg/chproto",
+        "//pkg/chsession",
+        "//pkg/ffifetch/ffitest",
+        "//pkg/network",
+        "//pkg/plugin",
+        "//pkg/plugins/rewrite",
+        "//pkg/registry",
+        "//pkg/rewriter",
+        "//pkg/sitable",
+        "//pkg/sitable/querysnapshot",
+        "//pkg/storageintegrity",
+        "@com_github_housegate_rewriter_proto//gen/pb",
+        "@org_golang_google_protobuf//encoding/prototext",
+        "@org_golang_google_protobuf//proto",
+    ],
+)

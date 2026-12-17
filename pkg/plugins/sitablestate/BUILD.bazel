@@ -32,6 +32,7 @@ go_test(
         "//pkg/plugin",
         "//pkg/plugins/rewrite",
         "//pkg/rewriter",
+        "//pkg/sirewrite",
         "//pkg/sitable",
         "//pkg/sitable/querysnapshot",
         "//pkg/sqlmeta",

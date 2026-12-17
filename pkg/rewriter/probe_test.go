@@ -34,7 +34,7 @@ func (b *scriptedProbeBackend) Rewrite(ctx context.Context, req *pb.RewriteSQLRe
 func TestProbeStorageIntegrityBuild(t *testing.T) {
 	t.Run("correct build passes", func(t *testing.T) {
 		be := &scriptedProbeBackend{responses: conformingProbeResponses()}
-		f := newSIFactory(be, nil, true)
+		f := newSIFactory(be, true)
 		if err := f.ProbeStorageIntegrityBuild(context.Background()); err != nil {
 			t.Fatalf("probe: %v", err)
 		}
@@ -90,7 +90,7 @@ func TestProbeStorageIntegrityBuild(t *testing.T) {
 			SqlAfterRewrite: "SELECT * FROM merge('hg_safe', 'db1__t')",
 		})
 		be := &scriptedProbeBackend{responses: responses}
-		err := newSIFactory(be, nil, true).ProbeStorageIntegrityBuild(context.Background())
+		err := newSIFactory(be, true).ProbeStorageIntegrityBuild(context.Background())
 		if err == nil {
 			t.Fatal("a build that forwards a tagged heredoc into hg_safe must fail the probe")
 		}
@@ -112,7 +112,7 @@ func TestProbeStorageIntegrityBuild(t *testing.T) {
 		for _, resp := range responses {
 			resp.StorageIntegrityContractVersion = StorageIntegrityContractV1
 		}
-		err := newSIFactory(&scriptedProbeBackend{responses: responses}, nil, true).ProbeStorageIntegrityBuild(context.Background())
+		err := newSIFactory(&scriptedProbeBackend{responses: responses}, true).ProbeStorageIntegrityBuild(context.Background())
 		if err == nil || !strings.Contains(err.Error(), "probe=describe-fingerprint") || !strings.Contains(err.Error(), "acknowledgement") {
 			t.Fatalf("err = %v, want the first probe refused on its V1 acknowledgement", err)
 		}
@@ -125,7 +125,7 @@ func TestProbeStorageIntegrityBuild(t *testing.T) {
 			SqlAfterRewrite: "DROP TABLE db1.t",
 			Message:         "storage-integrity table db1.t is append-only: only INSERT and SELECT are accepted, and UPDATE, DELETE, ALTER, TRUNCATE and other statements on it are refused",
 		})
-		err := newSIFactory(&scriptedProbeBackend{responses: responses}, nil, true).ProbeStorageIntegrityBuild(context.Background())
+		err := newSIFactory(&scriptedProbeBackend{responses: responses}, true).ProbeStorageIntegrityBuild(context.Background())
 		if err == nil || !strings.Contains(err.Error(), "probe=v2-si-drop-ordinary-physical") {
 			t.Fatalf("err = %v, want the V2 DROP probe named", err)
 		}
@@ -141,7 +141,7 @@ func TestProbeStorageIntegrityBuild(t *testing.T) {
 			SqlAfterRewrite: "SELECT * FROM hg_safe.db1__t",
 			Message:         "success",
 		})
-		err := newSIFactory(&scriptedProbeBackend{responses: responses}, nil, true).ProbeStorageIntegrityBuild(context.Background())
+		err := newSIFactory(&scriptedProbeBackend{responses: responses}, true).ProbeStorageIntegrityBuild(context.Background())
 		if err == nil || !strings.Contains(err.Error(), "probe=v2-empty-map-reserved-database") {
 			t.Fatalf("err = %v, want the reserved-database probe named", err)
 		}
@@ -152,11 +152,11 @@ func TestProbeStorageIntegrityBuild(t *testing.T) {
 	t.Run("DROP fingerprint follows the engine", func(t *testing.T) {
 		responses := conformingProbeResponses()
 		responses["DROP TABLE db1.t"].SqlAfterRewrite = StorageIntegrityProbeDropExpectedSQLNative
-		grpc := newSIFactory(&scriptedProbeBackend{responses: responses}, nil, true)
+		grpc := newSIFactory(&scriptedProbeBackend{responses: responses}, true)
 		if err := grpc.ProbeStorageIntegrityBuild(context.Background()); err == nil || !strings.Contains(err.Error(), "probe=v2-si-drop-ordinary-physical") {
 			t.Fatalf("grpc engine given the native spelling: err = %v, want the DROP probe refused", err)
 		}
-		native := newSIFactory(&scriptedProbeBackend{responses: responses}, nil, true)
+		native := newSIFactory(&scriptedProbeBackend{responses: responses}, true)
 		native.options.Engine = EngineNative
 		if err := native.ProbeStorageIntegrityBuild(context.Background()); err != nil {
 			t.Fatalf("native engine given the native spelling: %v", err)
@@ -169,7 +169,7 @@ func TestProbeStorageIntegrityBuild(t *testing.T) {
 			Code:            pb.RewriteCode_Success,
 			SqlAfterRewrite: "SYSTEM RELOAD CONFIG",
 		})
-		err := newSIFactory(&scriptedProbeBackend{responses: responses}, nil, true).ProbeStorageIntegrityBuild(context.Background())
+		err := newSIFactory(&scriptedProbeBackend{responses: responses}, true).ProbeStorageIntegrityBuild(context.Background())
 		if err == nil || !strings.Contains(err.Error(), "probe=v2-empty-map-catch-all") {
 			t.Fatalf("err = %v, want the empty-map catch-all probe named", err)
 		}
@@ -183,7 +183,7 @@ func TestProbeStorageIntegrityBuild(t *testing.T) {
 				"codec_expression, ttl_expression FROM system.columns WHERE database = 'hg_safe' " +
 				"AND table = 'db1__t' AND name != '_hg_row_id' ORDER BY position",
 		})}
-		err := newSIFactory(be, nil, true).ProbeStorageIntegrityBuild(context.Background())
+		err := newSIFactory(be, true).ProbeStorageIntegrityBuild(context.Background())
 		if err == nil || !strings.Contains(err.Error(), "storage-integrity engine probe") {
 			t.Fatalf("err = %v, want a build-probe refusal", err)
 		}
@@ -192,7 +192,7 @@ func TestProbeStorageIntegrityBuild(t *testing.T) {
 	t.Run("missing acknowledgement is refused", func(t *testing.T) {
 		be := &fakeBackend{resp: &pb.RewriteSQLResponse{
 			Code: pb.RewriteCode_Success, SqlAfterRewrite: StorageIntegrityProbeExpectedSQL}}
-		err := newSIFactory(be, nil, true).ProbeStorageIntegrityBuild(context.Background())
+		err := newSIFactory(be, true).ProbeStorageIntegrityBuild(context.Background())
 		if err == nil || !strings.Contains(err.Error(), "acknowledgement") {
 			t.Fatalf("err = %v, want an acknowledgement refusal", err)
 		}
@@ -201,7 +201,7 @@ func TestProbeStorageIntegrityBuild(t *testing.T) {
 	t.Run("rejected probe is refused", func(t *testing.T) {
 		be := &fakeBackend{resp: acknowledgedSIResponse(&pb.RewriteSQLResponse{
 			Code: pb.RewriteCode_UnsupportedStatement, Message: "nope"})}
-		err := newSIFactory(be, nil, true).ProbeStorageIntegrityBuild(context.Background())
+		err := newSIFactory(be, true).ProbeStorageIntegrityBuild(context.Background())
 		if err == nil || !strings.Contains(err.Error(), "UnsupportedStatement") {
 			t.Fatalf("err = %v, want a rejected-probe refusal", err)
 		}
@@ -254,7 +254,7 @@ func TestProbeStorageIntegrityBuildRefusesIncompleteSpecIBehavior(t *testing.T) 
 			responses := conformingProbeResponses()
 			tc.mutate(responses[tc.probeSQL])
 			be := &scriptedProbeBackend{responses: responses}
-			err := newSIFactory(be, nil, true).ProbeStorageIntegrityBuild(context.Background())
+			err := newSIFactory(be, true).ProbeStorageIntegrityBuild(context.Background())
 			if err == nil {
 				t.Fatal("probe passed an incomplete Spec I backend")
 			}

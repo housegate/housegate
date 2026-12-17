@@ -44,14 +44,36 @@ import (
 	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/rewriter"
-	"github.com/housegate/housegate/pkg/sitable"
-	"github.com/housegate/housegate/pkg/sitable/querysnapshot"
 )
 
 // Observer is the narrow metrics surface this plugin depends on.
 // *proxy.MetricsObserver satisfies it.
 type Observer interface {
 	Rewritten(duration float64)
+}
+
+// QueryExtension is a port for work that belongs to every query the rewrite
+// plugin sees and to the Exception text it hands back, but not to the rewrite
+// itself. The plugin owns the port; the storage-integrity package implements
+// it (one table snapshot per query, scrubbing of protocol-owned names), so
+// this package imports no storage-integrity package (internal design doc
+// 2026-12-16-repo-consolidation). The plugin's chain filters apply to
+// BeginQuery and ScrubException: neither runs on a session the chain skips the
+// plugin for (peer-trusted, routed, origin-side forwarding).
+type QueryExtension interface {
+	// BeginQuery runs first in OnQuery, before the maintenance and
+	// platform-operator bypass and before the rewriter, and returns the
+	// context the rest of OnQuery, the rewriter included, runs with.
+	// qctx.Session may be nil.
+	BeginQuery(ctx context.Context, qctx *plugin.QueryContext) context.Context
+	// ScrubException runs first in OnException, on every upstream Exception
+	// the plugin sees, whether or not the session has an active rewrite. It
+	// returns the text to continue with: the text the client gets, or the
+	// text the rewriter is asked to map back.
+	ScrubException(sess chsession.Session, message string) string
+	// SessionClosed runs when the plugin evicts a session, on OnClose and on
+	// OnDisconnect, so it can be called more than once for a session.
+	SessionClosed(sess chsession.Session)
 }
 
 // Plugin is the unified rewriter plugin. It satisfies HelloPlugin,
@@ -87,21 +109,15 @@ type Plugin struct {
 	// echo gate for every Rewriter implementation, including custom factories.
 	RequiredStorageIntegrityContractVersion pb.StorageIntegrityContractVersion
 
-	// TableState is the storage-integrity table-state port. Non-nil exactly
-	// when storage_integrity.enabled: OnQuery then takes one snapshot per
-	// query and attaches it to the query (querysnapshot.Attach) and to the
-	// rewriter context, and OnException scrubs protocol-owned names with the
-	// scrubber of the session's last snapshot.
-	TableState sitable.TableState
+	// Extension is optional. buildServer sets the storage-integrity extension
+	// exactly when storage_integrity.enabled: OnQuery then takes one table
+	// snapshot per query, and OnException scrubs protocol-owned names from
+	// upstream Exception text. Nil does neither.
+	Extension QueryExtension
 
 	// rewriters caches one Rewriter per session id (int64). Lifetime
 	// is OnQuery-first-touch through OnClose.
 	rewriters sync.Map // map[int64]rewriter.Rewriter
-
-	// snapshots keeps each session's last query snapshot for OnException.
-	snapshots sync.Map // map[int64]sitable.Snapshot
-
-	scrubbers rewriter.StorageIntegrityScrubberCache
 }
 
 // OnHello mirrors hello.Database into SessionState.Database when
@@ -141,15 +157,11 @@ func (p *Plugin) rewriterFor(sess chsession.Session) rewriter.Rewriter {
 // OnQuery routes the query through the rewriter. Every error fails closed,
 // except a *rewriter.UnavailableError under FailOpenOnUnavailable.
 func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error {
-	if p.TableState != nil {
-		// Spec 2026-09-24 H1: exactly one snapshot per query, taken here and
-		// read by every later stage.
-		tableSnap := p.TableState.Current()
-		querysnapshot.Attach(qctx, tableSnap)
-		ctx = rewriter.WithTableSnapshot(ctx, tableSnap)
-		if qctx.Session != nil {
-			p.snapshots.Store(qctx.Session.ID(), tableSnap)
-		}
+	if p.Extension != nil {
+		// Before the bypass below: the storage-integrity extension takes the
+		// query's table snapshot here for maintenance and platform-operator
+		// queries too.
+		ctx = p.Extension.BeginQuery(ctx, qctx)
 	}
 	if qctx.Session != nil {
 		snap := qctx.Session.State().Snapshot()
@@ -287,8 +299,8 @@ func (p *Plugin) OnException(ctx context.Context, sess chsession.Session, exc *c
 	// Scrubbing is independent of the general reverse-map gate: a ClickHouse
 	// Exception can expose the physical SI namespace even when this session did
 	// not record a successful active rewrite.
-	if scrubbed := p.scrubberFor(sess).Scrub(exc.Message); scrubbed != exc.Message {
-		exc.Message = scrubbed
+	if p.Extension != nil {
+		exc.Message = p.Extension.ScrubException(sess, exc.Message)
 	}
 	if !sess.State().Snapshot().HasActiveRewrite {
 		return nil
@@ -311,19 +323,6 @@ func (p *Plugin) OnException(ctx context.Context, sess chsession.Session, exc *c
 	return nil
 }
 
-// scrubberFor returns the scrubber of the session's last query snapshot, or
-// of the current snapshot when the session has not run a query yet. It is nil
-// (a no-op) when storage integrity is disabled.
-func (p *Plugin) scrubberFor(sess chsession.Session) *rewriter.StorageIntegrityScrubber {
-	if p.TableState == nil {
-		return nil
-	}
-	if v, ok := p.snapshots.Load(sess.ID()); ok {
-		return p.scrubbers.For(v.(sitable.Snapshot))
-	}
-	return p.scrubbers.For(p.TableState.Current())
-}
-
 // OnConnect satisfies ConnLifecyclePlugin. We can't build the
 // Rewriter here because Identity is set later (by the auth plugin on
 // OnQuery), so we defer to lazy init.
@@ -333,17 +332,19 @@ func (p *Plugin) OnConnect(_ context.Context, _ chsession.Session) error { retur
 // OnClose (paired with OnHello); OnDisconnect can fire for
 // connections that never reached Hello (e.g. dial failure).
 func (p *Plugin) OnDisconnect(sess chsession.Session) {
-	p.evict(sess.ID())
+	p.evict(sess)
 }
 
 // OnClose evicts and closes the cached Rewriter for sess.
 func (p *Plugin) OnClose(sess chsession.Session) {
-	p.evict(sess.ID())
+	p.evict(sess)
 }
 
-func (p *Plugin) evict(id int64) {
-	p.snapshots.Delete(id)
-	if v, ok := p.rewriters.LoadAndDelete(id); ok {
+func (p *Plugin) evict(sess chsession.Session) {
+	if p.Extension != nil {
+		p.Extension.SessionClosed(sess)
+	}
+	if v, ok := p.rewriters.LoadAndDelete(sess.ID()); ok {
 		_ = v.(rewriter.Rewriter).Close()
 	}
 }

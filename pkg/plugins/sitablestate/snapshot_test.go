@@ -9,6 +9,7 @@ import (
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/plugins/rewrite"
 	"github.com/housegate/housegate/pkg/rewriter"
+	"github.com/housegate/housegate/pkg/sirewrite"
 	"github.com/housegate/housegate/pkg/sitable"
 	"github.com/housegate/housegate/pkg/sitable/querysnapshot"
 	"github.com/housegate/housegate/pkg/sqlmeta"
@@ -17,7 +18,7 @@ import (
 type versionRecordingRewriter struct{ seen []uint64 }
 
 func (r *versionRecordingRewriter) Rewrite(ctx context.Context, sql, _ string) (rewriter.RewriteResult, error) {
-	if snap, ok := rewriter.TableSnapshotFromContext(ctx); ok {
+	if snap, ok := sirewrite.TableSnapshotFromContext(ctx); ok {
 		r.seen = append(r.seen, snap.Version())
 	}
 	return rewriter.RewriteResult{
@@ -54,7 +55,7 @@ func TestOneSnapshotPerQuery(t *testing.T) {
 	rw := &versionRecordingRewriter{}
 	var later []uint64
 	chain := &plugin.PluginChain{QueryPlugins: []plugin.QueryPlugin{
-		&rewrite.Plugin{Factory: oneRewriterFactory{rw: rw}, TableState: fake, RequiredStorageIntegrityContractVersion: rewriter.StorageIntegrityContractV2},
+		&rewrite.Plugin{Factory: oneRewriterFactory{rw: rw}, Extension: sirewrite.NewQueryExtension(fake), RequiredStorageIntegrityContractVersion: rewriter.StorageIntegrityContractV2},
 		hookFunc(func(*plugin.QueryContext) { fake.Set(sitable.Table{ID: "db1.t", Status: sitable.Gone}) }),
 		&Plugin{},
 		hookFunc(func(qctx *plugin.QueryContext) { later = append(later, querysnapshot.From(qctx).Version()) }),
@@ -84,7 +85,7 @@ func TestOneSnapshotPerQuery(t *testing.T) {
 func TestEverySessionTheGateRunsForHasASnapshot(t *testing.T) {
 	fake := sitable.NewFake(sitable.Ordinary, sitable.Table{ID: "db1.t", Status: sitable.Gone})
 	chain := &plugin.PluginChain{QueryPlugins: []plugin.QueryPlugin{
-		&rewrite.Plugin{Factory: oneRewriterFactory{rw: &versionRecordingRewriter{}}, TableState: fake, RequiredStorageIntegrityContractVersion: rewriter.StorageIntegrityContractV2},
+		&rewrite.Plugin{Factory: oneRewriterFactory{rw: &versionRecordingRewriter{}}, Extension: sirewrite.NewQueryExtension(fake), RequiredStorageIntegrityContractVersion: rewriter.StorageIntegrityContractV2},
 		&Plugin{},
 	}}
 	for i, tc := range []struct {

@@ -15,8 +15,6 @@ go_library(
         "//pkg/log",
         "//pkg/plugin",
         "//pkg/rewriter",
-        "//pkg/sitable",
-        "//pkg/sitable/querysnapshot",
         "@com_github_housegate_rewriter_proto//gen/pb",
     ],
 )
@@ -31,8 +29,6 @@ go_test(
         "//pkg/log",
         "//pkg/plugin",
         "//pkg/rewriter",
-        "//pkg/sitable",
-        "//pkg/sitable/querysnapshot",
         "@com_github_housegate_rewriter_proto//gen/pb",
     ],
 )

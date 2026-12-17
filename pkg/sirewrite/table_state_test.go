@@ -1,4 +1,4 @@
-package rewriter
+package sirewrite
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 
 	pb "github.com/housegate/rewriter-proto/gen/pb"
 
+	"github.com/housegate/housegate/pkg/rewriter"
 	"github.com/housegate/housegate/pkg/sitable"
 )
 
@@ -41,10 +42,12 @@ func siAccessed(ids ...string) []*pb.AccessedTable {
 	return out
 }
 
-func dynamicSIFactory(be backend, state sitable.TableState, rs StorageIntegrityReadState) *SentioNetworkFactory {
-	f := newFakeFactory(be)
-	f.options.StorageIntegrity = StorageIntegrityOptions{Enabled: true, TableState: state, ReadState: rs, InsertLaneEnabled: true}
-	return f
+func dynamicSIFactory(be rewriter.Backend, state sitable.TableState, rs ReadState) *rewriter.SentioNetworkFactory {
+	return newFakeFactory(be, rewriter.StorageIntegrityOptions{
+		Enabled:           true,
+		Args:              NewArgsSource(ArgsOptions{Enabled: true, TableState: state, ReadState: rs}),
+		InsertLaneEnabled: true,
+	})
 }
 
 func TestSentioRewriter_SendsV2WithEmptyTableMap(t *testing.T) {
@@ -52,12 +55,12 @@ func TestSentioRewriter_SendsV2WithEmptyTableMap(t *testing.T) {
 		Code: pb.RewriteCode_UnsupportedStatement, Message: "storage-integrity is configured; statement class is not modelled by the rewriter and cannot be forwarded"})}}
 	rw := dynamicSIFactory(be, sitable.NewFake(sitable.Pending), nil).NewRewriter(&fakeSession{})
 	_, err := rw.Rewrite(context.Background(), "SET max_threads = 1", "")
-	var rej *RejectedError
+	var rej *rewriter.RejectedError
 	if !errors.As(err, &rej) {
 		t.Fatalf("err = %v, want the catch-all refusal", err)
 	}
 	si := siArgsOf(be.requests[0])
-	if si == nil || si.GetContractVersion() != StorageIntegrityContractV2 || len(si.GetTables()) != 0 {
+	if si == nil || si.GetContractVersion() != rewriter.StorageIntegrityContractV2 || len(si.GetTables()) != 0 {
 		t.Fatalf("args = %v, want V2 with an empty table map", si)
 	}
 	if strings.Join(si.GetReservedDatabases(), ",") != "hg_safe,hg_unsafe,hg_promote,hg_member_unsafe,hg_replica,hg_rstage,hg_xfer" {
@@ -89,7 +92,7 @@ func TestSentioRewriter_UnsafeLatestFetchesPartsForAccessedTablesOnly(t *testing
 	second := acknowledgedSIResponse(&pb.RewriteSQLResponse{Code: pb.RewriteCode_Success, SqlAfterRewrite: "pass2", StatementType: pb.StatementType_STATEMENT_TYPE_SELECT, OriginalAccessedTables: siAccessed("db1.t")})
 	be := &sequenceBackend{script: []*pb.RewriteSQLResponse{first, second}}
 	rw := dynamicSIFactory(be, fake, rs).NewRewriter(&fakeSession{})
-	res, err := rw.Rewrite(WithReadMode(context.Background(), ReadModeUnsafeLatest), "SELECT a FROM db1.t", "")
+	res, err := rw.Rewrite(rewriter.WithReadMode(context.Background(), rewriter.ReadModeUnsafeLatest), "SELECT a FROM db1.t", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +126,7 @@ func TestSentioRewriter_UnsafeLatestWithoutPromotedPartsIsOnePass(t *testing.T) 
 	fake := sitable.NewFake(sitable.Ordinary, sitable.Table{ID: "db1.t", Status: sitable.Active})
 	be := &sequenceBackend{script: []*pb.RewriteSQLResponse{acknowledgedSIResponse(&pb.RewriteSQLResponse{Code: pb.RewriteCode_Success, SqlAfterRewrite: "pass1", OriginalAccessedTables: siAccessed("db1.t")})}}
 	rw := dynamicSIFactory(be, fake, &fakeReadState{}).NewRewriter(&fakeSession{})
-	if _, err := rw.Rewrite(WithReadMode(context.Background(), ReadModeUnsafeLatest), "SELECT a FROM db1.t", ""); err != nil {
+	if _, err := rw.Rewrite(rewriter.WithReadMode(context.Background(), rewriter.ReadModeUnsafeLatest), "SELECT a FROM db1.t", ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(be.requests) != 1 {
@@ -138,17 +141,17 @@ func TestSentioRewriter_UnsafeLatestRejectsAMovingAccessedSet(t *testing.T) {
 		acknowledgedSIResponse(&pb.RewriteSQLResponse{Code: pb.RewriteCode_Success, SqlAfterRewrite: "pass1", OriginalAccessedTables: siAccessed("db1.t")}),
 		acknowledgedSIResponse(&pb.RewriteSQLResponse{Code: pb.RewriteCode_Success, SqlAfterRewrite: "pass2", OriginalAccessedTables: siAccessed("db1.t", "db1.u")}),
 	}}
-	_, err := dynamicSIFactory(be, fake, rs).NewRewriter(&fakeSession{}).Rewrite(WithReadMode(context.Background(), ReadModeUnsafeLatest), "SELECT a FROM db1.t", "")
-	var rej *RejectedError
+	_, err := dynamicSIFactory(be, fake, rs).NewRewriter(&fakeSession{}).Rewrite(rewriter.WithReadMode(context.Background(), rewriter.ReadModeUnsafeLatest), "SELECT a FROM db1.t", "")
+	var rej *rewriter.RejectedError
 	if !errors.As(err, &rej) || !strings.Contains(rej.Message, "unsafe_latest rewrite accessed") {
-		t.Fatalf("err = %v, want a RejectedError for the moved accessed set", err)
+		t.Fatalf("err = %v, want a rewriter.RejectedError for the moved accessed set", err)
 	}
 }
 
 func TestSentioRewriter_RequiresV2Acknowledgement(t *testing.T) {
-	be := &sequenceBackend{script: []*pb.RewriteSQLResponse{{Code: pb.RewriteCode_Success, SqlAfterRewrite: "SELECT 1", StorageIntegrityContractVersion: StorageIntegrityContractV1}}}
+	be := &sequenceBackend{script: []*pb.RewriteSQLResponse{{Code: pb.RewriteCode_Success, SqlAfterRewrite: "SELECT 1", StorageIntegrityContractVersion: rewriter.StorageIntegrityContractV1}}}
 	_, err := dynamicSIFactory(be, sitable.NewFake(sitable.Pending), nil).NewRewriter(&fakeSession{}).Rewrite(context.Background(), "SELECT 1", "")
-	var rej *RejectedError
+	var rej *rewriter.RejectedError
 	if !errors.As(err, &rej) || !strings.Contains(rej.Message, "contract acknowledgement") {
 		t.Fatalf("a V1 acknowledgement must fail closed, got %v", err)
 	}
@@ -161,7 +164,7 @@ func unsafeLatestRewrite(t *testing.T, active []sitable.Table, script ...*pb.Rew
 	fake := sitable.NewFake(sitable.Ordinary, active...)
 	rs := &fakeReadState{parts: map[string][]string{"db1.t": {"all_1_1_0"}, "db1.x": {"all_7_7_0"}, "db1.t,db1.u": {"all_8_8_0"}}}
 	be := &sequenceBackend{script: script}
-	_, err := dynamicSIFactory(be, fake, rs).NewRewriter(&fakeSession{}).Rewrite(WithReadMode(context.Background(), ReadModeUnsafeLatest), "SELECT a FROM db1.t", "")
+	_, err := dynamicSIFactory(be, fake, rs).NewRewriter(&fakeSession{}).Rewrite(rewriter.WithReadMode(context.Background(), rewriter.ReadModeUnsafeLatest), "SELECT a FROM db1.t", "")
 	return be, rs, err
 }
 
@@ -181,9 +184,9 @@ func TestSentioRewriter_UnsafeLatestRejectsAnAccessedIDOutsideTheActiveSet(t *te
 				acknowledgedSIResponse(&pb.RewriteSQLResponse{Code: pb.RewriteCode_Success, SqlAfterRewrite: "pass1", OriginalAccessedTables: accessed}),
 				acknowledgedSIResponse(&pb.RewriteSQLResponse{Code: pb.RewriteCode_Success, SqlAfterRewrite: "pass2", OriginalAccessedTables: accessed}),
 			)
-			var rej *RejectedError
+			var rej *rewriter.RejectedError
 			if !errors.As(err, &rej) || !strings.Contains(rej.Message, "not an Active storage-integrity table") {
-				t.Fatalf("err = %v, want a RejectedError for the unknown accessed id", err)
+				t.Fatalf("err = %v, want a rewriter.RejectedError for the unknown accessed id", err)
 			}
 			if len(be.requests) != 1 || len(rs.calls) != 0 {
 				t.Fatalf("passes = %d port calls = %v, want the refusal before the port and the second pass", len(be.requests), rs.calls)
@@ -203,9 +206,9 @@ func TestSentioRewriter_UnsafeLatestComparesAccessedSetsExactly(t *testing.T) {
 	if len(be.requests) != 2 {
 		t.Fatalf("passes = %d, want the comparison to run after the second pass", len(be.requests))
 	}
-	var rej *RejectedError
+	var rej *rewriter.RejectedError
 	if !errors.As(err, &rej) || !strings.Contains(rej.Message, "unsafe_latest rewrite accessed") {
-		t.Fatalf("err = %v, want a RejectedError for the moved accessed set", err)
+		t.Fatalf("err = %v, want a rewriter.RejectedError for the moved accessed set", err)
 	}
 }
 
@@ -221,7 +224,7 @@ func TestSentioRewriter_UnsafeLatestSecondPassFailsClosed(t *testing.T) {
 		want   string
 	}{
 		"V1 acknowledgement": {
-			&pb.RewriteSQLResponse{Code: pb.RewriteCode_Success, SqlAfterRewrite: "pass2", OriginalAccessedTables: siAccessed("db1.t"), StorageIntegrityContractVersion: StorageIntegrityContractV1},
+			&pb.RewriteSQLResponse{Code: pb.RewriteCode_Success, SqlAfterRewrite: "pass2", OriginalAccessedTables: siAccessed("db1.t"), StorageIntegrityContractVersion: rewriter.StorageIntegrityContractV1},
 			"contract acknowledgement unavailable",
 		},
 		"non-Success code": {
@@ -231,13 +234,48 @@ func TestSentioRewriter_UnsafeLatestSecondPassFailsClosed(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			be, _, err := unsafeLatestRewrite(t, active, first(), tc.second)
-			var rej *RejectedError
+			var rej *rewriter.RejectedError
 			if !errors.As(err, &rej) || !strings.Contains(rej.Message, tc.want) {
-				t.Fatalf("err = %v, want a RejectedError containing %q", err, tc.want)
+				t.Fatalf("err = %v, want a rewriter.RejectedError containing %q", err, tc.want)
 			}
 			if len(be.requests) != 2 {
 				t.Fatalf("passes = %d, want the second pass to have run", len(be.requests))
 			}
 		})
+	}
+}
+
+func TestSentioRewriter_ShipsStorageIntegrityArgs(t *testing.T) {
+	be := &fakeBackend{resp: acknowledgedSIResponse(&pb.RewriteSQLResponse{Code: pb.RewriteCode_Success, SqlAfterRewrite: "x", StatementType: pb.StatementType_STATEMENT_TYPE_SELECT,
+		OriginalAccessedTables: []*pb.AccessedTable{{OriginalDatabase: "db1", OriginalTable: "t", LogicalDatabase: "db1", IsStorageIntegrity: true}}})}
+	rs := &fakeReadState{parts: map[string][]string{"db1.t": {"all_1_1_0"}}}
+	rw := newSIFactory(be, rs, true).NewRewriter(&fakeSession{})
+	if _, err := rw.Rewrite(context.Background(), "SELECT a FROM db1.t", ""); err != nil {
+		t.Fatal(err)
+	}
+	si := be.lastReq.GetOptions()[0].GetTableNameArgs().GetDynamicArgs().GetStorageIntegrity()
+	if si.GetReadMode() != pb.StorageIntegrityArgs_READ_MODE_SAFE || si.GetContractVersion() != rewriter.StorageIntegrityContractV2 || si.GetTables()["db1.t"].GetSafeTable() != "hg_safe.db1__t" {
+		t.Fatalf("default-mode args = %v", si)
+	}
+	ctx := rewriter.WithReadMode(context.Background(), rewriter.ReadModeUnsafeLatest)
+	if _, err := rw.Rewrite(ctx, "SELECT a FROM db1.t", ""); err != nil {
+		t.Fatal(err)
+	}
+	si = be.lastReq.GetOptions()[0].GetTableNameArgs().GetDynamicArgs().GetStorageIntegrity()
+	if si.GetReadMode() != pb.StorageIntegrityArgs_READ_MODE_UNSAFE_LATEST || len(si.GetTables()["db1.t"].GetExcludedUnsafeParts()) != 1 {
+		t.Fatalf("per-query unsafe_latest args = %v", si)
+	}
+}
+
+func TestSentioRewriter_UnsafeLatestWithoutPortIsRejectedBeforeBackend(t *testing.T) {
+	be := &fakeBackend{resp: acknowledgedSIResponse(&pb.RewriteSQLResponse{Code: pb.RewriteCode_Success})}
+	rw := newSIFactory(be, nil, true).NewRewriter(&fakeSession{})
+	_, err := rw.Rewrite(rewriter.WithReadMode(context.Background(), rewriter.ReadModeUnsafeLatest), "SELECT 1", "")
+	var rej *rewriter.RejectedError
+	if !errors.As(err, &rej) {
+		t.Fatalf("err = %v, want rewriter.RejectedError", err)
+	}
+	if be.lastReq != nil {
+		t.Fatal("backend must not be called when the mode is unavailable")
 	}
 }

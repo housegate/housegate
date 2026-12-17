@@ -100,7 +100,9 @@ func startReplicaReadsHost(t *testing.T, state sitable.TableState, extra ...test
 		testenv.WithIndexerID(1),
 		testenv.WithLogicalDatabaseAt(chEnv.Database, 1),
 		testenv.WithLogicalDatabaseAt(replicaReadsDB, replicaReadsOwner),
-		testenv.WithStorageIntegrityReadState(&siReadStateStub{parts: map[string][]string{}}),
+		testenv.WithHousegateOptions(func(o *housegate.Options) {
+			o.StorageIntegrityReadState = &siReadStateStub{parts: map[string][]string{}}
+		}),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			enabled := true
 			cfg.Rewriter.Engine = "native"
@@ -291,7 +293,9 @@ func startQuarantinedOwnerHost(t *testing.T) *testenv.TestProxy {
 		testenv.WithCredentialReplace(),
 		testenv.WithIndexerID(replicaReadsOwner),
 		testenv.WithLogicalDatabaseAt(replicaReadsDB, replicaReadsOwner),
-		testenv.WithStorageIntegrityReadState(&siReadStateStub{parts: map[string][]string{}}),
+		testenv.WithHousegateOptions(func(o *housegate.Options) {
+			o.StorageIntegrityReadState = &siReadStateStub{parts: map[string][]string{}}
+		}),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			enabled := true
 			cfg.Rewriter.Engine = "native"
