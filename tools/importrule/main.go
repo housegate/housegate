@@ -3,18 +3,13 @@
 //
 // The SI package roots are listed in si_packages.txt. A .go file outside
 // those roots, test files included, must not import an SI package or a
-// sub-package of one. allowlist.txt names the files that still do; it may
-// only shrink, and a listed file that no longer imports an SI package must be
-// removed from it.
+// sub-package of one. Run it with
 //
-//	bazel run //tools/importrule                           # check the tree
-//	bazel run //tools/importrule -- -require-empty         # also refuse any allowlisted file
-//	bazel run //tools/importrule -- -print-core-excludes   # Bazel patterns that exclude the SI roots
+//	bazel run //tools/importrule
 package main
 
 import (
 	"bufio"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -29,7 +24,6 @@ const (
 	module = "github.com/housegate/housegate"
 
 	siPackagesFile = "tools/importrule/si_packages.txt"
-	allowlistFile  = "tools/importrule/allowlist.txt"
 )
 
 // exemptDirs are the directories whose own files the rule does not check:
@@ -48,9 +42,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	root := flags.String("root", defaultRoot(),
 		"repository root (default $BUILD_WORKSPACE_DIRECTORY, else the current directory)")
-	requireEmpty := flags.Bool("require-empty", false, "fail when the allowlist still lists a file")
-	printCoreExcludes := flags.Bool("print-core-excludes", false,
-		"print one negative Bazel target pattern per SI root and exit")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -68,63 +59,42 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "importrule: %s lists no package\n", siPackagesFile)
 		return 2
 	}
-
-	if *printCoreExcludes {
-		for _, pattern := range coreExcludes(siPrefixes) {
-			fmt.Fprintln(stdout, pattern)
-		}
-		return 0
-	}
-
-	// A missing allowlist is an empty one.
-	allowed, err := readLines(filepath.Join(*root, filepath.FromSlash(allowlistFile)))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		fmt.Fprintf(stderr, "importrule: %v\n", err)
+	if err := checkRoots(siPrefixes); err != nil {
+		fmt.Fprintf(stderr, "importrule: %s: %v\n", siPackagesFile, err)
 		return 2
 	}
-	cfg := Config{
-		Module:     module,
-		SIPrefixes: siPrefixes,
-		Exempt:     exemptDirs,
-		Allow:      make(map[string]bool, len(allowed)),
-	}
-	for _, file := range allowed {
-		cfg.Allow[file] = true
-	}
 
-	violations, stale, err := Check(*root, cfg)
+	violations, err := Check(*root, Config{Module: module, SIPrefixes: siPrefixes, Exempt: exemptDirs})
 	if err != nil {
 		fmt.Fprintf(stderr, "importrule: %v\n", err)
 		return 2
 	}
-
 	for _, v := range violations {
 		fmt.Fprintf(stdout, "violation: %s imports %s\n", v.File, v.Import)
 	}
-	for _, file := range stale {
-		fmt.Fprintf(stdout, "stale: %s is listed in %s but imports no SI package\n", file, allowlistFile)
-	}
-	fmt.Fprintf(stdout, "%d allowlisted files, %d violations, %d stale\n", len(cfg.Allow), len(violations), len(stale))
-
-	failed := false
+	fmt.Fprintf(stdout, "%d violations\n", len(violations))
 	if len(violations) > 0 {
-		failed = true
 		fmt.Fprintf(stderr, "importrule: a core file must not import a storage-integrity package (%s). "+
-			"Let core own a port that the SI package implements; do not add the file to %s.\n",
-			siPackagesFile, allowlistFile)
-	}
-	if len(stale) > 0 {
-		failed = true
-		fmt.Fprintf(stderr, "importrule: remove the stale lines from %s.\n", allowlistFile)
-	}
-	if *requireEmpty && len(cfg.Allow) > 0 {
-		failed = true
-		fmt.Fprintf(stderr, "importrule: -require-empty: %s still lists %d files.\n", allowlistFile, len(cfg.Allow))
-	}
-	if failed {
+			"Let core own a port that the SI package implements.\n", siPackagesFile)
 		return 1
 	}
 	return 0
+}
+
+// checkRoots refuses a root that is not a plain path inside the repository, and
+// one below another root. CI deletes the roots to build without them.
+func checkRoots(roots []string) error {
+	for _, root := range roots {
+		if root == "." || !fs.ValidPath(root) {
+			return fmt.Errorf("%q is not a directory below the repository root", root)
+		}
+		for _, other := range roots {
+			if root != other && underAny(root, []string{other}) {
+				return fmt.Errorf("%q is below %q, which covers it", root, other)
+			}
+		}
+	}
+	return nil
 }
 
 // defaultRoot is the workspace `bazel run` was started from, or the current

@@ -34,22 +34,19 @@ jobs:
 
       # Core packages must not import storage-integrity packages (internal
       # design doc 2026-12-16-repo-consolidation). The roots are listed in
-      # tools/importrule/si_packages.txt and the files that still cross the
-      # line in tools/importrule/allowlist.txt. This fails on an import from
-      # any other file and on a listed file that no longer needs its line. It
-      # runs in this job, on a GitHub-hosted runner, so that pull requests
-      # from forks are checked too: the Build job skips them.
+      # tools/importrule/si_packages.txt. It runs in this job, on a
+      # GitHub-hosted runner, so that pull requests from forks are checked
+      # too: the Build jobs skip them.
       - name: Check the core-to-SI import rule
         run: bazel run //tools/importrule
 
-      # The rule's two data files move one way only: the allowlist shrinks and
-      # the list of SI roots grows. A pull request that adds an allowlist line
-      # or drops a root fails here.
-      - name: Check the import-rule data files only tighten
+      # A root that is dropped from the list takes its packages out of the
+      # rule, so the list only grows.
+      - name: Check that no storage-integrity root was dropped
         if: github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: ./scripts/check-importrule-ratchet.sh "${BASE_SHA}"
+        run: ./scripts/check-si-packages.sh "${BASE_SHA}"
 
   build:
     name: Build
@@ -98,6 +95,75 @@ jobs:
       # rather than skip when the library is missing or empty, so a green
       # gate means the native engine ran.
       - name: Build & Test All
+        run: |
+          bazel test --config=ci //... \
+            --test_env=POLYGLOT_SQL_FFI_PATH \
+            --test_env=HOUSEGATE_REQUIRE_NATIVE_FFI=1
+
+  # The tree without the storage-integrity packages, which can leave this
+  # repository (internal design doc 2026-12-16-repo-consolidation). It shows what
+  # the import rule cannot: that no BUILD file, test data or tool of core needs
+  # them. The test targets are the ones of the Build job, so most come from the
+  # cache.
+  build-core:
+    name: Build (no SI)
+    # Same fork-safety gate as the build job.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    needs: build
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v5
+      - uses: bazelbuild/setup-bazelisk@v3
+
+      # The rule also checks that each root is a path inside the repository,
+      # before the next step deletes it.
+      - name: Check the core-to-SI import rule
+        run: bazel run --config=ci //tools/importrule
+
+      # The binary in cmd is core and storage integrity put together, so it goes
+      # too; cmd/housegate-core stays.
+      - name: Remove the storage-integrity packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Like the rule: spaces around a line do not count, and the last line may
+          # lack its newline.
+          while read -r root || [ -n "$root" ]; do
+            if [ -n "$root" ]; then rm -r "./$root"; fi
+          done < tools/importrule/si_packages.txt
+          rm cmd/*.go cmd/BUILD.bazel
+
+      - name: Check that core does not use the arbiter protocol
+        shell: bash
+        run: |
+          set -euo pipefail
+          path="$(bazel query 'somepath(//..., @com_github_sentioxyz_arbiter_proto//...)')"
+          if [ -n "$path" ]; then
+            echo "$path"
+            echo "::error::arbiter-proto belongs to the storage-integrity packages"
+            exit 1
+          fi
+
+      # The integration tests of core are tagged `manual` and need Docker. They
+      # are built here, not run.
+      - name: Build All
+        run: bazel build --config=ci --build_manual_tests //...
+
+      - name: Fetch rewriter FFI lib
+        shell: bash
+        run: |
+          set -euo pipefail
+          ffi_path="$(bazel run --config=ci //cmd/housegate-core -- fetch-rewriter-lib --require-checksum | tail -n 1)"
+          test -n "$ffi_path"
+          test -s "$ffi_path"
+          echo "POLYGLOT_SQL_FFI_PATH=$ffi_path" >> "$GITHUB_ENV"
+
+      - name: Test All
         run: |
           bazel test --config=ci //... \
             --test_env=POLYGLOT_SQL_FFI_PATH \

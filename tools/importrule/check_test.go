@@ -40,26 +40,21 @@ func goFile(pkg string, imports ...string) string {
 	return b.String()
 }
 
-func testConfig(allow ...string) Config {
-	cfg := Config{
+func testConfig() Config {
+	return Config{
 		Module:     testModule,
 		SIPrefixes: []string{"pkg/sitable", "pkg/replay"},
 		Exempt:     []string{"cmd", "tools/importrule"},
-		Allow:      map[string]bool{},
 	}
-	for _, file := range allow {
-		cfg.Allow[file] = true
-	}
-	return cfg
 }
 
-func mustCheck(t *testing.T, root string, cfg Config) ([]Finding, []string) {
+func mustCheck(t *testing.T, root string, cfg Config) []Finding {
 	t.Helper()
-	violations, stale, err := Check(root, cfg)
+	violations, err := Check(root, cfg)
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
-	return violations, stale
+	return violations
 }
 
 func wantFindings(t *testing.T, got []Finding, want ...Finding) {
@@ -69,16 +64,6 @@ func wantFindings(t *testing.T, got []Finding, want ...Finding) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("violations = %v, want %v", got, want)
-	}
-}
-
-func wantStale(t *testing.T, got []string, want ...string) {
-	t.Helper()
-	if len(got) == 0 && len(want) == 0 {
-		return
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("stale = %v, want %v", got, want)
 	}
 }
 
@@ -98,10 +83,9 @@ func TestCheck_FlagsCoreImportOfSIPackage(t *testing.T) {
 		"pkg/proxy/notes.txt":           "import \"" + siImport + "\"\n",
 	})
 
-	violations, stale := mustCheck(t, root, testConfig())
+	violations := mustCheck(t, root, testConfig())
 
 	wantFindings(t, violations, Finding{File: "pkg/proxy/relay.go", Import: siImport})
-	wantStale(t, stale)
 }
 
 func TestCheck_FlagsSubPackageImport(t *testing.T) {
@@ -113,13 +97,12 @@ func TestCheck_FlagsSubPackageImport(t *testing.T) {
 		"pkg/replayer/replayer.go": goFile("replayer", subImport),
 	})
 
-	violations, stale := mustCheck(t, root, testConfig())
+	violations := mustCheck(t, root, testConfig())
 
 	wantFindings(t, violations,
 		Finding{File: "pkg/replayer/replayer.go", Import: subImport},
 		Finding{File: "pkg/rewriter/args.go", Import: subImport},
 	)
-	wantStale(t, stale)
 }
 
 func TestCheck_TestFilesAreChecked(t *testing.T) {
@@ -129,10 +112,9 @@ func TestCheck_TestFilesAreChecked(t *testing.T) {
 		"pkg/proxy/relay_test.go": goFile("proxy_test", "testing", siImport),
 	})
 
-	violations, stale := mustCheck(t, root, testConfig())
+	violations := mustCheck(t, root, testConfig())
 
 	wantFindings(t, violations, Finding{File: "pkg/proxy/relay_test.go", Import: siImport})
-	wantStale(t, stale)
 }
 
 func TestCheck_SingleLineImportIsSeen(t *testing.T) {
@@ -145,102 +127,11 @@ func TestCheck_SingleLineImportIsSeen(t *testing.T) {
 			"const s = `import \"" + siImport + "\"`\n\nvar _ = fmt.Sprint(s)\n",
 	})
 
-	violations, stale := mustCheck(t, root, testConfig())
+	violations := mustCheck(t, root, testConfig())
 
 	wantFindings(t, violations,
 		Finding{File: "pkg/config/config.go", Import: siImport},
 		Finding{File: "pkg/config/plain.go", Import: siImport},
-	)
-	wantStale(t, stale)
-}
-
-func TestCheck_AllowlistedFilePasses(t *testing.T) {
-	t.Run("listed file is not a violation", func(t *testing.T) {
-		siImport := testModule + "/pkg/sitable"
-		root := writeTree(t, map[string]string{
-			"build.go":           goFile("mod", siImport, testModule+"/pkg/replay"),
-			"pkg/proxy/relay.go": goFile("proxy", siImport),
-		})
-		violations, stale := mustCheck(t, root, testConfig("build.go"))
-		wantFindings(t, violations, Finding{File: "pkg/proxy/relay.go", Import: siImport})
-		wantStale(t, stale)
-	})
-
-	// The command reads its two data files from the tree and checks imports
-	// of this repository's module.
-	siImport := siImportOfRepo("pkg/sitable")
-	files := map[string]string{
-		"build.go":           goFile("mod", siImport, siImportOfRepo("pkg/replay")),
-		"pkg/proxy/relay.go": goFile("proxy", siImport),
-	}
-	const siPackages = "pkg/sitable\npkg/replay\n"
-
-	t.Run("command passes and counts the list", func(t *testing.T) {
-		root := writeTree(t, files)
-		writeRuleFiles(t, root, siPackages, "build.go\npkg/proxy/relay.go\n")
-		code, stdout, stderr := runCommand(t, "-root", root)
-		if code != 0 {
-			t.Fatalf("exit code = %d, want 0; stdout:\n%s\nstderr:\n%s", code, stdout, stderr)
-		}
-		if stdout != "2 allowlisted files, 0 violations, 0 stale\n" {
-			t.Fatalf("stdout = %q, want only the summary line", stdout)
-		}
-	})
-
-	t.Run("require-empty refuses a non-empty list", func(t *testing.T) {
-		root := writeTree(t, files)
-		writeRuleFiles(t, root, siPackages, "build.go\npkg/proxy/relay.go\n")
-		code, stdout, _ := runCommand(t, "-root", root, "-require-empty")
-		if code != 1 {
-			t.Fatalf("exit code = %d, want 1; stdout:\n%s", code, stdout)
-		}
-		if !strings.Contains(stdout, "2 allowlisted files, 0 violations, 0 stale\n") {
-			t.Fatalf("summary line missing in stdout:\n%s", stdout)
-		}
-	})
-
-	t.Run("unlisted file fails the command by name", func(t *testing.T) {
-		root := writeTree(t, files)
-		writeRuleFiles(t, root, siPackages, "build.go\n")
-		code, stdout, _ := runCommand(t, "-root", root)
-		if code != 1 {
-			t.Fatalf("exit code = %d, want 1; stdout:\n%s", code, stdout)
-		}
-		if !strings.Contains(stdout, "violation: pkg/proxy/relay.go imports "+siImport+"\n") {
-			t.Fatalf("violation line missing in stdout:\n%s", stdout)
-		}
-		if !strings.Contains(stdout, "1 allowlisted files, 1 violations, 0 stale\n") {
-			t.Fatalf("summary line missing in stdout:\n%s", stdout)
-		}
-	})
-}
-
-func TestCheck_StaleAllowlistEntryFails(t *testing.T) {
-	siImport := testModule + "/pkg/sitable"
-	root := writeTree(t, map[string]string{
-		"build.go":                goFile("mod", siImport),
-		"proxy.go":                goFile("mod", "fmt"),
-		"pkg/sitable/table.go":    goFile("sitable", testModule+"/pkg/replay"),
-		"cmd/main.go":             goFile("main", siImport),
-		"pkg/proxy/relay_test.go": goFile("proxy", "testing"),
-	})
-
-	violations, stale := mustCheck(t, root, testConfig(
-		"build.go",                // still imports an SI package: fine
-		"proxy.go",                // no SI import left
-		"pkg/proxy/relay_test.go", // no SI import left
-		"pkg/gone/gone.go",        // file no longer exists
-		"pkg/sitable/table.go",    // SI file: the rule never applies to it
-		"cmd/main.go",             // exempt directory: the rule never applies to it
-	))
-
-	wantFindings(t, violations)
-	wantStale(t, stale,
-		"cmd/main.go",
-		"pkg/gone/gone.go",
-		"pkg/proxy/relay_test.go",
-		"pkg/sitable/table.go",
-		"proxy.go",
 	)
 }
 
@@ -252,10 +143,9 @@ func TestCheck_SIPackageMayImportCore(t *testing.T) {
 		"pkg/replay/replay_test.go":      goFile("replay", "testing", testModule+"/pkg/chproto"),
 	})
 
-	violations, stale := mustCheck(t, root, testConfig())
+	violations := mustCheck(t, root, testConfig())
 
 	wantFindings(t, violations)
-	wantStale(t, stale)
 }
 
 func TestCheck_ExemptDirectoryIsSkipped(t *testing.T) {
@@ -269,59 +159,12 @@ func TestCheck_ExemptDirectoryIsSkipped(t *testing.T) {
 		"tools/other/main.go":        goFile("main", siImport),
 	})
 
-	violations, stale := mustCheck(t, root, testConfig())
+	violations := mustCheck(t, root, testConfig())
 
 	wantFindings(t, violations,
 		Finding{File: "cmd/housegate-core/main.go", Import: siImport},
 		Finding{File: "tools/other/main.go", Import: siImport},
 	)
-	wantStale(t, stale)
-}
-
-func TestCheck_PrintCoreExcludes(t *testing.T) {
-	root := writeTree(t, map[string]string{
-		// A violation in the tree must not matter: this mode only prints.
-		"pkg/proxy/relay.go": goFile("proxy", siImportOfRepo("pkg/sitable")),
-	})
-	writeRuleFiles(t, root, "pkg/lthash\npkg/replay\n\ntools/da-mvp\n", "")
-
-	code, stdout, stderr := runCommand(t, "-root", root, "-print-core-excludes")
-
-	if code != 0 {
-		t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, stderr)
-	}
-	const want = "-//pkg/lthash/...\n-//pkg/replay/...\n-//tools/da-mvp/...\n"
-	if stdout != want {
-		t.Fatalf("stdout = %q, want %q", stdout, want)
-	}
-}
-
-// siImportOfRepo returns the import path of an SI root in this repository's
-// module, which is the module the command checks.
-func siImportOfRepo(prefix string) string {
-	return module + "/" + prefix
-}
-
-// writeRuleFiles writes the two data files the command reads from the tree.
-func writeRuleFiles(t *testing.T, root, siPackages, allowlist string) {
-	t.Helper()
-	dir := filepath.Join(root, "tools", "importrule")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "si_packages.txt"), []byte(siPackages), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "allowlist.txt"), []byte(allowlist), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func runCommand(t *testing.T, args ...string) (code int, stdout, stderr string) {
-	t.Helper()
-	var out, errOut bytes.Buffer
-	code = run(args, &out, &errOut)
-	return code, out.String(), errOut.String()
 }
 
 func TestCheck_SymlinkedGoFileFails(t *testing.T) {
@@ -333,7 +176,7 @@ func TestCheck_SymlinkedGoFileFails(t *testing.T) {
 	if err := os.Symlink(filepath.Join("testdata", "bridge.go.txt"), link); err != nil {
 		t.Skipf("symbolic links are not available: %v", err)
 	}
-	_, _, err := Check(root, testConfig())
+	_, err := Check(root, testConfig())
 	if err == nil || !strings.Contains(err.Error(), "pkg/proxy/bridge.go is a symbolic link") {
 		t.Fatalf("Check = %v, want an error naming the linked file pkg/proxy/bridge.go", err)
 	}
@@ -348,7 +191,7 @@ func TestCheck_SymlinkedDirectoryFails(t *testing.T) {
 	if err := os.Symlink(filepath.Join("testdata", "bridge"), link); err != nil {
 		t.Skipf("symbolic links are not available: %v", err)
 	}
-	_, _, err := Check(root, testConfig())
+	_, err := Check(root, testConfig())
 	if err == nil || !strings.Contains(err.Error(), "pkg/proxy/bridge is a symbolic link") {
 		t.Fatalf("Check = %v, want an error naming the linked directory pkg/proxy/bridge", err)
 	}
@@ -369,9 +212,9 @@ func TestCheck_OtherSymlinksAreIgnored(t *testing.T) {
 			t.Skipf("symbolic links are not available: %v", err)
 		}
 	}
-	violations, stale := mustCheck(t, root, testConfig())
-	if len(violations) != 0 || len(stale) != 0 {
-		t.Fatalf("violations = %v, stale = %v, want none", violations, stale)
+	violations := mustCheck(t, root, testConfig())
+	if len(violations) != 0 {
+		t.Fatalf("violations = %v, want none", violations)
 	}
 }
 
@@ -399,7 +242,7 @@ func TestCheck_BazelNamedSymlinksAreNotExempt(t *testing.T) {
 			if err := os.Symlink(tc.target, link); err != nil {
 				t.Skipf("symbolic links are not available: %v", err)
 			}
-			_, _, err := Check(root, testConfig())
+			_, err := Check(root, testConfig())
 			if err == nil || !strings.Contains(err.Error(), tc.link+" is a symbolic link") {
 				t.Fatalf("Check = %v, want an error naming %s", err, tc.link)
 			}
@@ -407,8 +250,8 @@ func TestCheck_BazelNamedSymlinksAreNotExempt(t *testing.T) {
 	}
 }
 
-// The command reads its two data files from the tree it checks.
-func TestRun_DataFiles(t *testing.T) {
+// The command reads the list of SI roots from the tree it checks.
+func TestRun_DataFile(t *testing.T) {
 	const si = module + "/pkg/sitable"
 	tests := []struct {
 		name       string
@@ -418,13 +261,13 @@ func TestRun_DataFiles(t *testing.T) {
 		wantStderr string
 	}{
 		{
-			name: "a missing allowlist is an empty one",
+			name: "a tree that keeps the rule exits 0",
 			files: map[string]string{
 				siPackagesFile:       "pkg/sitable\n",
 				"pkg/proxy/relay.go": goFile("proxy", "fmt"),
 			},
 			wantCode:   0,
-			wantStdout: "0 allowlisted files, 0 violations, 0 stale",
+			wantStdout: "0 violations",
 		},
 		{
 			name: "a violation exits 1",
@@ -436,26 +279,6 @@ func TestRun_DataFiles(t *testing.T) {
 			wantStdout: "violation: pkg/proxy/relay.go imports " + si,
 		},
 		{
-			name: "a stale allowlist line exits 1",
-			files: map[string]string{
-				siPackagesFile:       "pkg/sitable\n",
-				allowlistFile:        "pkg/proxy/relay.go\n",
-				"pkg/proxy/relay.go": goFile("proxy", "fmt"),
-			},
-			wantCode:   1,
-			wantStdout: "stale: pkg/proxy/relay.go",
-		},
-		{
-			name: "a repeated allowlist line cannot run",
-			files: map[string]string{
-				siPackagesFile:       "pkg/sitable\n",
-				allowlistFile:        "pkg/proxy/relay.go\npkg/proxy/relay.go\n",
-				"pkg/proxy/relay.go": goFile("proxy", si),
-			},
-			wantCode:   2,
-			wantStderr: `"pkg/proxy/relay.go" is listed twice`,
-		},
-		{
 			name: "a repeated SI root cannot run",
 			files: map[string]string{
 				siPackagesFile:       "pkg/sitable\npkg/sitable\n",
@@ -463,6 +286,24 @@ func TestRun_DataFiles(t *testing.T) {
 			},
 			wantCode:   2,
 			wantStderr: `"pkg/sitable" is listed twice`,
+		},
+		{
+			name:       "an SI root outside the repository cannot run",
+			files:      map[string]string{siPackagesFile: "pkg/sitable\n../other\n"},
+			wantCode:   2,
+			wantStderr: `"../other" is not a directory below the repository root`,
+		},
+		{
+			name:       "the repository itself is no SI root",
+			files:      map[string]string{siPackagesFile: ".\n"},
+			wantCode:   2,
+			wantStderr: `"." is not a directory below the repository root`,
+		},
+		{
+			name:       "an SI root below another cannot run",
+			files:      map[string]string{siPackagesFile: "pkg/replay/chexec\npkg/replay\n"},
+			wantCode:   2,
+			wantStderr: `"pkg/replay/chexec" is below "pkg/replay"`,
 		},
 		{
 			name: "an empty list of SI roots cannot run",

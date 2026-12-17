@@ -23,9 +23,6 @@ type Config struct {
 	// Exempt are directories whose own files the rule does not check. An
 	// entry names exactly one directory; its sub-directories are checked.
 	Exempt []string
-	// Allow is the set of files, slash-separated and relative to the tree
-	// root, that may still import a storage-integrity package.
-	Allow map[string]bool
 }
 
 // Finding is one import of a storage-integrity package by a core file.
@@ -41,22 +38,18 @@ var skippedDirs = []string{".git", "testdata", "third_party", ".claude", ".agent
 
 // Check walks the tree at root and applies the rule: a .go file, test files
 // included, whose directory is neither under an SI prefix nor exempt must not
-// import an SI package or a sub-package of one, unless cfg.Allow lists the
-// file.
-//
-// violations holds every such import by a file that is not listed. stale
-// holds every listed file that has no such import, which includes a file that
-// no longer exists and a file the rule does not apply to. Both are sorted.
+// import an SI package or a sub-package of one. It returns every such import,
+// sorted.
 //
 // A symbolic link to a .go file or to a directory is an error: the walk does
 // not follow links, so what they point to would go unchecked.
-func Check(root string, cfg Config) (violations []Finding, stale []string, err error) {
+func Check(root string, cfg Config) ([]Finding, error) {
 	siImports := make([]string, 0, len(cfg.SIPrefixes))
 	for _, prefix := range cfg.SIPrefixes {
 		siImports = append(siImports, cfg.Module+"/"+prefix)
 	}
 
-	justified := make(map[string]bool, len(cfg.Allow))
+	var violations []Finding
 	fset := token.NewFileSet()
 
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -100,34 +93,22 @@ func Check(root string, cfg Config) (violations []Finding, stale []string, err e
 			if err != nil {
 				return fmt.Errorf("read imports of %s: %w", rel, err)
 			}
-			if !underAny(imported, siImports) {
-				continue
+			if underAny(imported, siImports) {
+				violations = append(violations, Finding{File: rel, Import: imported})
 			}
-			if cfg.Allow[rel] {
-				justified[rel] = true
-				continue
-			}
-			violations = append(violations, Finding{File: rel, Import: imported})
 		}
 		return nil
 	})
 	if walkErr != nil {
-		return nil, nil, walkErr
+		return nil, walkErr
 	}
-
-	for file := range cfg.Allow {
-		if !justified[file] {
-			stale = append(stale, file)
-		}
-	}
-	sort.Strings(stale)
 	sort.Slice(violations, func(i, j int) bool {
 		if violations[i].File != violations[j].File {
 			return violations[i].File < violations[j].File
 		}
 		return violations[i].Import < violations[j].Import
 	})
-	return violations, stale, nil
+	return violations, nil
 }
 
 // checkSymlink refuses a symbolic link that could carry Go sources past the
@@ -155,17 +136,6 @@ func checkSymlink(path, rel, name string) error {
 		return fmt.Errorf("%s is a symbolic link to Go sources or to a directory; the import rule cannot check what it points to, so replace it with the files themselves", rel)
 	}
 	return nil
-}
-
-// coreExcludes returns one negative Bazel target pattern per SI root, in the
-// given order. Appended to `//...` they select every target outside the SI
-// roots.
-func coreExcludes(siPrefixes []string) []string {
-	patterns := make([]string, 0, len(siPrefixes))
-	for _, prefix := range siPrefixes {
-		patterns = append(patterns, "-//"+prefix+"/...")
-	}
-	return patterns
 }
 
 // underAny reports whether the slash-separated path equals one of the roots
