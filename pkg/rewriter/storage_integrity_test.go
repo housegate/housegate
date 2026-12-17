@@ -1,44 +1,16 @@
 package rewriter
 
 import (
-	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	pb "github.com/housegate/rewriter-proto/gen/pb"
-	"google.golang.org/protobuf/proto"
 
-	"github.com/housegate/housegate/pkg/sitable"
+	"github.com/housegate/housegate/pkg/network"
 )
-
-type fakeReadState struct {
-	parts map[string][]string
-	err   error
-	calls []string
-}
-
-func (f *fakeReadState) PromotedUnsafeParts(tableID string) ([]string, error) {
-	f.calls = append(f.calls, tableID)
-	if f.err != nil {
-		return nil, f.err
-	}
-	return f.parts[tableID], nil
-}
-
-func siOpts(rs StorageIntegrityReadState) StorageIntegrityOptions {
-	return StorageIntegrityOptions{
-		Enabled:         true,
-		TableState:      sitable.NewStatic([]string{"db1.t"}, nil, "net"),
-		DefaultReadMode: ReadModeSafe,
-		ReadState:       rs,
-	}
-}
-
-func siSnap() sitable.Snapshot {
-	return sitable.NewStatic([]string{"db1.t"}, nil, "net").Current()
-}
 
 func TestParseReadMode(t *testing.T) {
 	for raw, want := range map[string]ReadMode{"safe": ReadModeSafe, "'unsafe_latest'": ReadModeUnsafeLatest, `" safe "`: ReadModeSafe} {
@@ -54,101 +26,6 @@ func TestParseReadMode(t *testing.T) {
 	}
 }
 
-func TestBuildStorageIntegrityArgs(t *testing.T) {
-	if got, err := buildStorageIntegrityArgs(StorageIntegrityOptions{}, siSnap(), ReadModeSafe, nil); got != nil || err != nil {
-		t.Fatalf("disabled → nil args, got %v %v", got, err)
-	}
-	rs := &fakeReadState{parts: map[string][]string{"db1.t": {"all_1_1_0", "all_2_2_0"}}}
-	got, err := buildStorageIntegrityArgs(siOpts(rs), siSnap(), ReadModeSafe, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.GetReadMode() != pb.StorageIntegrityArgs_READ_MODE_SAFE || got.GetReservedRowIdColumn() != "_hg_row_id" ||
-		got.GetContractVersion() != StorageIntegrityContractV2 || len(got.GetReservedDatabases()) != 7 {
-		t.Fatalf("args = %v", got)
-	}
-	tbl := got.GetTables()["db1.t"]
-	if tbl.GetSafeTable() != "hg_safe.db1__t" || tbl.GetUnsafeTable() != "hg_unsafe.db1__t" || len(tbl.GetExcludedUnsafeParts()) != 0 {
-		t.Fatalf("safe mode table = %v (must not consult the port)", tbl)
-	}
-	got, err = buildStorageIntegrityArgs(siOpts(rs), siSnap(), ReadModeUnsafeLatest, map[string][]string{"db1.t": {"all_1_1_0", "all_2_2_0"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if parts := got.GetTables()["db1.t"].GetExcludedUnsafeParts(); len(parts) != 2 || parts[0] != "all_1_1_0" {
-		t.Fatalf("excluded = %v", parts)
-	}
-	if got.GetReadMode() != pb.StorageIntegrityArgs_READ_MODE_UNSAFE_LATEST {
-		t.Fatalf("mode = %v", got.GetReadMode())
-	}
-	if got, err := buildStorageIntegrityArgs(siOpts(rs), siSnap(), "", nil); err != nil || got.GetReadMode() != pb.StorageIntegrityArgs_READ_MODE_SAFE {
-		t.Fatalf("empty mode must mean safe: %v %v", got, err)
-	}
-	if len(rs.calls) != 0 {
-		t.Fatalf("building args must never call the port: %v", rs.calls)
-	}
-}
-
-// TestBuildStorageIntegrityArgs_EmptyTableMapStillSendsV2 is spec 2026-09-24
-// H6: an enabled deployment with no Active table still sends the contract,
-// so the engine's catch-all refuses session SET and SYSTEM.
-func TestBuildStorageIntegrityArgs_EmptyTableMapStillSendsV2(t *testing.T) {
-	opts := StorageIntegrityOptions{Enabled: true, TableState: sitable.NewFake(sitable.Pending)}
-	got, err := buildStorageIntegrityArgs(opts, opts.TableState.Current(), ReadModeSafe, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got == nil || got.GetContractVersion() != StorageIntegrityContractV2 || len(got.GetTables()) != 0 || got.GetTables() == nil {
-		t.Fatalf("args = %v, want V2 with an empty (non-nil) table map", got)
-	}
-	// With no Active table the engines learn the protected databases only
-	// from reserved_databases, so they must be sent anyway.
-	if strings.Join(got.GetReservedDatabases(), ",") != "hg_safe,hg_unsafe,hg_promote,hg_member_unsafe,hg_replica,hg_rstage,hg_xfer" {
-		t.Fatalf("reserved databases = %v, want the three SNode databases and the four stage-3 member databases", got.GetReservedDatabases())
-	}
-}
-
-func TestBuildStorageIntegrityArgs_ListsOnlyActiveTables(t *testing.T) {
-	fake := sitable.NewFake(sitable.Ordinary,
-		sitable.Table{ID: "db1.a", Status: sitable.Active},
-		sitable.Table{ID: "db1.p", Status: sitable.Pending},
-		sitable.Table{ID: "db1.r", Status: sitable.Refused},
-		sitable.Table{ID: "db1.g", Status: sitable.Gone},
-	)
-	got, err := buildStorageIntegrityArgs(StorageIntegrityOptions{Enabled: true, TableState: fake}, fake.Current(), ReadModeSafe, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got.GetTables()) != 1 || got.GetTables()["db1.a"].GetSafeTable() != "hg_safe.db1__a" {
-		t.Fatalf("tables = %v, want only the Active db1.a", got.GetTables())
-	}
-}
-
-func TestPromotedPartsFor(t *testing.T) {
-	rs := &fakeReadState{parts: map[string][]string{"db1.t": {"all_1_1_0"}}}
-	got, err := promotedPartsFor(rs, []string{"db1.t", "db1.u"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 1 || len(got["db1.t"]) != 1 || strings.Join(rs.calls, ",") != "db1.t,db1.u" {
-		t.Fatalf("parts = %v calls = %v, want exactly the accessed tables asked and only non-empty kept", got, rs.calls)
-	}
-	journalErr := errors.New("journal locked")
-	_, err = promotedPartsFor(&fakeReadState{err: journalErr}, []string{"db1.t"})
-	var rej *RejectedError
-	if !errors.As(err, &rej) || !strings.Contains(rej.Message, "journal locked") || !errors.Is(err, journalErr) {
-		t.Fatalf("port error must surface as RejectedError preserving the cause: %v", err)
-	}
-}
-
-func TestBuildStorageIntegrityArgs_unsafeLatestWithoutPortIsRejected(t *testing.T) {
-	_, err := buildStorageIntegrityArgs(siOpts(nil), siSnap(), ReadModeUnsafeLatest, nil)
-	var rej *RejectedError
-	if !errors.As(err, &rej) || !strings.Contains(rej.Message, "unsafe_latest") {
-		t.Fatalf("err = %v, want RejectedError about unsafe_latest", err)
-	}
-}
-
 func TestReadModeContext(t *testing.T) {
 	if _, ok := ReadModeFromContext(context.Background()); ok {
 		t.Fatal("empty ctx must report no mode")
@@ -159,299 +36,294 @@ func TestReadModeContext(t *testing.T) {
 	}
 }
 
-func TestStorageIntegrityScrubber(t *testing.T) {
-	s := NewStorageIntegrityScrubber(siSnap())
-	for _, tc := range []struct{ in, want string }{
-		{"Table hg_safe.db1__t does not exist", "Table db1.t does not exist"},
-		{"Missing columns: '_hg_row_id' while processing hg_unsafe.db1__t",
-			"Missing columns: '<storage-integrity>' while processing db1.t"},
-		{"Database hg_safe does not exist", "Database <storage-integrity> does not exist"},
-		{"Table other.u does not exist", "Table other.u does not exist"},
-		{"", ""},
+// recordingArgs is a StorageIntegrityArgsSource that records how the rewriter
+// drives it and answers with scripted blocks.
+type recordingArgs struct {
+	// first and second are the blocks First and Second return.
+	first, second *pb.StorageIntegrityArgs
+	secondErr     error
+	// localize are the logical databases LocalizeRoutes deletes from the
+	// routing map.
+	localize []string
+	// events is the order of the calls: "begin", "localize", "first",
+	// "second".
+	events []string
+
+	beginSQL     []string
+	beginRouting []map[string]string
+	beginCtx     []context.Context
+	firstModes   []ReadMode
+	secondModes  []ReadMode
+	secondIDs    [][]string
+}
+
+func (r *recordingArgs) Begin(ctx context.Context, sql string) (StorageIntegrityArgsPass, error) {
+	r.events = append(r.events, "begin")
+	r.beginCtx = append(r.beginCtx, ctx)
+	r.beginSQL = append(r.beginSQL, sql)
+	return r, nil
+}
+
+func (r *recordingArgs) LocalizeRoutes(logicalToRemote map[string]string) {
+	r.events = append(r.events, "localize")
+	seen := make(map[string]string, len(logicalToRemote))
+	for k, v := range logicalToRemote {
+		seen[k] = v
+	}
+	r.beginRouting = append(r.beginRouting, seen)
+	for _, db := range r.localize {
+		delete(logicalToRemote, db)
+	}
+}
+
+func (r *recordingArgs) First(mode ReadMode) (*pb.StorageIntegrityArgs, error) {
+	r.events = append(r.events, "first")
+	r.firstModes = append(r.firstModes, mode)
+	return r.first, nil
+}
+
+func (r *recordingArgs) Second(mode ReadMode, accessed []string) (*pb.StorageIntegrityArgs, error) {
+	r.secondModes = append(r.secondModes, mode)
+	r.secondIDs = append(r.secondIDs, accessed)
+	return r.second, r.secondErr
+}
+
+// nilPassArgs is a source that starts no pass.
+type nilPassArgs struct{}
+
+func (nilPassArgs) Begin(context.Context, string) (StorageIntegrityArgsPass, error) { return nil, nil }
+
+// passBackend answers successive Rewrite calls from a script and keeps every
+// request.
+type passBackend struct {
+	fakeBackend
+	script   []*pb.RewriteSQLResponse
+	requests []*pb.RewriteSQLRequest
+}
+
+func (b *passBackend) Rewrite(_ context.Context, req *pb.RewriteSQLRequest) (*pb.RewriteSQLResponse, error) {
+	b.requests = append(b.requests, req)
+	if len(b.requests) > len(b.script) {
+		return nil, errors.New("unexpected extra rewrite pass")
+	}
+	return b.script[len(b.requests)-1], nil
+}
+
+func dynamicArgsOf(req *pb.RewriteSQLRequest) *pb.RewriteTableDynamicArgs {
+	return req.GetOptions()[0].GetTableNameArgs().GetDynamicArgs()
+}
+
+// remoteRoutingFactory is a host (indexer 1) whose registry places rrdb and
+// other on indexer 2, so both get a remote upstream.
+func remoteRoutingFactory(be Backend, si StorageIntegrityOptions) *SentioNetworkFactory {
+	st := network.NewInMemoryNetworkState()
+	st.DatabaseInfos["db1"] = network.DatabaseInfo{DatabaseId: "db1", IndexerId: 1}
+	st.DatabaseInfos["rrdb"] = network.DatabaseInfo{DatabaseId: "rrdb", IndexerId: 2}
+	st.DatabaseInfos["other"] = network.DatabaseInfo{DatabaseId: "other", IndexerId: 2}
+	st.IndexerInfos[1] = network.IndexerInfo{IndexerId: 1, IndexerUrl: "self.internal", ClickhouseProxyPort: 9000}
+	st.IndexerInfos[2] = network.IndexerInfo{IndexerId: 2, IndexerUrl: "owner.internal", ClickhouseProxyPort: 9001}
+	f := NewSentioNetworkFactoryWithBackend(Options{PhysicalDatabase: "phys", Listen: "127.0.0.1:9000", StorageIntegrity: si}, st, be)
+	f.SetGetIndexerId(func() uint64 { return 1 })
+	return f
+}
+
+// siFlagged is an accessed-table list naming the given storage-integrity ids.
+func siFlagged(ids ...string) []*pb.AccessedTable {
+	var out []*pb.AccessedTable
+	for _, id := range ids {
+		db, table, _ := strings.Cut(id, ".")
+		out = append(out, &pb.AccessedTable{OriginalDatabase: db, OriginalTable: table, LogicalDatabase: db, IsStorageIntegrity: true})
+	}
+	return out
+}
+
+// TestRewrite_NilArgsSourceSendsNoBlock: without an args source the request
+// carries no storage_integrity block and the remote routing is left as built,
+// in every read mode, and an answer naming a storage-integrity table starts no
+// second pass. That is what a server with storage integrity disabled sends.
+// Enabled without a source is a wiring defect and refuses the statement before
+// the engine sees it.
+func TestRewrite_NilArgsSourceSendsNoBlock(t *testing.T) {
+	for name, ctx := range map[string]context.Context{
+		"default mode":  context.Background(),
+		"unsafe_latest": WithReadMode(context.Background(), ReadModeUnsafeLatest),
 	} {
-		if got := s.Scrub(tc.in); got != tc.want {
-			t.Errorf("Scrub(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-
-	var none *StorageIntegrityScrubber
-	if got := none.Scrub("Table hg_safe.db1__t does not exist"); got != "Table hg_safe.db1__t does not exist" {
-		t.Errorf("a nil scrubber must be a no-op, got %q", got)
-	}
-}
-
-// TestStorageIntegrityScrubber_EmptySnapshotStillRedactsReservedNames is spec
-// 2026-09-24 §6.2: the bare reserved databases (hg_safe, hg_unsafe, hg_promote)
-// and _hg_row_id are always scrubbed.
-func TestStorageIntegrityScrubber_EmptySnapshotStillRedactsReservedNames(t *testing.T) {
-	s := NewStorageIntegrityScrubber(sitable.NewFake(sitable.Pending).Current())
-	got := s.Scrub("Table hg_unsafe.db9__x does not exist in hg_safe (column _hg_row_id)")
-	want := "Table <storage-integrity>.db9__x does not exist in <storage-integrity> (column <storage-integrity>)"
-	if got != want {
-		t.Fatalf("Scrub = %q, want %q", got, want)
-	}
-}
-
-func TestStorageIntegrityScrubberCacheBuildsOncePerVersion(t *testing.T) {
-	fake := sitable.NewFake(sitable.Ordinary, sitable.Table{ID: "db1.t", Status: sitable.Active})
-	var cache StorageIntegrityScrubberCache
-	first := cache.For(fake.Current())
-	if cache.For(fake.Current()) != first || cache.Builds() != 1 {
-		t.Fatalf("same version must reuse the scrubber; builds = %d", cache.Builds())
-	}
-	fake.Set(sitable.Table{ID: "db1.t", Status: sitable.Active}, sitable.Table{ID: "db1.u", Status: sitable.Active})
-	second := cache.For(fake.Current())
-	if second == first || cache.Builds() != 2 {
-		t.Fatalf("a new version must rebuild; builds = %d", cache.Builds())
-	}
-	if got := second.Scrub("hg_safe.db1__u"); got != "db1.u" {
-		t.Fatalf("rebuilt scrubber = %q, want db1.u", got)
-	}
-}
-
-// TestStorageIntegrityScrubber_RedactsPromoteDatabase is spec 2026-09-26 T11.
-func TestStorageIntegrityScrubber_RedactsPromoteDatabase(t *testing.T) {
-	s := NewStorageIntegrityScrubber(sitable.NewFake(sitable.Pending).Current())
-	if got := s.Scrub("Table hg_promote.db1__t does not exist"); strings.Contains(got, "hg_promote") {
-		t.Fatalf("Scrub = %q, want hg_promote redacted", got)
-	}
-}
-
-// TestStorageIntegrityScrubber_RedactsStage3Databases is spec 2026-10-14 §14:
-// the stage-3 member databases are reserved, so an upstream message naming one
-// reaches no client, even with no Active table. hg_member_unsafe is redacted
-// whole, and with an Active table the qualified hg_unsafe name of that table
-// still maps back to its logical id while its member-database name does not.
-func TestStorageIntegrityScrubber_RedactsStage3Databases(t *testing.T) {
-	s := NewStorageIntegrityScrubber(sitable.NewFake(sitable.Pending).Current())
-	for _, tc := range []struct{ in, want string }{
-		{"Table hg_replica.db1__t__i3 does not exist in hg_rstage", "Table <storage-integrity>.db1__t__i3 does not exist in <storage-integrity>"},
-		{"Table hg_member_unsafe.db1__t does not exist", "Table <storage-integrity>.db1__t does not exist"},
-		{"Database hg_xfer does not exist", "Database <storage-integrity> does not exist"},
-	} {
-		if got := s.Scrub(tc.in); got != tc.want {
-			t.Errorf("Scrub(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-	active := NewStorageIntegrityScrubber(siSnap())
-	if got := active.Scrub("hg_unsafe.db1__t and hg_member_unsafe.db1__t"); got != "db1.t and <storage-integrity>.db1__t" {
-		t.Fatalf("Scrub with an Active table = %q, want the unsafe name mapped back and the member name redacted", got)
-	}
-}
-
-// replicaServingState is a host that governs db1.t (Active) and serves rrdb.a
-// and rrdb.b, owned by indexer 2, from its member's copies (spec 2026-10-14
-// §11).
-func replicaServingState() *sitable.Fake {
-	return sitable.NewFake(sitable.Ordinary,
-		sitable.Table{ID: "db1.t", Status: sitable.Active},
-		sitable.Table{ID: "rrdb.a", Status: sitable.Replica, CopyTable: "rrdb__a__i3", ReplicaOf: 2},
-		sitable.Table{ID: "rrdb.b", Status: sitable.Replica, CopyTable: "rrdb__b__i5", ReplicaOf: 2},
-	)
-}
-
-// TestBuildStorageIntegrityArgsMapsReplicaTablesToTheCopy: a Replica table is
-// listed with SafeTable = UnsafeTable = hg_replica.<CopyTable> and no excluded
-// parts in either read mode; Active tables keep their hg_safe / hg_unsafe
-// entries.
-func TestBuildStorageIntegrityArgsMapsReplicaTablesToTheCopy(t *testing.T) {
-	state := replicaServingState()
-	rs := &fakeReadState{}
-	parts := map[string][]string{"db1.t": {"all_1_1_0"}, "rrdb.a": {"all_2_2_0"}}
-	for _, mode := range []ReadMode{ReadModeSafe, ReadModeUnsafeLatest} {
-		t.Run(string(mode), func(t *testing.T) {
-			got, err := buildStorageIntegrityArgs(StorageIntegrityOptions{Enabled: true, TableState: state, ReadState: rs}, state.Current(), mode, parts)
-			if err != nil {
-				t.Fatal(err)
+		t.Run(name, func(t *testing.T) {
+			be := &passBackend{script: []*pb.RewriteSQLResponse{{Code: pb.RewriteCode_Success, SqlAfterRewrite: "x", OriginalAccessedTables: siFlagged("db1.t")}}}
+			res, err := remoteRoutingFactory(be, StorageIntegrityOptions{}).NewRewriter(&fakeSession{}).Rewrite(ctx, "USE rrdb", "")
+			if err != nil || res.SQL != "x" {
+				t.Fatalf("Rewrite = %q, %v; want the engine's answer", res.SQL, err)
 			}
-			tables := got.GetTables()
-			if len(tables) != 3 {
-				t.Fatalf("tables = %v, want db1.t, rrdb.a and rrdb.b", tables)
+			if len(be.requests) != 1 {
+				t.Fatalf("passes = %d, want 1", len(be.requests))
 			}
-			for id, copyTable := range map[string]string{"rrdb.a": "hg_replica.rrdb__a__i3", "rrdb.b": "hg_replica.rrdb__b__i5"} {
-				tbl := tables[id]
-				if tbl.GetSafeTable() != copyTable || tbl.GetUnsafeTable() != copyTable || len(tbl.GetExcludedUnsafeParts()) != 0 {
-					t.Fatalf("%s = %v, want safe and unsafe %s and no excluded parts", id, tbl, copyTable)
-				}
+			dyn := dynamicArgsOf(be.requests[0])
+			if dyn.GetStorageIntegrity() != nil {
+				t.Fatalf("storage_integrity = %v, want no block", dyn.GetStorageIntegrity())
 			}
-			if tbl := tables["db1.t"]; tbl.GetSafeTable() != "hg_safe.db1__t" || tbl.GetUnsafeTable() != "hg_unsafe.db1__t" {
-				t.Fatalf("db1.t = %v, want its hg_safe / hg_unsafe entry", tbl)
+			routing := dyn.GetLogicalDatabaseToRemoteUpstreamIndex()
+			if routing["rrdb"] != "2" || routing["other"] != "2" || len(routing) != 2 {
+				t.Fatalf("remote routing = %v, want rrdb and other on indexer 2", routing)
 			}
 		})
 	}
-	if len(rs.calls) != 0 {
-		t.Fatalf("building args must never call the port: %v", rs.calls)
-	}
-}
 
-// TestBuildStorageIntegrityArgsWithoutReplicaTablesIsUnchanged: with no
-// Replica table the block is byte-identical to the one built before replica
-// reads.
-func TestBuildStorageIntegrityArgsWithoutReplicaTablesIsUnchanged(t *testing.T) {
-	state := sitable.NewFake(sitable.Ordinary,
-		sitable.Table{ID: "db1.t", Status: sitable.Active},
-		sitable.Table{ID: "db1.p", Status: sitable.Pending},
-		sitable.Table{ID: "db1.g", Status: sitable.Gone},
-	)
-	parts := map[string][]string{"db1.t": {"all_1_1_0"}}
-	for _, tc := range []struct {
-		mode ReadMode
-		want *pb.StorageIntegrityArgs
-	}{
-		{ReadModeSafe, &pb.StorageIntegrityArgs{
-			Tables:              map[string]*pb.StorageIntegrityArgs_Table{"db1.t": {SafeTable: "hg_safe.db1__t", UnsafeTable: "hg_unsafe.db1__t"}},
-			ReadMode:            pb.StorageIntegrityArgs_READ_MODE_SAFE,
-			ReservedRowIdColumn: DefaultReservedRowIDColumn,
-			ContractVersion:     StorageIntegrityContractV2,
-			ReservedDatabases:   sitable.ReservedDatabases(),
-		}},
-		{ReadModeUnsafeLatest, &pb.StorageIntegrityArgs{
-			Tables:              map[string]*pb.StorageIntegrityArgs_Table{"db1.t": {SafeTable: "hg_safe.db1__t", UnsafeTable: "hg_unsafe.db1__t", ExcludedUnsafeParts: []string{"all_1_1_0"}}},
-			ReadMode:            pb.StorageIntegrityArgs_READ_MODE_UNSAFE_LATEST,
-			ReservedRowIdColumn: DefaultReservedRowIDColumn,
-			ContractVersion:     StorageIntegrityContractV2,
-			ReservedDatabases:   sitable.ReservedDatabases(),
-		}},
+	// Storage integrity enabled and no block for the request: a missing
+	// source, a source that starts no pass, and a pass that builds no block
+	// are refused alike, before the engine sees the statement.
+	for name, src := range map[string]StorageIntegrityArgsSource{
+		"enabled without a source is refused": nil,
+		"enabled with a nil pass is refused":  nilPassArgs{},
+		"enabled with a nil block is refused": &recordingArgs{},
 	} {
-		t.Run(string(tc.mode), func(t *testing.T) {
-			got, err := buildStorageIntegrityArgs(StorageIntegrityOptions{Enabled: true, TableState: state, ReadState: &fakeReadState{}}, state.Current(), tc.mode, parts)
-			if err != nil {
-				t.Fatal(err)
+		t.Run(name, func(t *testing.T) {
+			be := &passBackend{script: []*pb.RewriteSQLResponse{{Code: pb.RewriteCode_Success, SqlAfterRewrite: "x", StorageIntegrityContractVersion: StorageIntegrityContractV2}}}
+			_, err := remoteRoutingFactory(be, StorageIntegrityOptions{Enabled: true, Args: src}).NewRewriter(&fakeSession{}).Rewrite(context.Background(), "SELECT 1", "")
+			var rej *RejectedError
+			if !errors.As(err, &rej) || rej.Code != pb.RewriteCode_RewriteError || rej.Message != "storage-integrity rewrite classification unavailable" || rej.Cause == nil {
+				t.Fatalf("err = %v, want the storage-integrity classification refusal with its cause", err)
 			}
-			deterministic := proto.MarshalOptions{Deterministic: true}
-			gotBytes, err := deterministic.Marshal(got)
-			if err != nil {
-				t.Fatal(err)
-			}
-			wantBytes, err := deterministic.Marshal(tc.want)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !bytes.Equal(gotBytes, wantBytes) {
-				t.Fatalf("args = %v, want %v", got, tc.want)
+			if len(be.requests) != 0 {
+				t.Fatalf("passes = %d, want the refusal before the engine", len(be.requests))
 			}
 		})
 	}
 }
 
-// servedSnapshot overrides a snapshot's Active and Served lists, so a test can
-// build the inconsistent snapshots a host must never publish.
-type servedSnapshot struct {
-	sitable.Snapshot
-	active, served []sitable.Table
-}
+// TestRewrite_SecondPassOnlyUnderUnsafeLatestSuccess: the source's Second is
+// called once, with the sorted and de-duplicated storage-integrity ids of the
+// first answer, only when storage integrity is enabled, the effective mode is
+// unsafe_latest and the first answer is Success. Its block, when it returns
+// one, rides on a second request, and a nil block keeps the first answer.
+func TestRewrite_SecondPassOnlyUnderUnsafeLatestSuccess(t *testing.T) {
+	firstBlock := &pb.StorageIntegrityArgs{ContractVersion: StorageIntegrityContractV2, ReservedRowIdColumn: "first"}
+	secondBlock := &pb.StorageIntegrityArgs{ContractVersion: StorageIntegrityContractV2, ReservedRowIdColumn: "second"}
+	answer := func(sql string, code pb.RewriteCode, ids ...string) *pb.RewriteSQLResponse {
+		return &pb.RewriteSQLResponse{Code: code, SqlAfterRewrite: sql, Message: "engine message", OriginalAccessedTables: siFlagged(ids...), StorageIntegrityContractVersion: StorageIntegrityContractV2}
+	}
+	unsafeLatest := WithReadMode(context.Background(), ReadModeUnsafeLatest)
 
-func (s servedSnapshot) Active() []sitable.Table { return s.active }
-func (s servedSnapshot) Served() []sitable.Table { return s.served }
+	t.Run("unsafe_latest Success runs it once", func(t *testing.T) {
+		src := &recordingArgs{first: firstBlock, second: secondBlock}
+		be := &passBackend{script: []*pb.RewriteSQLResponse{
+			answer("pass1", pb.RewriteCode_Success, "db1.u", "db1.t", "db1.u"),
+			answer("pass2", pb.RewriteCode_Success, "db1.t", "db1.u"),
+		}}
+		res, err := remoteRoutingFactory(be, StorageIntegrityOptions{Enabled: true, Args: src, InsertLaneEnabled: true}).NewRewriter(&fakeSession{}).Rewrite(unsafeLatest, "SELECT 1", "")
+		if err != nil || res.SQL != "pass2" {
+			t.Fatalf("Rewrite = %q, %v; want the second pass", res.SQL, err)
+		}
+		if len(src.beginSQL) != 1 || !slices.Equal(src.firstModes, []ReadMode{ReadModeUnsafeLatest}) || !slices.Equal(src.secondModes, []ReadMode{ReadModeUnsafeLatest}) {
+			t.Fatalf("Begin calls = %d, First modes = %v, Second modes = %v; want one each in unsafe_latest", len(src.beginSQL), src.firstModes, src.secondModes)
+		}
+		if len(src.secondIDs) != 1 || !slices.Equal(src.secondIDs[0], []string{"db1.t", "db1.u"}) {
+			t.Fatalf("Second accessed = %v, want [[db1.t db1.u]]", src.secondIDs)
+		}
+		if len(be.requests) != 2 || dynamicArgsOf(be.requests[0]).GetStorageIntegrity().GetReservedRowIdColumn() != "first" || dynamicArgsOf(be.requests[1]).GetStorageIntegrity().GetReservedRowIdColumn() != "second" {
+			t.Fatalf("requests = %v, want the first block then the second", be.requests)
+		}
+	})
 
-// TestBuildStorageIntegrityArgsRefusesATableBothActiveAndReplica: a table id
-// listed both Active and Replica, or a Replica table without a copy table, is
-// refused rather than mapped to either surface.
-func TestBuildStorageIntegrityArgsRefusesATableBothActiveAndReplica(t *testing.T) {
-	base := sitable.NewFake(sitable.Ordinary).Current()
+	t.Run("a nil second block keeps the first answer", func(t *testing.T) {
+		src := &recordingArgs{first: firstBlock}
+		be := &passBackend{script: []*pb.RewriteSQLResponse{answer("pass1", pb.RewriteCode_Success, "db1.t")}}
+		res, err := remoteRoutingFactory(be, StorageIntegrityOptions{Enabled: true, Args: src, InsertLaneEnabled: true}).NewRewriter(&fakeSession{}).Rewrite(unsafeLatest, "SELECT 1", "")
+		if err != nil || res.SQL != "pass1" || len(be.requests) != 1 || len(src.secondIDs) != 1 {
+			t.Fatalf("Rewrite = %q, %v; passes = %d, Second calls = %d; want the first answer after one Second call", res.SQL, err, len(be.requests), len(src.secondIDs))
+		}
+	})
+
+	t.Run("a Second error fails the statement", func(t *testing.T) {
+		refusal := &RejectedError{Code: pb.RewriteCode_RewriteError, Message: "refused by the source"}
+		src := &recordingArgs{first: firstBlock, secondErr: refusal}
+		be := &passBackend{script: []*pb.RewriteSQLResponse{answer("pass1", pb.RewriteCode_Success, "db1.t")}}
+		res, err := remoteRoutingFactory(be, StorageIntegrityOptions{Enabled: true, Args: src, InsertLaneEnabled: true}).NewRewriter(&fakeSession{}).Rewrite(unsafeLatest, "SELECT 1", "")
+		if !errors.Is(err, refusal) || res.SQL != "" || len(be.requests) != 1 {
+			t.Fatalf("Rewrite = %q, %v; passes = %d; want the source's refusal and no statement", res.SQL, err, len(be.requests))
+		}
+	})
+
 	for name, tc := range map[string]struct {
-		snap sitable.Snapshot
-		id   string
+		ctx     context.Context
+		si      StorageIntegrityOptions
+		code    pb.RewriteCode
+		wantRej bool
 	}{
-		"both Active and Replica": {servedSnapshot{Snapshot: base,
-			active: []sitable.Table{{ID: "rrdb.a", Status: sitable.Active}},
-			served: []sitable.Table{{ID: "rrdb.a", Status: sitable.Replica, CopyTable: "rrdb__a__i3", ReplicaOf: 2}},
-		}, "rrdb.a"},
-		"Replica without a copy table": {servedSnapshot{Snapshot: base,
-			served: []sitable.Table{{ID: "rrdb.b", Status: sitable.Replica, ReplicaOf: 2}},
-		}, "rrdb.b"},
+		"safe mode":                         {ctx: context.Background(), si: StorageIntegrityOptions{Enabled: true}, code: pb.RewriteCode_Success},
+		"explicit safe over a default":      {ctx: WithReadMode(context.Background(), ReadModeSafe), si: StorageIntegrityOptions{Enabled: true, DefaultReadMode: ReadModeUnsafeLatest}, code: pb.RewriteCode_Success},
+		"unsafe_latest refused":             {ctx: unsafeLatest, si: StorageIntegrityOptions{Enabled: true}, code: pb.RewriteCode_UnsupportedStatement, wantRej: true},
+		"unsafe_latest rewrite error":       {ctx: unsafeLatest, si: StorageIntegrityOptions{Enabled: true}, code: pb.RewriteCode_RewriteError, wantRej: true},
+		"unsafe_latest with it not enabled": {ctx: unsafeLatest, si: StorageIntegrityOptions{}, code: pb.RewriteCode_Success},
 	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := buildStorageIntegrityArgs(StorageIntegrityOptions{Enabled: true}, tc.snap, ReadModeSafe, nil)
-			want := "storage-integrity table " + tc.id + " is listed both Active and Replica, or Replica without a copy table"
+		t.Run(name+" never runs it", func(t *testing.T) {
+			src := &recordingArgs{first: firstBlock, second: secondBlock}
+			tc.si.Args = src
+			tc.si.InsertLaneEnabled = true
+			be := &passBackend{script: []*pb.RewriteSQLResponse{answer("pass1", tc.code, "db1.t")}}
+			_, err := remoteRoutingFactory(be, tc.si).NewRewriter(&fakeSession{}).Rewrite(tc.ctx, "SELECT 1", "")
 			var rej *RejectedError
-			if !errors.As(err, &rej) || rej.Code != pb.RewriteCode_RewriteError || rej.Message != want {
-				t.Fatalf("err = %v, want RewriteError %q", err, want)
+			if errors.As(err, &rej) != tc.wantRej || (err != nil) != tc.wantRej {
+				t.Fatalf("err = %v, want a rejection: %v", err, tc.wantRej)
 			}
-		})
-	}
-}
-
-// TestUnsafeLatestIsRefusedForReplicaTables is spec 2026-10-14 §11 Read modes:
-// an unsafe_latest read of a Replica table is refused after the classification
-// pass, naming safe mode and the owner, before the promotion port and before
-// anything is returned for ClickHouse; the same read in safe mode passes, and
-// unsafe_latest of an Active table still takes its two passes.
-func TestUnsafeLatestIsRefusedForReplicaTables(t *testing.T) {
-	const want = "storage_integrity read mode unsafe_latest is not available for rrdb.a: it is served read-only from a copy of indexer 2's published data; read it with SQL_x_read_mode='safe'"
-	classified := func(sql string, ids ...string) *pb.RewriteSQLResponse {
-		return acknowledgedSIResponse(&pb.RewriteSQLResponse{Code: pb.RewriteCode_Success, SqlAfterRewrite: sql, StatementType: pb.StatementType_STATEMENT_TYPE_SELECT, OriginalAccessedTables: siAccessed(ids...)})
-	}
-	for name, accessed := range map[string][]string{
-		"the Replica table alone":    {"rrdb.a"},
-		"with an Active table":       {"db1.t", "rrdb.a"},
-		"with another Replica table": {"rrdb.a", "rrdb.b"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			rs := &fakeReadState{parts: map[string][]string{"db1.t": {"all_1_1_0"}}}
-			be := &sequenceBackend{script: []*pb.RewriteSQLResponse{classified("pass1", accessed...), classified("pass2", accessed...)}}
-			res, err := dynamicSIFactory(be, replicaServingState(), rs).NewRewriter(&fakeSession{}).Rewrite(WithReadMode(context.Background(), ReadModeUnsafeLatest), "SELECT count() FROM rrdb.a", "")
-			var rej *RejectedError
-			if !errors.As(err, &rej) || rej.Code != pb.RewriteCode_RewriteError || rej.Message != want {
-				t.Fatalf("err = %v, want RewriteError %q", err, want)
-			}
-			if res.SQL != "" || len(be.requests) != 1 || len(rs.calls) != 0 {
-				t.Fatalf("SQL=%q passes=%d port calls=%v, want nothing returned, one pass and no port call", res.SQL, len(be.requests), rs.calls)
+			if len(src.secondIDs) != 0 || len(be.requests) != 1 || len(src.firstModes) != 1 {
+				t.Fatalf("Second calls = %d, passes = %d, First calls = %d; want 0, 1 and 1", len(src.secondIDs), len(be.requests), len(src.firstModes))
 			}
 		})
 	}
 
-	safe := &sequenceBackend{script: []*pb.RewriteSQLResponse{classified("safe pass", "rrdb.a")}}
-	if res, err := dynamicSIFactory(safe, replicaServingState(), &fakeReadState{}).NewRewriter(&fakeSession{}).Rewrite(WithReadMode(context.Background(), ReadModeSafe), "SELECT count() FROM rrdb.a", ""); err != nil || res.SQL != "safe pass" {
-		t.Fatalf("safe read of a Replica table = %q, %v; want it rewritten", res.SQL, err)
-	}
-
-	active := &sequenceBackend{script: []*pb.RewriteSQLResponse{classified("pass1", "db1.t"), classified("pass2", "db1.t")}}
-	rs := &fakeReadState{parts: map[string][]string{"db1.t": {"all_1_1_0"}}}
-	if res, err := dynamicSIFactory(active, replicaServingState(), rs).NewRewriter(&fakeSession{}).Rewrite(WithReadMode(context.Background(), ReadModeUnsafeLatest), "SELECT count() FROM db1.t", ""); err != nil || res.SQL != "pass2" {
-		t.Fatalf("unsafe_latest of an Active table = %q, %v; want the second pass", res.SQL, err)
-	}
-}
-
-// TestUnsafeLatestNeverSendsTheCopyTwice: SafeTable = UnsafeTable = the copy,
-// so an engine's unsafe_latest rendering reads the copy twice (hg_safe UNION
-// ALL hg_unsafe). That classification pass is never returned for ClickHouse:
-// the Rewrite result is empty, no second pass runs, and the copy entry the
-// engine saw carries no excluded parts.
-func TestUnsafeLatestNeverSendsTheCopyTwice(t *testing.T) {
-	const doubled = "SELECT count() FROM (SELECT * FROM hg_replica.rrdb__a__i3 UNION ALL SELECT * FROM hg_replica.rrdb__a__i3 WHERE _part NOT IN ())"
-	be := &sequenceBackend{script: []*pb.RewriteSQLResponse{
-		acknowledgedSIResponse(&pb.RewriteSQLResponse{Code: pb.RewriteCode_Success, SqlAfterRewrite: doubled, StatementType: pb.StatementType_STATEMENT_TYPE_SELECT, OriginalAccessedTables: siAccessed("rrdb.a")}),
-		acknowledgedSIResponse(&pb.RewriteSQLResponse{Code: pb.RewriteCode_Success, SqlAfterRewrite: doubled, StatementType: pb.StatementType_STATEMENT_TYPE_SELECT, OriginalAccessedTables: siAccessed("rrdb.a")}),
-	}}
-	rs := &fakeReadState{parts: map[string][]string{"rrdb.a": {"all_9_9_0"}}}
-	res, err := dynamicSIFactory(be, replicaServingState(), rs).NewRewriter(&fakeSession{}).Rewrite(WithReadMode(context.Background(), ReadModeUnsafeLatest), "SELECT count() FROM rrdb.a", "")
-	if err == nil || res.SQL != "" || strings.Contains(res.SQL, "hg_replica") {
-		t.Fatalf("Rewrite = %q, %v; want a refusal and no statement for ClickHouse", res.SQL, err)
-	}
-	if len(be.requests) != 1 || len(rs.calls) != 0 {
-		t.Fatalf("passes=%d port calls=%v, want the classification pass only", len(be.requests), rs.calls)
-	}
-	entry := siArgsOf(be.requests[0]).GetTables()["rrdb.a"]
-	if entry.GetSafeTable() != "hg_replica.rrdb__a__i3" || entry.GetUnsafeTable() != "hg_replica.rrdb__a__i3" || len(entry.GetExcludedUnsafeParts()) != 0 {
-		t.Fatalf("classification entry = %v, want the copy on both surfaces and no excluded parts", entry)
-	}
-}
-
-// TestScrubberMapsTheCopyBackToItsLogicalTable: an upstream message naming a
-// served copy maps back to the logical table; any other hg_replica name stays
-// redacted.
-func TestScrubberMapsTheCopyBackToItsLogicalTable(t *testing.T) {
-	s := NewStorageIntegrityScrubber(replicaServingState().Current())
-	for _, tc := range []struct{ in, want string }{
-		{"Table hg_replica.rrdb__a__i3 does not exist", "Table rrdb.a does not exist"},
-		{"Missing columns: 'x' while processing hg_replica.rrdb__b__i5", "Missing columns: 'x' while processing rrdb.b"},
-		{"Table hg_replica.rrdb__a__i2 does not exist", "Table <storage-integrity>.rrdb__a__i2 does not exist"},
-		{"Database hg_replica does not exist", "Database <storage-integrity> does not exist"},
-		{"Table hg_safe.db1__t does not exist", "Table db1.t does not exist"},
-	} {
-		if got := s.Scrub(tc.in); got != tc.want {
-			t.Errorf("Scrub(%q) = %q, want %q", tc.in, got, tc.want)
+	t.Run("default unsafe_latest runs it", func(t *testing.T) {
+		src := &recordingArgs{first: firstBlock, second: secondBlock}
+		be := &passBackend{script: []*pb.RewriteSQLResponse{answer("pass1", pb.RewriteCode_Success, "db1.t"), answer("pass2", pb.RewriteCode_Success, "db1.t")}}
+		si := StorageIntegrityOptions{Enabled: true, Args: src, DefaultReadMode: ReadModeUnsafeLatest, InsertLaneEnabled: true}
+		if res, err := remoteRoutingFactory(be, si).NewRewriter(&fakeSession{}).Rewrite(context.Background(), "SELECT 1", ""); err != nil || res.SQL != "pass2" {
+			t.Fatalf("Rewrite = %q, %v; want the second pass", res.SQL, err)
 		}
+		if !slices.Equal(src.firstModes, []ReadMode{ReadModeUnsafeLatest}) || len(src.secondIDs) != 1 {
+			t.Fatalf("First modes = %v, Second calls = %d; want the default mode and one Second call", src.firstModes, len(src.secondIDs))
+		}
+	})
+}
+
+// TestRewrite_BeginMayLocalizeRoutes: Begin receives the statement first, the
+// pass then receives the routing map after the remote upstreams are built, and
+// an entry it deletes is absent from the request while the others stay. The
+// map belongs to one statement: the next statement is routed from the registry
+// again.
+func TestRewrite_BeginMayLocalizeRoutes(t *testing.T) {
+	type ctxKey struct{}
+	src := &recordingArgs{localize: []string{"rrdb"}}
+	be := &passBackend{script: []*pb.RewriteSQLResponse{
+		{Code: pb.RewriteCode_Success, SqlAfterRewrite: "one"},
+		{Code: pb.RewriteCode_Success, SqlAfterRewrite: "two"},
+	}}
+	rw := remoteRoutingFactory(be, StorageIntegrityOptions{Args: src}).NewRewriter(&fakeSession{})
+	ctx := context.WithValue(context.Background(), ctxKey{}, "query")
+	if _, err := rw.Rewrite(ctx, "USE rrdb", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(src.beginSQL, []string{"USE rrdb"}) || src.beginCtx[0].Value(ctxKey{}) != "query" {
+		t.Fatalf("Begin saw sql %v and context value %v, want the statement and the Rewrite context", src.beginSQL, src.beginCtx[0].Value(ctxKey{}))
+	}
+	if !slices.Equal(src.events, []string{"begin", "localize", "first"}) {
+		t.Fatalf("calls = %v, want Begin, then LocalizeRoutes, then First", src.events)
+	}
+	if got := src.beginRouting[0]; got["rrdb"] != "2" || got["other"] != "2" || len(got) != 2 {
+		t.Fatalf("LocalizeRoutes saw routing %v, want rrdb and other on indexer 2", got)
+	}
+	dyn := dynamicArgsOf(be.requests[0])
+	routing := dyn.GetLogicalDatabaseToRemoteUpstreamIndex()
+	if _, mapped := routing["rrdb"]; mapped || routing["other"] != "2" {
+		t.Fatalf("request routing = %v, want rrdb local and other kept on indexer 2", routing)
+	}
+	if dyn.GetRemoteUpstreams()["2"] == nil {
+		t.Fatalf("remote upstreams = %v, want indexer 2 kept for the other database", dyn.GetRemoteUpstreams())
+	}
+
+	src.localize = nil
+	if _, err := rw.Rewrite(ctx, "SELECT 1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := dynamicArgsOf(be.requests[1]).GetLogicalDatabaseToRemoteUpstreamIndex(); got["rrdb"] != "2" || got["other"] != "2" {
+		t.Fatalf("next statement's routing = %v, want it built from the registry again", got)
 	}
 }

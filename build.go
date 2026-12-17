@@ -57,6 +57,7 @@ import (
 	"github.com/housegate/housegate/pkg/reservedns"
 	"github.com/housegate/housegate/pkg/rewriter"
 	"github.com/housegate/housegate/pkg/siauth"
+	"github.com/housegate/housegate/pkg/sirewrite"
 	"github.com/housegate/housegate/pkg/sitable"
 	"github.com/housegate/housegate/pkg/sqlmeta"
 
@@ -203,16 +204,16 @@ func resolveNativeLibraryPath(engine, explicitPath, release, sha256, baseURL str
 	return p, nil
 }
 
-// storageIntegrityRewriterOptions derives the rewriter's SI options: the
-// table-state port (nil when storage integrity is disabled), the default read
-// mode, the host read-state port, and whether the signed INSERT lane
-// (ingress) is on.
-func storageIntegrityRewriterOptions(cfg *config.Config, rs rewriter.StorageIntegrityReadState, state sitable.TableState) rewriter.StorageIntegrityOptions {
+// storageIntegrityRewriterOptions derives the rewriter's SI options: the args
+// source over the table-state port (nil when storage integrity is disabled)
+// and the host read-state port, the default read mode, and whether the signed
+// INSERT lane (ingress) is on. The source is built in both cases; with storage
+// integrity disabled it builds no block.
+func storageIntegrityRewriterOptions(cfg *config.Config, rs sirewrite.ReadState, state sitable.TableState) rewriter.StorageIntegrityOptions {
 	return rewriter.StorageIntegrityOptions{
 		Enabled:           state != nil,
-		TableState:        state,
+		Args:              sirewrite.NewArgsSource(sirewrite.ArgsOptions{Enabled: state != nil, TableState: state, ReadState: rs}),
 		DefaultReadMode:   rewriter.ReadMode(cfg.StorageIntegrity.Read.DefaultMode),
-		ReadState:         rs,
 		InsertLaneEnabled: cfg.StorageIntegrity.Ingress.Enabled,
 	}
 }
@@ -1034,7 +1035,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		}
 		if siOptions.Enabled {
 			rewritePlug.RequiredStorageIntegrityContractVersion = rewriter.StorageIntegrityContractV2
-			rewritePlug.TableState = siState
+			rewritePlug.Extension = sirewrite.NewQueryExtension(siState)
 		}
 	}
 

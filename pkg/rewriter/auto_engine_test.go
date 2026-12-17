@@ -70,7 +70,7 @@ func stubNativeLoader(t *testing.T, err error) *[]string {
 	t.Helper()
 	var loaded []string
 	prev := loadNativeBackend
-	loadNativeBackend = func(opts Options) (backend, error) {
+	loadNativeBackend = func(opts Options) (Backend, error) {
 		loaded = append(loaded, opts.NativeLibraryPath)
 		if err != nil {
 			return nil, err

@@ -46,7 +46,7 @@ const autoGRPCMaxBackoff = time.Second
 // release tag.
 const EngineVersionUnknown = "unknown"
 
-// backend abstracts the rewrite transport: the remote sql-rewriter gRPC
+// Backend abstracts the rewrite transport: the remote sql-rewriter gRPC
 // service or the in-process rewriter-go engine. Both speak the same proto
 // contract; sentioRewriter cannot tell them apart. All per-session logic
 // (dynamic args, USE mirroring, the fail-closed rejection policy) lives
@@ -58,7 +58,12 @@ const EngineVersionUnknown = "unknown"
 // the native engine it is advisory — an FFI call cannot be interrupted
 // mid-flight, but calls are local and fast, so deadlines effectively
 // never fire there.
-type backend interface {
+//
+// It is exported so that a package outside rewriter can drive a factory over
+// a transport of its own (NewSentioNetworkFactoryWithBackend), as the
+// storage-integrity tests do with a scripted one (internal design doc
+// 2026-12-16-repo-consolidation).
+type Backend interface {
 	Rewrite(ctx context.Context, req *pb.RewriteSQLRequest) (*pb.RewriteSQLResponse, error)
 	RewriteErrorMessage(ctx context.Context, req *pb.RewriteErrorMessageRequest) (*pb.RewriteErrorMessageResponse, error)
 	MaterializeSQL(ctx context.Context, req *pb.MaterializeSQLRequest) (*pb.MaterializeSQLResponse, error)
@@ -202,7 +207,7 @@ func (b *grpcBackend) Close() error { return b.conn.Close() }
 // the gRPC client by construction). The FFI library resolution order is
 // opts.NativeLibraryPath, then POLYGLOT_SQL_FFI_PATH, then the system
 // default locations.
-func newNativeBackend(opts Options) (backend, error) {
+func newNativeBackend(opts Options) (Backend, error) {
 	svc, err := rewritergo.NewService(opts.NativeLibraryPath)
 	if err != nil {
 		return nil, fmt.Errorf("load native rewriter (lib=%q): %w", opts.NativeLibraryPath, err)
@@ -218,7 +223,7 @@ var loadNativeBackend = newNativeBackend
 // selectedBackend is a constructed backend and the engine that serves it:
 // EngineGRPC or EngineNative, never EngineAuto.
 type selectedBackend struct {
-	backend backend
+	backend Backend
 	engine  string
 	version string
 }

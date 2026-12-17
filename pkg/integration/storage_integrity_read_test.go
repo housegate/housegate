@@ -85,7 +85,7 @@ func TestStorageIntegrityRead_SafeAndUnsafeLatest(t *testing.T) {
 	}
 	proxy := testenv.StartServerProxy(t, chEnv.Addr,
 		testenv.WithExtraDatabases("db1"),
-		testenv.WithStorageIntegrityReadState(port),
+		testenv.WithHousegateOptions(func(o *housegate.Options) { o.StorageIntegrityReadState = port }),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			cfg.Rewriter.Engine = "native"
 			cfg.Rewriter.NativeLibraryPath = lib
@@ -265,7 +265,7 @@ func TestStorageIntegrityRead_CriticalStatementsAreRefused(t *testing.T) {
 	for _, mode := range []string{"observe", "enforce"} {
 		proxy := testenv.StartServerProxy(t, chEnv.Addr,
 			testenv.WithExtraDatabases("db1"),
-			testenv.WithStorageIntegrityReadState(port),
+			testenv.WithHousegateOptions(func(o *housegate.Options) { o.StorageIntegrityReadState = port }),
 			testenv.WithConfigMutator(func(cfg *config.Config) {
 				cfg.Rewriter.Engine = "native"
 				cfg.Rewriter.NativeLibraryPath = lib
@@ -500,7 +500,9 @@ func TestStorageIntegrityRead_SessionLevelSetIsRefused(t *testing.T) {
 
 	withSI := testenv.StartServerProxy(t, chEnv.Addr,
 		testenv.WithExtraDatabases("db1"),
-		testenv.WithStorageIntegrityReadState(&siReadStateStub{parts: map[string][]string{}}),
+		testenv.WithHousegateOptions(func(o *housegate.Options) {
+			o.StorageIntegrityReadState = &siReadStateStub{parts: map[string][]string{}}
+		}),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			cfg.Rewriter.Engine = "native"
 			cfg.Rewriter.NativeLibraryPath = lib

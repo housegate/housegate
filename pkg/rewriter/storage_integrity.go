@@ -3,15 +3,10 @@ package rewriter
 import (
 	"context"
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
-	"sync"
 
 	pb "github.com/housegate/rewriter-proto/gen/pb"
-
-	"github.com/housegate/housegate/pkg/sitable"
-	"github.com/housegate/housegate/pkg/sqlsurface"
 )
 
 // ReadModeSettingKey is the per-query ClickHouse custom setting that selects
@@ -45,25 +40,57 @@ func ParseReadMode(raw string) (ReadMode, error) {
 	return "", fmt.Errorf("%s: invalid value %q (want 'safe' or 'unsafe_latest')", ReadModeSettingKey, raw)
 }
 
-// StorageIntegrityReadState is the host port supplying the unsafe parts a
-// promotion already copied into hg_safe but whose cleanup is not yet
-// acknowledged (Spec G D2). sentio-node satisfies it with *snode.Role. Nil
-// means "no co-located SNode": unsafe_latest is refused, never degraded.
-type StorageIntegrityReadState interface {
-	PromotedUnsafeParts(tableID string) ([]string, error)
+// StorageIntegrityArgsSource is the port through which the rewriter obtains
+// the storage_integrity block of a rewrite request. Core owns the port and
+// forwards the block; the storage-integrity package that owns the table state
+// implements it (internal design doc 2026-12-16-repo-consolidation), so this
+// package builds no block and imports no table-state type.
+type StorageIntegrityArgsSource interface {
+	// Begin starts one statement. sentioRewriter calls it once per Rewrite,
+	// before it builds the statement's database map and remote routing, so
+	// a source that takes a snapshot of its state takes it before anything
+	// else of the statement is read. ctx is the Rewrite context, sql the
+	// client's statement. A nil pass builds no block and changes no route.
+	// An error fails the statement closed.
+	Begin(ctx context.Context, sql string) (StorageIntegrityArgsPass, error)
+}
+
+// StorageIntegrityArgsPass yields the storage_integrity blocks of one
+// statement, all from the state Begin took.
+type StorageIntegrityArgsPass interface {
+	// LocalizeRoutes is called once, after the remote routing of the
+	// statement is built and before the first request. logicalToRemote is
+	// the logical-database-to-remote-upstream index of this statement only;
+	// the pass may delete entries from it, and the request then routes those
+	// databases locally.
+	LocalizeRoutes(logicalToRemote map[string]string)
+	// First returns the block of the first request for the effective read
+	// mode ("" means safe). A nil block sends none, which the rewriter
+	// accepts only with storage integrity disabled. An error fails the
+	// statement before any request is sent.
+	First(mode ReadMode) (*pb.StorageIntegrityArgs, error)
+	// Second is called at most once, and only with storage integrity enabled,
+	// after a first request in unsafe_latest mode that First built a block
+	// for was answered with Success. accessed is the sorted, de-duplicated
+	// list of the logical ids the engine flagged as storage-integrity
+	// tables. It returns the block of a second request, or nil when the
+	// first answer stands. An error fails the statement; the first answer is
+	// then discarded.
+	Second(mode ReadMode, accessed []string) (*pb.StorageIntegrityArgs, error)
 }
 
 // StorageIntegrityOptions is the read-surface slice of rewriter.Options.
 type StorageIntegrityOptions struct {
-	// Enabled is storage_integrity.enabled. It activates the V2 contract on
-	// every request, fail-closed handling and the acknowledgement gate,
-	// independent of how many tables are Active (spec 2026-09-24 H6).
+	// Enabled is storage_integrity.enabled. It activates fail-closed handling
+	// and the contract-V2 acknowledgement gate on every answer, independent
+	// of how many tables are Active (spec 2026-09-24 H6).
 	Enabled bool
-	// TableState supplies the per-query snapshot when the caller did not
-	// attach one to the context (WithTableSnapshot). Required when Enabled.
-	TableState      sitable.TableState
-	DefaultReadMode ReadMode                  // "" → safe
-	ReadState       StorageIntegrityReadState // nil → unsafe_latest refused
+	// Args builds the storage_integrity block of every request. Nil sends no
+	// block and leaves the remote routing as built, which is what a server
+	// without storage integrity does. Required when Enabled: an enabled
+	// rewriter refuses every statement it has no block for.
+	Args            StorageIntegrityArgsSource
+	DefaultReadMode ReadMode // "" → safe
 	// InsertLaneEnabled is true when the SI ingress plugin is wired (it then
 	// owns INSERT admission). When false, an INSERT whose accessed tables
 	// include an SI table is rejected here (plan deviation D-1).
@@ -78,31 +105,6 @@ type StorageIntegrityOptions struct {
 func storageIntegrityInsertLaneDisabledMessage(key string) string {
 	return "storage-integrity table " + key +
 		" accepts INSERT only through the signed statement lane, which is not enabled on this server"
-}
-
-type tableSnapshotCtxKey struct{}
-
-// WithTableSnapshot attaches the query's table-state snapshot. The rewrite
-// plugin takes exactly one snapshot per query and every stage reads it.
-func WithTableSnapshot(ctx context.Context, snap sitable.Snapshot) context.Context {
-	return context.WithValue(ctx, tableSnapshotCtxKey{}, snap)
-}
-
-// TableSnapshotFromContext returns the snapshot attached by WithTableSnapshot.
-func TableSnapshotFromContext(ctx context.Context) (sitable.Snapshot, bool) {
-	snap, ok := ctx.Value(tableSnapshotCtxKey{}).(sitable.Snapshot)
-	return snap, ok && snap != nil
-}
-
-// snapshotFor returns the query's snapshot, falling back to the current one.
-func (o StorageIntegrityOptions) snapshotFor(ctx context.Context) sitable.Snapshot {
-	if snap, ok := TableSnapshotFromContext(ctx); ok {
-		return snap
-	}
-	if o.TableState != nil {
-		return o.TableState.Current()
-	}
-	return sitable.NewSnapshot(0, sitable.Ordinary, nil)
 }
 
 type readModeCtxKey struct{}
@@ -163,139 +165,6 @@ func (e *UnavailableError) Error() string {
 
 func (e *UnavailableError) Unwrap() error { return e.Cause }
 
-// buildStorageIntegrityArgs renders the proto block for one call. It returns
-// nil only when storage integrity is disabled; when enabled the block is sent
-// even with an empty table map, because the V2 contract is activated by
-// version (spec 2026-09-24 H6), and it always names the reserved databases. Every Active table of the snapshot is listed;
-// parts carries the promoted-but-not-yet-cleaned unsafe parts of the Active
-// tables the query accesses, and is consulted only in unsafe_latest mode.
-//
-// Every Replica table (spec 2026-10-14 §11) is listed too, with SafeTable =
-// UnsafeTable = hg_replica.<CopyTable> (both engines refuse an empty unsafe
-// table) and no excluded parts in any mode; unsafe_latest reads of it are
-// refused after the first pass (requireNoReplicaUnderUnsafeLatest), so the
-// copy is never read twice. A Replica table without a copy table, or listed
-// Active too, is refused.
-func buildStorageIntegrityArgs(opts StorageIntegrityOptions, snap sitable.Snapshot, mode ReadMode, parts map[string][]string) (*pb.StorageIntegrityArgs, error) {
-	if !opts.Enabled {
-		return nil, nil
-	}
-	if mode == "" {
-		mode = ReadModeSafe
-	}
-	active := snap.Active()
-	served := snap.Served()
-	out := &pb.StorageIntegrityArgs{
-		Tables:              make(map[string]*pb.StorageIntegrityArgs_Table, len(active)+len(served)),
-		ReadMode:            pb.StorageIntegrityArgs_READ_MODE_SAFE,
-		ReservedRowIdColumn: DefaultReservedRowIDColumn,
-		ContractVersion:     StorageIntegrityContractV2,
-		// Sent on every enabled request: under V2 the engines protect these
-		// databases even when no table is Active (plan A handoff).
-		ReservedDatabases: sitable.ReservedDatabases(),
-	}
-	if mode == ReadModeUnsafeLatest {
-		if opts.ReadState == nil {
-			return nil, &RejectedError{Code: pb.RewriteCode_RewriteError,
-				Message: "storage_integrity read mode unsafe_latest is unavailable on this housegate: no promotion-state port (co-located SNode) is wired"}
-		}
-		out.ReadMode = pb.StorageIntegrityArgs_READ_MODE_UNSAFE_LATEST
-	}
-	for _, t := range active {
-		phys := sitable.PhysicalTable(t.ID)
-		entry := &pb.StorageIntegrityArgs_Table{
-			SafeTable:   sitable.SafeDatabase + "." + phys,
-			UnsafeTable: sitable.UnsafeDatabase + "." + phys,
-		}
-		if mode == ReadModeUnsafeLatest {
-			entry.ExcludedUnsafeParts = parts[t.ID]
-		}
-		out.Tables[t.ID] = entry
-	}
-	for _, t := range served {
-		if _, isActive := out.Tables[t.ID]; isActive || t.CopyTable == "" {
-			return nil, &RejectedError{Code: pb.RewriteCode_RewriteError,
-				Message: fmt.Sprintf("storage-integrity table %s is listed both Active and Replica, or Replica without a copy table", t.ID)}
-		}
-		replica := sitable.ReplicaDatabase + "." + t.CopyTable
-		out.Tables[t.ID] = &pb.StorageIntegrityArgs_Table{SafeTable: replica, UnsafeTable: replica}
-	}
-	return out, nil
-}
-
-// promotedPartsFor fetches the promoted-but-not-yet-cleaned unsafe parts of
-// exactly the given Active tables (spec 2026-09-24 §6.2). Every port error is a
-// RejectedError: unsafe_latest fails closed, never degrades (Spec G D2).
-func promotedPartsFor(rs StorageIntegrityReadState, tableIDs []string) (map[string][]string, error) {
-	out := make(map[string][]string, len(tableIDs))
-	for _, id := range tableIDs {
-		parts, err := rs.PromotedUnsafeParts(id)
-		if err != nil {
-			return nil, &RejectedError{Code: pb.RewriteCode_RewriteError,
-				Message: fmt.Sprintf("storage_integrity read mode unsafe_latest: cannot resolve promoted unsafe parts for %s: %v", id, err),
-				Cause:   err}
-		}
-		if len(parts) > 0 {
-			out[id] = parts
-		}
-	}
-	return out, nil
-}
-
-// requireNoReplicaUnderUnsafeLatest refuses an unsafe_latest read of a table
-// the host serves from its member's copy (spec 2026-10-14 §11 Read modes): the
-// copy holds the owner's published safe data only, and its args entry names
-// the copy as both surfaces, so the first pass's rendering would read it
-// twice. It runs on the first pass's accessed ids, before anything reaches
-// ClickHouse, and names the first served id in sorted order.
-func requireNoReplicaUnderUnsafeLatest(snap sitable.Snapshot, ids []string) error {
-	owners := make(map[string]uint64)
-	for _, t := range snap.Served() {
-		owners[t.ID] = t.ReplicaOf
-	}
-	for _, id := range ids {
-		if owner, served := owners[id]; served {
-			return &RejectedError{Code: pb.RewriteCode_RewriteError,
-				Message: fmt.Sprintf("storage_integrity read mode unsafe_latest is not available for %s: it is served read-only from a copy of indexer %d's published data; read it with SQL_x_read_mode='safe'", id, owner)}
-		}
-	}
-	return nil
-}
-
-// localizeReplicaServedUse drops the remote mapping of the target of a bare
-// USE (the form forward.Plugin routes, sqlsurface.ParseUseDatabase) when the
-// query's snapshot serves that database from a member's copy (spec 2026-10-14
-// §11): forward.Plugin kept the session on this host, and both engines refuse
-// a USE of a remote-mapped database. A USE names no table, so no read loses
-// its remote mapping; every later statement rebuilds the mapping and keeps it.
-func localizeReplicaServedUse(sql string, snap sitable.Snapshot, logicalToRemote map[string]string) {
-	if len(logicalToRemote) == 0 || snap == nil {
-		return
-	}
-	db, ok := sqlsurface.ParseUseDatabase(sql)
-	if ok && slices.Contains(sitable.ServedDatabases(snap), db) {
-		delete(logicalToRemote, db)
-	}
-}
-
-// requireActiveAccessedIDs refuses an SI-flagged accessed id that is not an
-// Active table of the query's snapshot. unsafe_latest keys its exclusions by
-// Active id, so such an id would lose its exclusions without a trace
-// (final ruling I2): an engine reporting ids differently fails loudly instead.
-func requireActiveAccessedIDs(snap sitable.Snapshot, ids []string) error {
-	active := map[string]bool{}
-	for _, t := range snap.Active() {
-		active[t.ID] = true
-	}
-	for _, id := range ids {
-		if !active[id] {
-			return &RejectedError{Code: pb.RewriteCode_RewriteError,
-				Message: fmt.Sprintf("storage-integrity unsafe_latest rewrite accessed %q, which is not an Active storage-integrity table of this query's snapshot", id)}
-		}
-	}
-	return nil
-}
-
 // storageIntegrityAccessedIDs returns the sorted, de-duplicated logical ids of
 // the SI-flagged accessed tables.
 func storageIntegrityAccessedIDs(tables []*pb.AccessedTable) []string {
@@ -338,92 +207,4 @@ func storageIntegrityAccess(tables []*pb.AccessedTable) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-// storageIntegrityRedaction replaces a protocol-owned name that has no logical
-// equivalent, such as a reserved physical database or the row-id column.
-const storageIntegrityRedaction = "<storage-integrity>"
-
-// StorageIntegrityScrubber removes protocol-owned SI names from text that is
-// about to reach a client. Qualified physical names map back to their logical
-// table id; reserved databases and the row-id column are redacted.
-//
-// This is deliberately a narrow SI mapping, not a general exception reverse
-// mapper. The selected rewriter backend still owns general reverse mapping.
-type StorageIntegrityScrubber struct {
-	replacer *strings.Replacer
-}
-
-// NewStorageIntegrityScrubber builds the scrubber for one snapshot: every
-// Active table's qualified physical names and every Replica table's
-// hg_replica.<CopyTable> map back to its logical id, and every reserved
-// database (sitable.ReservedDatabases) and the row-id column are always
-// redacted, even when no table is Active.
-func NewStorageIntegrityScrubber(snap sitable.Snapshot) *StorageIntegrityScrubber {
-	active := snap.Active()
-	served := snap.Served()
-	reserved := sitable.ReservedDatabases()
-	// Qualified names must precede their bare database prefixes.
-	pairs := make([]string, 0, len(active)*4+len(served)*2+2*len(reserved)+2)
-	for _, table := range active {
-		phys := sitable.PhysicalTable(table.ID)
-		pairs = append(pairs,
-			sitable.SafeDatabase+"."+phys, table.ID,
-			sitable.UnsafeDatabase+"."+phys, table.ID,
-		)
-	}
-	for _, table := range served {
-		if table.CopyTable == "" {
-			continue
-		}
-		pairs = append(pairs, sitable.ReplicaDatabase+"."+table.CopyTable, table.ID)
-	}
-	for _, db := range reserved {
-		pairs = append(pairs, db, storageIntegrityRedaction)
-	}
-	pairs = append(pairs, DefaultReservedRowIDColumn, storageIntegrityRedaction)
-	return &StorageIntegrityScrubber{replacer: strings.NewReplacer(pairs...)}
-}
-
-// StorageIntegrityScrubberCache keeps the scrubber of the newest snapshot
-// version it was asked for, so a scrubber is built once per version rather
-// than once per exception.
-type StorageIntegrityScrubberCache struct {
-	mu      sync.Mutex
-	version uint64
-	built   bool
-	current *StorageIntegrityScrubber
-	builds  int
-}
-
-// For returns the scrubber for snap's version, building it on a version change.
-func (c *StorageIntegrityScrubberCache) For(snap sitable.Snapshot) *StorageIntegrityScrubber {
-	if c == nil || snap == nil {
-		return nil
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.built && c.version == snap.Version() {
-		return c.current
-	}
-	c.current = NewStorageIntegrityScrubber(snap)
-	c.version = snap.Version()
-	c.built = true
-	c.builds++
-	return c.current
-}
-
-// Builds reports how many scrubbers the cache has built (test observability).
-func (c *StorageIntegrityScrubberCache) Builds() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.builds
-}
-
-// Scrub is safe on a nil receiver and an empty message.
-func (s *StorageIntegrityScrubber) Scrub(message string) string {
-	if s == nil || s.replacer == nil || message == "" {
-		return message
-	}
-	return s.replacer.Replace(message)
 }

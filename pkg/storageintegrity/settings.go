@@ -21,7 +21,7 @@ const EnvelopeVersionV2 uint32 = 2
 
 // ReadModeSettingKey is the per-query storage-integrity read-mode setting.
 // It is declared here as well as in pkg/rewriter because this package must
-// stay free of the rewriter's grpc/FFI dependencies; pkg/rewriter's
+// stay free of the rewriter's grpc/FFI dependencies; pkg/sirewrite's
 // read_mode_key_test.go asserts the two constants are equal.
 const ReadModeSettingKey = "SQL_x_read_mode"
 

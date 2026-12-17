@@ -9,6 +9,7 @@ import (
 	pb "github.com/housegate/rewriter-proto/gen/pb"
 
 	"github.com/housegate/housegate/pkg/network"
+	"github.com/housegate/housegate/pkg/reservedns"
 	"github.com/housegate/housegate/pkg/sqlmeta"
 )
 
@@ -91,7 +92,7 @@ func (s *fakeSession) LogicalDatabaseName() string  { return s.logical }
 func (s *fakeSession) PhysicalDatabaseName() string { return s.physical }
 func (s *fakeSession) SetLogicalDatabase(n string)  { s.setLogical = append(s.setLogical, n) }
 
-func newFakeFactory(be backend) *SentioNetworkFactory {
+func newFakeFactory(be Backend) *SentioNetworkFactory {
 	st := network.NewInMemoryNetworkState()
 	st.DatabaseInfos["db1"] = network.DatabaseInfo{DatabaseId: "db1"}
 	return &SentioNetworkFactory{
@@ -222,7 +223,7 @@ func TestSentioRewriter_TransportFailureFollowsTheSwitch(t *testing.T) {
 				f, rw := mk()
 				f.options.FailOpenOnUnavailable = tc.failOpen
 				if tc.si {
-					f.options.StorageIntegrity = siOpts(nil)
+					f.options.StorageIntegrity = siOpts()
 				}
 				if rw == nil {
 					rw = f.NewRewriter(&fakeSession{})
@@ -281,7 +282,7 @@ func TestSentioRewriter_FailureMessagesAreGeneric(t *testing.T) {
 		for _, si := range []bool{false, true} {
 			f := newFakeFactory(be)
 			if si {
-				f.options.StorageIntegrity = siOpts(nil)
+				f.options.StorageIntegrity = siOpts()
 			}
 			_, err := f.NewRewriter(&fakeSession{}).Rewrite(context.Background(), "SELECT 1", "")
 			var rej *RejectedError
@@ -322,7 +323,7 @@ func TestSentioRewriter_InvalidUTF8IsRefusedBeforeTheBackend(t *testing.T) {
 			f := newFakeFactory(be)
 			f.options.FailOpenOnUnavailable = failOpen
 			if si {
-				f.options.StorageIntegrity = siOpts(nil)
+				f.options.StorageIntegrity = siOpts()
 			}
 			_, err := f.NewRewriter(&fakeSession{}).Rewrite(context.Background(), "SELECT '\xff' FROM db1.t", "")
 			var rej *RejectedError
@@ -470,46 +471,40 @@ func acknowledgedSIResponse(resp *pb.RewriteSQLResponse) *pb.RewriteSQLResponse 
 	return resp
 }
 
-func newSIFactory(be backend, rs StorageIntegrityReadState, insertLane bool) *SentioNetworkFactory {
+// enabledArgs is the args source of the tests that need storage integrity
+// enabled but not its table state: every statement gets the same contract-V2
+// block naming db1.t, and no second pass. The source that builds the block
+// from a table snapshot is tested in the package that owns it.
+type enabledArgs struct{}
+
+func (enabledArgs) Begin(context.Context, string) (StorageIntegrityArgsPass, error) {
+	return enabledArgs{}, nil
+}
+
+func (enabledArgs) LocalizeRoutes(map[string]string) {}
+
+func (enabledArgs) First(ReadMode) (*pb.StorageIntegrityArgs, error) {
+	return &pb.StorageIntegrityArgs{
+		Tables:              map[string]*pb.StorageIntegrityArgs_Table{"db1.t": {SafeTable: "hg_safe.db1__t", UnsafeTable: "hg_unsafe.db1__t"}},
+		ReadMode:            pb.StorageIntegrityArgs_READ_MODE_SAFE,
+		ReservedRowIdColumn: DefaultReservedRowIDColumn,
+		ContractVersion:     StorageIntegrityContractV2,
+		ReservedDatabases:   reservedns.Databases(),
+	}, nil
+}
+
+func (enabledArgs) Second(ReadMode, []string) (*pb.StorageIntegrityArgs, error) { return nil, nil }
+
+// siOpts is the read surface of a server with storage integrity enabled.
+func siOpts() StorageIntegrityOptions {
+	return StorageIntegrityOptions{Enabled: true, Args: enabledArgs{}, DefaultReadMode: ReadModeSafe}
+}
+
+func newSIFactory(be Backend, insertLane bool) *SentioNetworkFactory {
 	f := newFakeFactory(be)
-	f.options.StorageIntegrity = siOpts(rs)
+	f.options.StorageIntegrity = siOpts()
 	f.options.StorageIntegrity.InsertLaneEnabled = insertLane
 	return f
-}
-
-func TestSentioRewriter_ShipsStorageIntegrityArgs(t *testing.T) {
-	be := &fakeBackend{resp: acknowledgedSIResponse(&pb.RewriteSQLResponse{Code: pb.RewriteCode_Success, SqlAfterRewrite: "x", StatementType: pb.StatementType_STATEMENT_TYPE_SELECT,
-		OriginalAccessedTables: []*pb.AccessedTable{{OriginalDatabase: "db1", OriginalTable: "t", LogicalDatabase: "db1", IsStorageIntegrity: true}}})}
-	rs := &fakeReadState{parts: map[string][]string{"db1.t": {"all_1_1_0"}}}
-	rw := newSIFactory(be, rs, true).NewRewriter(&fakeSession{})
-	if _, err := rw.Rewrite(context.Background(), "SELECT a FROM db1.t", ""); err != nil {
-		t.Fatal(err)
-	}
-	si := be.lastReq.GetOptions()[0].GetTableNameArgs().GetDynamicArgs().GetStorageIntegrity()
-	if si.GetReadMode() != pb.StorageIntegrityArgs_READ_MODE_SAFE || si.GetContractVersion() != StorageIntegrityContractV2 || si.GetTables()["db1.t"].GetSafeTable() != "hg_safe.db1__t" {
-		t.Fatalf("default-mode args = %v", si)
-	}
-	ctx := WithReadMode(context.Background(), ReadModeUnsafeLatest)
-	if _, err := rw.Rewrite(ctx, "SELECT a FROM db1.t", ""); err != nil {
-		t.Fatal(err)
-	}
-	si = be.lastReq.GetOptions()[0].GetTableNameArgs().GetDynamicArgs().GetStorageIntegrity()
-	if si.GetReadMode() != pb.StorageIntegrityArgs_READ_MODE_UNSAFE_LATEST || len(si.GetTables()["db1.t"].GetExcludedUnsafeParts()) != 1 {
-		t.Fatalf("per-query unsafe_latest args = %v", si)
-	}
-}
-
-func TestSentioRewriter_UnsafeLatestWithoutPortIsRejectedBeforeBackend(t *testing.T) {
-	be := &fakeBackend{resp: acknowledgedSIResponse(&pb.RewriteSQLResponse{Code: pb.RewriteCode_Success})}
-	rw := newSIFactory(be, nil, true).NewRewriter(&fakeSession{})
-	_, err := rw.Rewrite(WithReadMode(context.Background(), ReadModeUnsafeLatest), "SELECT 1", "")
-	var rej *RejectedError
-	if !errors.As(err, &rej) {
-		t.Fatalf("err = %v, want RejectedError", err)
-	}
-	if be.lastReq != nil {
-		t.Fatal("backend must not be called when the mode is unavailable")
-	}
 }
 
 func TestSentioRewriter_StorageIntegrityRejectIsFailClosed(t *testing.T) {
@@ -518,7 +513,7 @@ func TestSentioRewriter_StorageIntegrityRejectIsFailClosed(t *testing.T) {
 			Code: code, Message: "storage-integrity table db1.t is append-only: only INSERT and SELECT are accepted, and UPDATE, DELETE, ALTER, TRUNCATE and other statements on it are refused",
 			OriginalAccessedTables: []*pb.AccessedTable{{OriginalDatabase: "db1", OriginalTable: "t", IsStorageIntegrity: true}},
 		})}
-		rw := newSIFactory(be, nil, true).NewRewriter(&fakeSession{})
+		rw := newSIFactory(be, true).NewRewriter(&fakeSession{})
 		_, err := rw.Rewrite(context.Background(), "DROP TABLE db1.t", "")
 		var rej *RejectedError
 		if !errors.As(err, &rej) || rej.Code != code || rej.Message != "storage-integrity table db1.t is append-only: only INSERT and SELECT are accepted, and UPDATE, DELETE, ALTER, TRUNCATE and other statements on it are refused" {
@@ -529,7 +524,7 @@ func TestSentioRewriter_StorageIntegrityRejectIsFailClosed(t *testing.T) {
 	// table is refused: a non-Success answer cannot prove the statement is safe.
 	be := &fakeBackend{resp: acknowledgedSIResponse(&pb.RewriteSQLResponse{Code: pb.RewriteCode_UnsupportedStatement, Message: "nope",
 		OriginalAccessedTables: []*pb.AccessedTable{{OriginalDatabase: "other", OriginalTable: "u"}}})}
-	_, err := newSIFactory(be, nil, true).NewRewriter(&fakeSession{}).Rewrite(context.Background(), "OPTIMIZE TABLE other.u", "")
+	_, err := newSIFactory(be, true).NewRewriter(&fakeSession{}).Rewrite(context.Background(), "OPTIMIZE TABLE other.u", "")
 	var rej *RejectedError
 	if !errors.As(err, &rej) || rej.Code != pb.RewriteCode_UnsupportedStatement {
 		t.Fatalf("configured-SI unsupported response = %v, want RejectedError", err)
@@ -558,7 +553,7 @@ func TestSentioRewriter_FailsClosedOnAnyNonSuccessWhenSIConfigured(t *testing.T)
 				SqlAfterRewrite:        "TRUNCATE DATABASE hg_safe",
 				OriginalAccessedTables: tc.accessed,
 			})}
-			_, err := newSIFactory(be, nil, true).NewRewriter(&fakeSession{}).
+			_, err := newSIFactory(be, true).NewRewriter(&fakeSession{}).
 				Rewrite(context.Background(), "TRUNCATE DATABASE hg_safe", "")
 			var rej *RejectedError
 			if !errors.As(err, &rej) {
@@ -593,7 +588,7 @@ func TestSentioRewriter_OldSuccessfulBackendWithoutSIAcknowledgementFailsClosed(
 	// Simulates an older protobuf server: it ignores StorageIntegrityArgs,
 	// returns Success, and leaves the additive response field at zero.
 	be := &fakeBackend{resp: &pb.RewriteSQLResponse{Code: pb.RewriteCode_Success, SqlAfterRewrite: "SELECT 1"}}
-	_, err := newSIFactory(be, nil, true).NewRewriter(&fakeSession{}).Rewrite(context.Background(), "SELECT 1", "")
+	_, err := newSIFactory(be, true).NewRewriter(&fakeSession{}).Rewrite(context.Background(), "SELECT 1", "")
 	var rej *RejectedError
 	if !errors.As(err, &rej) || !strings.Contains(rej.Message, "contract acknowledgement") {
 		t.Fatalf("err = %v, want fail-closed missing-ack RejectedError", err)
@@ -605,7 +600,7 @@ func TestSentioRewriter_BackendWithWrongSIAcknowledgementFailsClosed(t *testing.
 		Code: pb.RewriteCode_Success, SqlAfterRewrite: "SELECT 1",
 		StorageIntegrityContractVersion: pb.StorageIntegrityContractVersion(99),
 	}}
-	_, err := newSIFactory(be, nil, true).NewRewriter(&fakeSession{}).Rewrite(context.Background(), "SELECT 1", "")
+	_, err := newSIFactory(be, true).NewRewriter(&fakeSession{}).Rewrite(context.Background(), "SELECT 1", "")
 	var rej *RejectedError
 	if !errors.As(err, &rej) || !strings.Contains(rej.Message, "contract acknowledgement") {
 		t.Fatalf("err = %v, want fail-closed wrong-ack RejectedError", err)
@@ -617,7 +612,7 @@ func TestSentioRewriter_AcknowledgedBackendAllowsNonSITableQuery(t *testing.T) {
 		Code: pb.RewriteCode_Success, SqlAfterRewrite: "SELECT 1",
 		OriginalAccessedTables: []*pb.AccessedTable{{OriginalDatabase: "system", OriginalTable: "one"}},
 	})}
-	res, err := newSIFactory(be, nil, true).NewRewriter(&fakeSession{}).Rewrite(context.Background(), "SELECT 1", "")
+	res, err := newSIFactory(be, true).NewRewriter(&fakeSession{}).Rewrite(context.Background(), "SELECT 1", "")
 	if err != nil || res.StorageIntegrityContractVersion != StorageIntegrityContractV2 {
 		t.Fatalf("acknowledged non-SI query = %+v, %v", res, err)
 	}
@@ -630,7 +625,7 @@ func TestSentioRewriter_ConfiguredSISurfaceUnavailableFailsClosed(t *testing.T) 
 		"nil response":  {},
 	} {
 		for _, insertLane := range []bool{false, true} {
-			_, err := newSIFactory(be, nil, insertLane).NewRewriter(&fakeSession{}).Rewrite(context.Background(), "INSERT INTO db1.t FORMAT Native", "")
+			_, err := newSIFactory(be, insertLane).NewRewriter(&fakeSession{}).Rewrite(context.Background(), "INSERT INTO db1.t FORMAT Native", "")
 			var rej *RejectedError
 			if !errors.As(err, &rej) || rej.Code != pb.RewriteCode_RewriteError || !strings.Contains(rej.Message, "classification unavailable") {
 				t.Fatalf("%s insertLane=%v err=%v, want fail-closed RejectedError", name, insertLane, err)
@@ -648,7 +643,7 @@ func TestSentioRewriter_ConfiguredSISurfaceUnavailableFailsClosed(t *testing.T) 
 		t.Fatalf("empty-SI backend error under the switch = %v, want ordinary error", err)
 	}
 
-	siClosed := newSIFactory(&fakeBackend{}, nil, false).NewRewriter(&fakeSession{})
+	siClosed := newSIFactory(&fakeBackend{}, false).NewRewriter(&fakeSession{})
 	if err := siClosed.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -670,7 +665,7 @@ func TestSentioRewriter_ConfiguredSISurfaceUnavailableFailsClosed(t *testing.T) 
 
 func TestSentioRewriter_ConfiguredSIFailurePreservesBackendCause(t *testing.T) {
 	backendErr := errors.New("backend unavailable")
-	rw := newSIFactory(&fakeBackend{err: backendErr}, nil, true).NewRewriter(&fakeSession{})
+	rw := newSIFactory(&fakeBackend{err: backendErr}, true).NewRewriter(&fakeSession{})
 	_, err := rw.Rewrite(context.Background(), "SELECT 1", "")
 	var rej *RejectedError
 	if !errors.As(err, &rej) {
@@ -686,12 +681,12 @@ func TestSentioRewriter_InsertIntoSITableWithoutLaneIsRejected(t *testing.T) {
 		Code: pb.RewriteCode_Success, SqlAfterRewrite: `INSERT INTO phys."db1.t" (a) VALUES (1)`, StatementType: pb.StatementType_STATEMENT_TYPE_INSERT,
 		OriginalAccessedTables: []*pb.AccessedTable{{OriginalDatabase: "db1", OriginalTable: "t", LogicalDatabase: "db1", IsStorageIntegrity: true}},
 	})}
-	_, err := newSIFactory(be, nil, false).NewRewriter(&fakeSession{}).Rewrite(context.Background(), "INSERT INTO db1.t (a) VALUES (1)", "")
+	_, err := newSIFactory(be, false).NewRewriter(&fakeSession{}).Rewrite(context.Background(), "INSERT INTO db1.t (a) VALUES (1)", "")
 	var rej *RejectedError
 	if !errors.As(err, &rej) || rej.Message != "storage-integrity table db1.t accepts INSERT only through the signed statement lane, which is not enabled on this server" {
 		t.Fatalf("err = %v", err)
 	}
-	res, err := newSIFactory(be, nil, true).NewRewriter(&fakeSession{}).Rewrite(context.Background(), "INSERT INTO db1.t (a) VALUES (1)", "")
+	res, err := newSIFactory(be, true).NewRewriter(&fakeSession{}).Rewrite(context.Background(), "INSERT INTO db1.t (a) VALUES (1)", "")
 	if err != nil || res.StatementType != sqlmeta.StatementTypeInsert {
 		t.Fatalf("with the lane enabled the INSERT proceeds to the ingress: %v %v", res, err)
 	}

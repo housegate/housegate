@@ -58,7 +58,7 @@ type SnapshotQueryAnalyzer interface {
 
 type snapshotQueryAnalyzer struct {
 	mu      sync.RWMutex
-	backend backend
+	backend Backend
 	// timeout bounds every RPC. Native FFI observes the deadline only after
 	// returning; the read lock deliberately preserves its handle until then.
 	timeout  time.Duration
@@ -66,11 +66,11 @@ type snapshotQueryAnalyzer struct {
 	closeErr error
 }
 
-func newSnapshotQueryAnalyzer(be backend) *snapshotQueryAnalyzer {
+func newSnapshotQueryAnalyzer(be Backend) *snapshotQueryAnalyzer {
 	return newSnapshotQueryAnalyzerWithTimeout(be, 0)
 }
 
-func newSnapshotQueryAnalyzerWithTimeout(be backend, timeout time.Duration) *snapshotQueryAnalyzer {
+func newSnapshotQueryAnalyzerWithTimeout(be Backend, timeout time.Duration) *snapshotQueryAnalyzer {
 	if timeout == 0 {
 		timeout = snapshotQueryDefaultTimeout
 	}
@@ -82,7 +82,7 @@ func newSnapshotQueryAnalyzerWithTimeout(be backend, timeout time.Duration) *sna
 // to the ordinary native loader's environment/default search.
 func NewSnapshotQueryAnalyzer(opts Options) (SnapshotQueryAnalyzer, error) {
 	var (
-		be  backend
+		be  Backend
 		err error
 	)
 	switch opts.Engine {

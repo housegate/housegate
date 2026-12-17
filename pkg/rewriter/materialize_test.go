@@ -12,7 +12,7 @@ import (
 // newTestMaterializer builds a sentioMaterializer for tests. timeout is
 // normally 0 (no per-call deadline); pass a non-zero value to exercise
 // the deadline-application path.
-func newTestMaterializer(be backend, poolSize int, profileID string, timeout time.Duration) *sentioMaterializer {
+func newTestMaterializer(be Backend, poolSize int, profileID string, timeout time.Duration) *sentioMaterializer {
 	return &sentioMaterializer{be: be, poolSize: poolSize, profileID: profileID, timeout: timeout}
 }
 

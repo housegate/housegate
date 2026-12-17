@@ -119,8 +119,14 @@ func TestBuildServer_InjectedTableStateEnablesTheSurface(t *testing.T) {
 			guarded = true
 		}
 	}
-	if rw == nil || rw.TableState != sitable.TableState(fake) || rw.FailOpenOnUnavailable || rw.RequiredStorageIntegrityContractVersion != rewriter.StorageIntegrityContractV2 {
+	if rw == nil || rw.Extension == nil || rw.FailOpenOnUnavailable || rw.RequiredStorageIntegrityContractVersion != rewriter.StorageIntegrityContractV2 {
 		t.Fatalf("rewrite plugin = %+v, want fail-closed V2 over the injected state", rw)
+	}
+	// The extension takes each query's snapshot from the injected state.
+	qctx := &plugin.QueryContext{}
+	rw.Extension.BeginQuery(context.Background(), qctx)
+	if got := querysnapshot.From(qctx); got == nil || got != fake.Current() {
+		t.Fatalf("query snapshot = %v, want the injected state's current snapshot", got)
 	}
 	if !guarded {
 		t.Fatal("an enabled deployment must wire the reserved-name guard")
@@ -179,8 +185,8 @@ func TestBuildServer_DisabledWiresNoTableStateGate(t *testing.T) {
 		if _, ok := candidate.(*sitablestate.Plugin); ok {
 			t.Fatal("a disabled deployment must not wire sitablestate")
 		}
-		if p, ok := candidate.(*rewrite.Plugin); ok && p.TableState != nil {
-			t.Fatal("a disabled deployment must not give the rewrite plugin a table state")
+		if p, ok := candidate.(*rewrite.Plugin); ok && p.Extension != nil {
+			t.Fatal("a disabled deployment must not give the rewrite plugin a storage-integrity extension")
 		}
 	}
 }

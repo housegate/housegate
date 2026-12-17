@@ -71,6 +71,7 @@ go_library(
         "//pkg/rewriter",
         "//pkg/schemaregistry",
         "//pkg/siauth",
+        "//pkg/sirewrite",
         "//pkg/sitable",
         "//pkg/sqlmeta",
         "//pkg/storageintegrity",

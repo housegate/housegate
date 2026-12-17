@@ -113,7 +113,7 @@ func privilegesDeltasFromProto(in []*pb.PrivilegeDelta) []sqlmeta.PrivilegeDelta
 type SentioNetworkFactory struct {
 	options  Options
 	registry registry.Registry
-	backend  backend // transport: grpc service or in-process rewriter-go
+	backend  Backend // transport: grpc service or in-process rewriter-go
 	// engine is the backend actually serving (EngineGRPC or EngineNative);
 	// under EngineAuto it records the startup choice, fixed for the
 	// factory's lifetime.
@@ -163,6 +163,21 @@ func NewSentioNetworkFactory(opts Options, reg registry.Registry) (*SentioNetwor
 		engineVersion: sel.version,
 		callbackAddr:  callbackAddr,
 	}, nil
+}
+
+// NewSentioNetworkFactoryWithBackend is NewSentioNetworkFactory over a
+// transport the caller built: it selects, dials and loads nothing, and resolves
+// the remote() callback address from opts as NewSentioNetworkFactory does. The
+// factory owns be from here on (Close closes it). It records no serving
+// engine, so Engine reports opts.Engine (gRPC when empty) and EngineVersion
+// reports EngineVersionUnknown.
+func NewSentioNetworkFactoryWithBackend(opts Options, reg registry.Registry, be Backend) *SentioNetworkFactory {
+	return &SentioNetworkFactory{
+		options:      opts,
+		registry:     reg,
+		backend:      be,
+		callbackAddr: resolveCallbackAddr(opts.CallbackAddr, opts.Upstream, opts.Listen),
+	}
 }
 
 // SetClusterManager wires a cluster manager so isLocal detection can
@@ -313,20 +328,44 @@ func (r *sentioRewriter) Rewrite(ctx context.Context, sql, effectiveAccount stri
 	}
 
 	si := r.factory.options.StorageIntegrity
-	snap := si.snapshotFor(ctx)
+	// The storage_integrity block is built outside this package
+	// (StorageIntegrityArgsSource). Without a source no block is sent and the
+	// routing stays as built, which is a server without storage integrity.
+	// Begin runs first: a source that takes a snapshot of its state takes it
+	// before the database map and the routing are read, so a statement whose
+	// context pins no snapshot sees the state as it was when Rewrite began.
+	var pass StorageIntegrityArgsPass
+	if si.Args != nil {
+		var err error
+		if pass, err = si.Args.Begin(ctx, sql); err != nil {
+			return RewriteResult{}, err
+		}
+	}
 	dbMap, knownPhys, err := r.factory.buildDatabaseMap(effectiveAccount)
 	if err != nil {
 		return RewriteResult{}, r.engineFailure(fmt.Errorf("build database map: %w", err))
 	}
 	logicalToRemote, remoteUpstreams := r.factory.buildRemoteUpstreams(dbMap)
-	localizeReplicaServedUse(sql, snap, logicalToRemote)
+	if pass != nil {
+		// The pass may drop entries of logicalToRemote, so it runs before
+		// the first request is built.
+		pass.LocalizeRoutes(logicalToRemote)
+	}
 	mode := si.DefaultReadMode
 	if m, ok := ReadModeFromContext(ctx); ok {
 		mode = m
 	}
-	siArgs, err := buildStorageIntegrityArgs(si, snap, mode, nil)
-	if err != nil {
-		return RewriteResult{}, err
+	var siArgs *pb.StorageIntegrityArgs
+	if pass != nil {
+		if siArgs, err = pass.First(mode); err != nil {
+			return RewriteResult{}, err
+		}
+	}
+	// An enabled server sends the block on every request (spec 2026-09-24
+	// H6). One without a source, or whose source built none, is a wiring
+	// defect and fails closed here, before the engine sees the statement.
+	if si.Enabled && siArgs == nil {
+		return RewriteResult{}, r.engineFailure(errors.New("storage integrity is enabled but no storage_integrity block was built for the request"))
 	}
 	dynArgs := buildDynamicArgs(dbMap, knownPhys, protectedDatabases(r.factory.options.PhysicalDatabase), r.sess.LogicalDatabaseName(), r.sess.PhysicalDatabaseName(), r.factory.options.Delim, logicalToRemote, remoteUpstreams, siArgs)
 
@@ -340,31 +379,20 @@ func (r *sentioRewriter) Rewrite(ctx context.Context, sql, effectiveAccount stri
 	}
 	// unsafe_latest needs the promoted-not-yet-cleaned parts of the Active
 	// tables this query reads, and only the rewriter knows which those are.
-	// The first pass classifies with no exclusions; when an accessed table
-	// has promoted parts, the second pass rewrites with exactly those
-	// (spec 2026-09-24 §6.2). The exclusions are keyed by the snapshot's
-	// Active ids, so every SI-flagged accessed id must be one of them, or its
-	// parts would be dropped silently; and the accessed SI set must not move
-	// between the two passes, since the parts were chosen from the first.
+	// The first pass classifies with no exclusions; the args source is then
+	// given the SI-flagged accessed ids and either refuses them, keeps the
+	// first answer (nil), or returns the block of a second pass that rewrites
+	// with the exclusions (spec 2026-09-24 §6.2). The first pass never reaches
+	// ClickHouse, so a refusal here sends nothing. The accessed SI set must
+	// not move between the two passes, since the second block was chosen from
+	// the first; that check stays here.
 	if si.Enabled && mode == ReadModeUnsafeLatest && resp.GetCode() == pb.RewriteCode_Success {
 		accessed := storageIntegrityAccessedIDs(resp.GetOriginalAccessedTables())
-		// Spec 2026-10-14 §11: a copy answers safe reads only. The first
-		// pass never reaches ClickHouse, so refusing here sends nothing.
-		if err := requireNoReplicaUnderUnsafeLatest(snap, accessed); err != nil {
-			return RewriteResult{}, err
-		}
-		if err := requireActiveAccessedIDs(snap, accessed); err != nil {
-			return RewriteResult{}, err
-		}
-		parts, err := promotedPartsFor(si.ReadState, accessed)
+		partsArgs, err := pass.Second(mode, accessed)
 		if err != nil {
 			return RewriteResult{}, err
 		}
-		if len(parts) > 0 {
-			partsArgs, err := buildStorageIntegrityArgs(si, snap, mode, parts)
-			if err != nil {
-				return RewriteResult{}, err
-			}
+		if partsArgs != nil {
 			dynArgs = buildDynamicArgs(dbMap, knownPhys, protectedDatabases(r.factory.options.PhysicalDatabase), r.sess.LogicalDatabaseName(), r.sess.PhysicalDatabaseName(), r.factory.options.Delim, logicalToRemote, remoteUpstreams, partsArgs)
 			second, err := r.rewriteOnce(ctx, sql, dynArgs)
 			if err != nil {

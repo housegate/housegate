@@ -39,10 +39,11 @@ type TestProxy struct {
 // ProxyOption mutates the Config and/or Options before the proxy starts.
 type ProxyOption func(cfg *config.Config, opts *housegate.Options)
 
-// WithStorageIntegrityReadState wires the promotion-state port the SI read
-// rewrite consults in unsafe_latest mode.
-func WithStorageIntegrityReadState(rs rewriter.StorageIntegrityReadState) ProxyOption {
-	return func(_ *config.Config, opts *housegate.Options) { opts.StorageIntegrityReadState = rs }
+// WithHousegateOptions returns a ProxyOption that only touches the
+// housegate.Options the proxy is built from, for a host port this package has
+// no helper for. A test names the port's type; this package does not.
+func WithHousegateOptions(fn func(*housegate.Options)) ProxyOption {
+	return func(_ *config.Config, opts *housegate.Options) { fn(opts) }
 }
 
 // WithConfigMutator returns a ProxyOption that only touches Config —

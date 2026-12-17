@@ -30,6 +30,7 @@ import (
 	"github.com/housegate/housegate/pkg/plugins/storageintegrity"
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/rewriter"
+	"github.com/housegate/housegate/pkg/sirewrite"
 	"github.com/housegate/housegate/pkg/sitable"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
@@ -115,7 +116,7 @@ type Options struct {
 	// (Spec G D2). sentio-node passes its embedded *snode.Role. Nil means
 	// unsafe_latest is refused per query and rejected at startup as the
 	// configured default.
-	StorageIntegrityReadState rewriter.StorageIntegrityReadState
+	StorageIntegrityReadState sirewrite.ReadState
 	// StorageIntegrityTableSchemas optionally supplies the declared table
 	// schema source used by the agent-mode statement plugin
 	// (storage_integrity.agent) and the server-mode ingress
