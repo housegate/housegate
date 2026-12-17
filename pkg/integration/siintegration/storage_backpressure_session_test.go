@@ -6,13 +6,13 @@ import (
 	"sync"
 	"testing"
 
-	housegate "github.com/housegate/housegate"
 	"github.com/housegate/housegate/pkg/auth"
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/config"
 	"github.com/housegate/housegate/pkg/integration/testenv"
 	siplugin "github.com/housegate/housegate/pkg/plugins/storageintegrity"
 	"github.com/housegate/housegate/pkg/registry"
+	"github.com/housegate/housegate/pkg/simodule"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
 
@@ -72,11 +72,10 @@ func TestStorageIntegrity_BackpressureKeepsTheClientSession(t *testing.T) {
 			cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{signer.Address()}
 			cfg.StorageIntegrity.Ingress.NetworkID = networkID
 		}),
-		func(_ *config.Config, opts *housegate.Options) {
-			opts.StorageIntegrityAdmissionConsumer = consumer
-		},
+		withStorageIntegrity(simodule.Options{AdmissionConsumer: consumer}),
 	)
 	agentProxy := testenv.StartAgentProxy(t, testenv.AuthTestKey1, server.Addr,
+		withStorageIntegrity(simodule.Options{}),
 		withDeclaredSchema(t, networkID),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			cfg.StorageIntegrity.Agent.Enabled = true

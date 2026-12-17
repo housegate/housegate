@@ -1,7 +1,6 @@
 package housegate
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/housegate/housegate/pkg/cluster"
 	"github.com/housegate/housegate/pkg/config"
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/plugin"
@@ -42,33 +40,25 @@ var chainEvents = map[string]string{
 	"ClosePlugins":                    "close",
 }
 
-// chainPlugins names every plugin type a chain may hold. The types are written
-// as text, not as a type switch, because tools/importrule forbids this package
-// new imports of storage-integrity packages.
+// chainPlugins names every plugin type of core that a chain may hold. The places
+// of the modules hold a slotPlugin here.
 var chainPlugins = map[string]string{
-	"pkg/plugins/agent.Plugin":                 "agent",
-	"pkg/plugins/auth.Plugin":                  "auth",
-	"pkg/plugins/commitgate.Plugin":            "commitgate",
-	"pkg/plugins/concurrency.Plugin":           "concurrency",
-	"pkg/plugins/credential.Plugin":            "credential",
-	"pkg/plugins/forward.Plugin":               "forward",
-	"pkg/plugins/indexing_usage.Plugin":        "indexing_usage",
-	"pkg/plugins/lthash.Plugin":                "lthash",
-	"pkg/plugins/materialize.Plugin":           "materialize",
-	"pkg/plugins/metrics.Plugin":               "metrics",
-	"pkg/plugins/querysettings.Plugin":         "querysettings",
-	"pkg/plugins/rewrite.Plugin":               "rewrite",
-	"pkg/plugins/route.Signer":                 "route_signer",
-	"pkg/plugins/route.Stripper":               "route_stripper",
-	"pkg/plugins/sessionstate.Plugin":          "sessionstate",
-	"pkg/plugins/sipeerguard.Plugin":           "sipeerguard",
-	"pkg/plugins/sireserved.Plugin":            "sireserved",
-	"pkg/plugins/sistatement.Plugin":           "sistatement",
-	"pkg/plugins/sistatement.ReadModeInjector": "si_read_mode",
-	"pkg/plugins/sitablestate.Plugin":          "sitablestate",
-	"pkg/plugins/storageintegrity.Plugin":      "si_ingress",
-	"pkg/plugins/tablerefguard.Plugin":         "tablerefguard",
-	"pkg/plugins/usage.Plugin":                 "usage",
+	"pkg/plugins/agent.Plugin":          "agent",
+	"pkg/plugins/auth.Plugin":           "auth",
+	"pkg/plugins/commitgate.Plugin":     "commitgate",
+	"pkg/plugins/concurrency.Plugin":    "concurrency",
+	"pkg/plugins/credential.Plugin":     "credential",
+	"pkg/plugins/forward.Plugin":        "forward",
+	"pkg/plugins/indexing_usage.Plugin": "indexing_usage",
+	"pkg/plugins/materialize.Plugin":    "materialize",
+	"pkg/plugins/metrics.Plugin":        "metrics",
+	"pkg/plugins/querysettings.Plugin":  "querysettings",
+	"pkg/plugins/rewrite.Plugin":        "rewrite",
+	"pkg/plugins/route.Signer":          "route_signer",
+	"pkg/plugins/route.Stripper":        "route_stripper",
+	"pkg/plugins/sessionstate.Plugin":   "sessionstate",
+	"pkg/plugins/tablerefguard.Plugin":  "tablerefguard",
+	"pkg/plugins/usage.Plugin":          "usage",
 }
 
 // chainNames lists the plugins of each event by name, in order. The first
@@ -100,6 +90,9 @@ func chainNames(t *testing.T, c *plugin.PluginChain) map[string][]string {
 			}
 			path := strings.TrimPrefix(typ.PkgPath(), "github.com/housegate/housegate/") + "." + typ.Name()
 			name, ok := chainPlugins[path]
+			if slot, isSlot := chain.Field(i).Index(j).Interface().(*slotPlugin); isSlot {
+				name, ok = slot.name, true
+			}
 			if !ok {
 				t.Fatalf("%s[%d] is a plugin of type %s that chainPlugins does not name", event, j, path)
 			}
@@ -183,13 +176,9 @@ func ignoreHostConfig(t *testing.T) {
 	}
 }
 
-// newPointee returns a pointer to a zero value of the type p points to. It
-// makes a value of a storage-integrity type without importing its package.
-func newPointee[T any](*T) *T { return new(T) }
-
-// allPluginsServer returns the options of a server with every optional plugin.
+// fullServer returns the options of a server with every optional plugin of core.
 // Nothing is dialed: the chain is built and inspected, not run.
-func allPluginsServer(t *testing.T) Options {
+func fullServer(t *testing.T) Options {
 	t.Helper()
 	ignoreHostConfig(t)
 	cfg := minimalServerCfg(t)
@@ -199,41 +188,16 @@ func allPluginsServer(t *testing.T) Options {
 	cfg.Rewriter.PhysicalDatabase = "phys"
 	cfg.ConcurrencyLimit.Enabled = true
 	cfg.ConcurrencyLimit.RedisAddr = "redis.example:6379"
-	cfg.LtHash.Enabled = true
 	cfg.IndexingUsage.Enabled = true
-
-	// The table state of a configured table stands in for the host's own.
-	static := minimalServerCfg(t)
-	static.StorageIntegrity.Tables = []string{"tenant.events"}
-	state, _, err := resolveStorageIntegrityTableState(Options{Config: static}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	enabled := true
-	cfg.StorageIntegrity.Enabled = &enabled
-	cfg.StorageIntegrity.Ingress.Enabled = true
 
 	client := redis.NewClient(&redis.Options{Addr: cfg.ConcurrencyLimit.RedisAddr})
 	t.Cleanup(func() { _ = client.Close() })
-	opts := Options{
-		Config:                            cfg,
-		NetworkState:                      network.NewInMemoryNetworkState(),
-		Rewriter:                          siProbeStubRewriterFactory{},
-		RedisClients:                      map[string]*redis.Client{cfg.ConcurrencyLimit.RedisAddr: client},
-		StorageIntegrityTableState:        state,
-		StorageIntegrityAdmissionConsumer: &recordingAdmissionConsumer{},
+	return Options{
+		Config:       cfg,
+		NetworkState: network.NewInMemoryNetworkState(),
+		Rewriter:     siProbeStubRewriterFactory{},
+		RedisClients: map[string]*redis.Client{cfg.ConcurrencyLimit.RedisAddr: client},
 	}
-	opts.StorageIntegrityReplicaReads = newPointee(opts.StorageIntegrityReplicaReads)
-	return opts
-}
-
-// disableStorageIntegrity turns storage integrity off but leaves the ingress,
-// which has a switch of its own.
-func disableStorageIntegrity(opts *Options) {
-	disabled := false
-	opts.Config.StorageIntegrity.Enabled = &disabled
-	opts.StorageIntegrityTableState = nil
-	opts.StorageIntegrityReplicaReads = nil
 }
 
 // buildServerChain builds a server and returns the chain its listeners share.
@@ -251,38 +215,8 @@ func buildServerChain(t *testing.T, opts Options) *plugin.PluginChain {
 	return requireListenersShareChain(t, bs, labels...)
 }
 
-// serverChainAllPlugins is the chain of allPluginsServer.
-var serverChainAllPlugins = map[string][]string{
-	"conn":               {"metrics", "rewrite"},
-	"hello":              {"route_stripper", "credential", "forward", "sessionstate", "rewrite"},
-	"handshake_complete": {"metrics"},
-	"query": {
-		"auth", "usage", "sireserved", "sipeerguard", "tablerefguard", "querysettings",
-		"concurrency", "lthash", "forward", "rewrite", "sitablestate", "si_ingress",
-		"indexing_usage", "commitgate", "route_signer", "metrics",
-	},
-	"strict_data":                 {"si_ingress"},
-	"data":                        {"lthash"},
-	"exception":                   {"rewrite", "commitgate", "metrics"},
-	"query_input_complete_strict": {"si_ingress"},
-	"query_input_complete":        {"si_ingress"},
-	"query_abort":                 {"si_ingress"},
-	"query_success":               {"forward", "commitgate"},
-	"query_complete":              {"concurrency", "lthash", "forward", "sitablestate", "commitgate"},
-	"close":                       {"concurrency", "lthash", "forward", "sitablestate", "si_ingress", "rewrite"},
-}
-
-func TestServerChainOrder_AllPluginsEnabled(t *testing.T) {
-	requireChain(t, buildServerChain(t, allPluginsServer(t)), serverChainAllPlugins)
-}
-
 func TestServerChainOrder_StorageIntegrityOff(t *testing.T) {
-	opts := allPluginsServer(t)
-	disableStorageIntegrity(&opts)
-	opts.Config.StorageIntegrity.Ingress.Enabled = false
-	opts.Config.LtHash.Enabled = false
-
-	requireChain(t, buildServerChain(t, opts), map[string][]string{
+	requireChain(t, buildServerChain(t, fullServer(t)), map[string][]string{
 		"conn":               {"metrics", "rewrite"},
 		"hello":              {"route_stripper", "credential", "forward", "sessionstate", "rewrite"},
 		"handshake_complete": {"metrics"},
@@ -302,92 +236,11 @@ func TestServerChainOrder_StorageIntegrityOff(t *testing.T) {
 	})
 }
 
-// TestServerChainOrder_ConditionalMembership changes one condition at a time of
-// the server with every plugin. absent is all that may differ from
-// serverChainAllPlugins: no condition moves a plugin that stays.
-func TestServerChainOrder_ConditionalMembership(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		change func(*Options)
-		absent map[string][]string
-	}{
-		{"no replica-reads counter",
-			func(o *Options) { o.StorageIntegrityReplicaReads = nil },
-			map[string][]string{"query_complete": {"sitablestate"}, "close": {"sitablestate"}}},
-		{"configured tables instead of the host's table state",
-			func(o *Options) {
-				o.Config.StorageIntegrity.Enabled = nil
-				o.Config.StorageIntegrity.Tables = []string{"tenant.events"}
-				o.StorageIntegrityTableState, o.StorageIntegrityReplicaReads = nil, nil
-			},
-			map[string][]string{"query_complete": {"sitablestate"}, "close": {"sitablestate"}}},
-		{"no physical database",
-			func(o *Options) { o.Config.Rewriter.PhysicalDatabase = "" },
-			map[string][]string{"query": {"sipeerguard"}}},
-		{"no concurrency limit",
-			func(o *Options) { o.Config.ConcurrencyLimit.Enabled = false },
-			map[string][]string{"query": {"concurrency"}, "query_complete": {"concurrency"}, "close": {"concurrency"}}},
-		{"a concurrency limit without a Redis client",
-			func(o *Options) { o.RedisClients[o.Config.ConcurrencyLimit.RedisAddr] = nil },
-			map[string][]string{"query": {"concurrency"}, "query_complete": {"concurrency"}, "close": {"concurrency"}}},
-		{"no lthash",
-			func(o *Options) { o.Config.LtHash.Enabled = false },
-			map[string][]string{"query": {"lthash"}, "data": {"lthash"}, "query_complete": {"lthash"}, "close": {"lthash"}}},
-		{"no indexing usage",
-			func(o *Options) { o.Config.IndexingUsage.Enabled = false },
-			map[string][]string{"query": {"indexing_usage"}}},
-		{"storage integrity without the ingress",
-			func(o *Options) { o.Config.StorageIntegrity.Ingress.Enabled = false },
-			map[string][]string{
-				"query": {"si_ingress"}, "strict_data": {"si_ingress"}, "query_input_complete_strict": {"si_ingress"},
-				"query_input_complete": {"si_ingress"}, "query_abort": {"si_ingress"}, "close": {"si_ingress"},
-			}},
-		{"the ingress without storage integrity",
-			disableStorageIntegrity,
-			map[string][]string{
-				"query":          {"sireserved", "sipeerguard", "sitablestate"},
-				"query_complete": {"sitablestate"}, "close": {"sitablestate"},
-			}},
-		// Storage integrity refuses to start without a rewriter, so both go.
-		{"no rewriter",
-			func(o *Options) {
-				disableStorageIntegrity(o)
-				o.Rewriter = nil
-				withoutRewriter(o.Config)
-			},
-			map[string][]string{
-				"conn": {"rewrite"}, "hello": {"rewrite"}, "exception": {"rewrite"},
-				"query":          {"sireserved", "sipeerguard", "rewrite", "sitablestate"},
-				"query_complete": {"sitablestate"}, "close": {"sitablestate", "rewrite"},
-			}},
-		// The table-reference and settings guards need a shard, an upstream or a
-		// host cluster. An injected rewriter needs none of them.
-		{"a shard, no upstream",
-			func(o *Options) {
-				o.Config.Upstream = ""
-				o.Config.Shard = &cluster.ShardConfig{Name: "s", Replicas: []cluster.ReplicaConfig{{Host: "127.0.0.1", Port: 1, Weight: 1}}}
-			}, nil},
-		{"a host cluster, no upstream",
-			func(o *Options) { o.Config.Upstream, o.Cluster = "", fakeCluster{} }, nil},
-		{"an upstream that gets no cluster manager",
-			func(o *Options) { o.Config.Upstream = "clickhouse.example" }, nil},
-		{"an injected rewriter but nothing to forward to",
-			func(o *Options) { o.Config.Upstream = "" },
-			map[string][]string{"query": {"tablerefguard", "querysettings"}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			opts := allPluginsServer(t)
-			tc.change(&opts)
-			requireChain(t, buildServerChain(t, opts), without(t, serverChainAllPlugins, tc.absent))
-		})
-	}
-}
-
 // TestServerChainOrder_RouterOnly also has auth off and a registry that adds no
 // commitgate observer: auth, usage and commitgate are in the chain all the same.
 func TestServerChainOrder_RouterOnly(t *testing.T) {
 	ignoreHostConfig(t)
-	chain := buildServerChain(t, Options{Config: minimalRouterOnlyCfg(t), NetworkState: registryOnly{network.NewInMemoryNetworkState()}})
+	chain := buildServerChain(t, Options{Config: minimalRouterOnlyCfg(t), NetworkState: registryWithoutWriters{network.NewInMemoryNetworkState()}})
 	requireChain(t, chain, map[string][]string{
 		"conn":                        {"metrics"},
 		"hello":                       {"route_stripper", "credential", "forward", "sessionstate"},
@@ -405,26 +258,24 @@ func TestServerChainOrder_RouterOnly(t *testing.T) {
 	})
 }
 
-// buildAgentChain builds an agent with materialization and the read mode on,
-// changed by change. The materializer is a fake, or fails with engineErr.
-func buildAgentChain(t *testing.T, change func(*config.Config), engineErr error) *plugin.PluginChain {
+// buildAgentChain builds an agent with a fake materializer and the read mode on,
+// changed by change. A stub module registers the plugin of the read mode.
+func buildAgentChain(t *testing.T, change func(*config.Config)) *plugin.PluginChain {
 	t.Helper()
 	ignoreHostConfig(t)
-	cfg := agentSIConfig(t)
-	cfg.StorageIntegrity.Agent.NetworkID = "test-net"
+	cfg := minimalAgentConfig(t)
 	cfg.Materialize.Enabled = true
 	cfg.StorageIntegrity.Agent.ReadMode = "safe"
 	if change != nil {
 		change(cfg)
 	}
+	m := &stubModule{name: "storage-integrity"}
+	if cfg.StorageIntegrity.Agent.ReadMode != "" {
+		m.agent.Plugins = stubPlugins("si_read_mode")
+	}
 	bs, err := buildAgentWithMaterializerBuilder(
-		Options{Config: cfg, NetworkState: network.NewInMemoryNetworkState()}, nil,
-		func(*config.Config) (rewriter.Materializer, error) {
-			if engineErr != nil {
-				return nil, engineErr
-			}
-			return &recordingAgentMaterializer{}, nil
-		})
+		Options{Config: cfg, NetworkState: network.NewInMemoryNetworkState(), Modules: []Module{m}}, nil,
+		func(*config.Config) (rewriter.Materializer, error) { return &recordingAgentMaterializer{}, nil })
 	if err != nil {
 		t.Fatalf("buildAgent: %v", err)
 	}
@@ -432,47 +283,7 @@ func buildAgentChain(t *testing.T, change func(*config.Config), engineErr error)
 	return requireListenersShareChain(t, bs, "agent")
 }
 
-func TestAgentChainOrder_StorageIntegrityOn(t *testing.T) {
-	all := map[string][]string{
-		"conn":                        {"metrics"},
-		"hello":                       {"sessionstate"},
-		"handshake_complete":          {"sistatement", "metrics"},
-		"query":                       {"materialize", "si_read_mode", "sistatement", "agent", "metrics"},
-		"strict_data":                 {"sistatement"},
-		"data":                        nil,
-		"exception":                   {"sistatement", "metrics"},
-		"query_input_complete_strict": {"sistatement", "agent"},
-		"query_input_complete":        nil,
-		"query_abort":                 {"sistatement"},
-		"query_success":               {"sistatement"},
-		"query_complete":              {"sistatement"},
-		"close":                       {"sistatement"},
-	}
-	for _, tc := range []struct {
-		name      string
-		change    func(*config.Config)
-		engineErr error
-		absent    map[string][]string
-	}{
-		{name: "every plugin"},
-		{name: "no materialization",
-			change: func(c *config.Config) { c.Materialize.Enabled = false },
-			absent: map[string][]string{"query": {"materialize"}}},
-		{name: "optional materialization without its engine",
-			change:    func(c *config.Config) { c.Materialize.Optional = true },
-			engineErr: errors.New("no engine"),
-			absent:    map[string][]string{"query": {"materialize"}}},
-		{name: "no read mode",
-			change: func(c *config.Config) { c.StorageIntegrity.Agent.ReadMode = "" },
-			absent: map[string][]string{"query": {"si_read_mode"}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			requireChain(t, buildAgentChain(t, tc.change, tc.engineErr), without(t, all, tc.absent))
-		})
-	}
-}
-
-// TestAgentChainOrder_StorageIntegrityOff turns the statement plugin off.
+// TestAgentChainOrder_StorageIntegrityOff has no statement plugin.
 // Materialization and the read mode do not depend on it.
 func TestAgentChainOrder_StorageIntegrityOff(t *testing.T) {
 	all := map[string][]string{
@@ -509,13 +320,7 @@ func TestAgentChainOrder_StorageIntegrityOff(t *testing.T) {
 			absent: map[string][]string{"query": {"materialize", "si_read_mode"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			chain := buildAgentChain(t, func(c *config.Config) {
-				c.StorageIntegrity.Agent.Enabled = false
-				if tc.change != nil {
-					tc.change(c)
-				}
-			}, nil)
-			requireChain(t, chain, without(t, all, tc.absent))
+			requireChain(t, buildAgentChain(t, tc.change), without(t, all, tc.absent))
 		})
 	}
 }

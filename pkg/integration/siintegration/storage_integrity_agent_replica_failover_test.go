@@ -23,6 +23,7 @@ import (
 	"github.com/housegate/housegate/pkg/config"
 	"github.com/housegate/housegate/pkg/integration/testenv"
 	"github.com/housegate/housegate/pkg/network"
+	"github.com/housegate/housegate/pkg/simodule"
 	"github.com/housegate/housegate/pkg/sitable"
 	"github.com/housegate/housegate/pkg/storageintegrity"
 )
@@ -208,7 +209,7 @@ func TestAgentReplicaFailover_ReadsAQuarantinedOwnersTableFromAMember(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent := testenv.StartAgentProxyWithSelector(t, testenv.AuthTestKey1, func(cfg *config.Config, opts *housegate.Options) {
+	agent := testenv.StartAgentProxyWithSelector(t, testenv.AuthTestKey1, withStorageIntegrity(simodule.Options{}), func(cfg *config.Config, opts *housegate.Options) {
 		cfg.NetworkState.Source = rpcURL
 		opts.NetworkState = rpc
 	})

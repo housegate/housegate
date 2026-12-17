@@ -4,9 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"reflect"
 	"slices"
-	"strings"
 
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/config"
@@ -19,55 +17,24 @@ import (
 // add and when it is called. Options.Modules takes them.
 type Module = module.Module
 
-// storageIntegrityModuleName is the name of the storage-integrity module. A
-// module of this name in Options.Modules takes the place of the built-in one.
-const storageIntegrityModuleName = "storage-integrity"
-
-// buildModules returns the modules of one build: Options.Modules, then the
-// built-in storage-integrity module made from the Options.StorageIntegrity*
-// fields, unless the host passes a module of that name. It refuses the host's
-// module together with one of these fields, which that module would not see.
-func buildModules(opts Options, newEvaluator inlineValuesEvaluatorBuilder) ([]Module, error) {
+// checkModules refuses a module that is nil, has no name, or has the name of
+// another one.
+func checkModules(mods []Module) error {
 	var names []string
-	for i, m := range opts.Modules {
+	for i, m := range mods {
 		if isNilInterface(m) {
-			return nil, fmt.Errorf("Options.Modules[%d] is nil", i)
+			return fmt.Errorf("Options.Modules[%d] is nil", i)
 		}
 		name := m.Name()
 		if name == "" {
-			return nil, fmt.Errorf("Options.Modules[%d] (%T) has no name", i, m)
+			return fmt.Errorf("Options.Modules[%d] (%T) has no name", i, m)
 		}
 		if slices.Contains(names, name) {
-			return nil, fmt.Errorf("Options.Modules has two modules named %q", name)
+			return fmt.Errorf("Options.Modules has two modules named %q", name)
 		}
 		names = append(names, name)
 	}
-	siOpts, set := storageIntegrityOptions(opts)
-	if !slices.Contains(names, storageIntegrityModuleName) {
-		return append(slices.Clone(opts.Modules), &storageIntegrityModule{opts: siOpts, newEvaluator: newEvaluator}), nil
-	}
-	if len(set) > 0 {
-		return nil, fmt.Errorf("%s cannot be combined with a module named %q in Options.Modules, which would not see it: configure that module instead", strings.Join(set, ", "), storageIntegrityModuleName)
-	}
-	return opts.Modules, nil
-}
-
-// storageIntegrityOptions returns an Options with only the StorageIntegrity*
-// fields of opts, so that the storage-integrity module gets everything else
-// through the module interface, and the names of those that are set.
-func storageIntegrityOptions(opts Options) (only Options, set []string) {
-	from, to := reflect.ValueOf(opts), reflect.ValueOf(&only).Elem()
-	for i := range from.NumField() {
-		name := from.Type().Field(i).Name
-		if !strings.HasPrefix(name, "StorageIntegrity") || isNilInterface(from.Field(i).Interface()) {
-			continue // a nil pointer in an interface counts as not set
-		}
-		to.Field(i).Set(from.Field(i))
-		if !from.Field(i).IsZero() {
-			set = append(set, "Options."+name)
-		}
-	}
-	return only, set
+	return nil
 }
 
 // moduleClaims records which module set a thing that only one may set.
@@ -150,7 +117,7 @@ func beginServerModules(mods []Module, env module.ServerEnv) ([]namedModule[modu
 // missingModule is the refusal of a process whose configuration sets setting
 // while no module does what it asks for.
 func missingModule(setting string) error {
-	return fmt.Errorf("%s is set, but no module of this process provides it: it needs the module %q", setting, storageIntegrityModuleName)
+	return fmt.Errorf(`%s is set, but no module in Options.Modules provides it: it needs the module "storage-integrity" of pkg/simodule`, setting)
 }
 
 // requirePlugins refuses a process in which a setting is on and the plugin it

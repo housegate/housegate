@@ -1,4 +1,4 @@
-package housegate
+package simodule
 
 import (
 	"context"
@@ -21,15 +21,16 @@ import (
 	"github.com/ClickHouse/ch-go/proto"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/housegate/housegate"
 	"github.com/housegate/housegate/pkg/auth"
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/config"
 	"github.com/housegate/housegate/pkg/lthash"
+	"github.com/housegate/housegate/pkg/module"
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/plugins/sistatement"
-	"github.com/housegate/housegate/pkg/proxy"
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/sinetwork"
@@ -74,7 +75,7 @@ func (s *statusOnlyState) StorageIntegrityTableStatus(ctx context.Context, datab
 }
 
 // inMemorySchemas is ns as the declared-schema source a host injects through
-// Options.StorageIntegrityTableSchemas.
+// Options.TableSchemas.
 func inMemorySchemas(ns *network.InMemoryNetworkState) sinetwork.TableSchemas {
 	return &sinetwork.InMemorySchemas{InMemoryNetworkState: ns}
 }
@@ -85,14 +86,14 @@ func answersFromRPCState(statuses sinetwork.TableStatuses, rpc *network.RpcNetwo
 	return ok && d.RpcNetworkState == rpc
 }
 
-// requireReplicaFailover returns srv's replica failover policy and fails the
+// requireReplicaFailover returns the replica failover policy of bs and fails the
 // test unless it asks rpc's own discovery for replica hosts, rpc being the
 // state it reads databases and addresses from.
-func requireReplicaFailover(t *testing.T, srv *proxy.Server) *sinetwork.ReplicaFailover {
+func requireReplicaFailover(t *testing.T, bs *process) *sinetwork.ReplicaFailover {
 	t.Helper()
-	failover, ok := srv.UpstreamFailover.(*sinetwork.ReplicaFailover)
+	failover, ok := bs.agent.UpstreamFailover.(*sinetwork.ReplicaFailover)
 	if !ok {
-		t.Fatalf("UpstreamFailover = %T, want *sinetwork.ReplicaFailover", srv.UpstreamFailover)
+		t.Fatalf("UpstreamFailover = %T, want *sinetwork.ReplicaFailover", bs.agent.UpstreamFailover)
 	}
 	discovery, ok := failover.Discovery.(*sinetwork.RPCDiscovery)
 	if !ok || failover.Databases != registry.Databases(discovery.RpcNetworkState) || failover.Topology != registry.Topology(discovery.RpcNetworkState) {
@@ -160,10 +161,10 @@ func declareOrders(t *testing.T, ns *network.InMemoryNetworkState, networkID str
 // the built agent's sistatement plugin up to signing, and returns the
 // statement id it minted. Signing reserves the client_seq, so it opens the
 // lazily opened counter.
-func runSIInsert(t *testing.T, bs *builtServer) string {
+func runSIInsert(t *testing.T, bs *process) string {
 	t.Helper()
 	const rev = 54460
-	chain := requireProxyServer(t, bs.listeners[0]).Hooks.(*plugin.PluginChain)
+	chain := bs.chains["agent"]
 	var si *sistatement.Plugin
 	for _, p := range chain.QueryPlugins {
 		if p, ok := p.(*sistatement.Plugin); ok {
@@ -179,7 +180,7 @@ func runSIInsert(t *testing.T, bs *builtServer) string {
 	t.Cleanup(func() { _ = sess.Close() })
 	upClient, upPeer := net.Pipe()
 	t.Cleanup(func() { _ = upPeer.Close() })
-	up := chproto.NewCodec(&configuredAddressConn{Conn: upClient, upstreamAddress: "127.0.0.1:1"}, chproto.DirToUpstream)
+	up := chproto.NewCodec(namedConn{upClient, "127.0.0.1:1"}, chproto.DirToUpstream)
 	up.SetRevision(rev)
 	if err := sess.BindUpstream(context.Background(), up); err != nil {
 		t.Fatal(err)
@@ -227,7 +228,7 @@ func requireSeq(t *testing.T, statementID string, want uint64) {
 
 // requireCounterHeldThenReleased checks that dir's counter is locked while
 // the agent runs and free, with last == wantLast, after teardown.
-func requireCounterHeldThenReleased(t *testing.T, bs *builtServer, dir, signer string, wantLast uint64) {
+func requireCounterHeldThenReleased(t *testing.T, bs *process, dir, signer string, wantLast uint64) {
 	t.Helper()
 	if _, err := os.Stat(filepath.Join(dir, strings.ToLower(signer)+".seq")); err != nil {
 		t.Fatalf("seq file: %v", err)
@@ -249,13 +250,13 @@ func requireCounterHeldThenReleased(t *testing.T, bs *builtServer, dir, signer s
 // Spec 2026-10-09 §6.4 (D18): with a registry that answers discovery the
 // agent needs no configured network id; without one the id stays required.
 func TestBuildAgent_DiscoveryMakesNetworkIDOptional(t *testing.T) {
-	bs, err := buildAgent(Options{Config: agentSIConfig(t), NetworkState: newDiscoveringState("itest-net")}, nil)
+	bs, err := build(housegate.Options{Config: agentSIConfig(t), NetworkState: newDiscoveringState("itest-net")}, Options{})
 	if err != nil {
 		t.Fatalf("buildAgent with a discovering registry and no network_id: %v", err)
 	}
 	bs.teardown()
 
-	_, err = buildAgent(Options{Config: agentSIConfig(t), NetworkState: network.NewInMemoryNetworkState()}, nil)
+	_, err = build(housegate.Options{Config: agentSIConfig(t), NetworkState: network.NewInMemoryNetworkState()}, Options{})
 	if err == nil || !strings.Contains(err.Error(), "network id is required") {
 		t.Fatalf("err = %v, want the network-id refusal without discovery", err)
 	}
@@ -276,7 +277,7 @@ func TestBuildAgent_DefaultSeqStoreIsPerDiscoveredNetwork(t *testing.T) {
 	cfg.StorageIntegrity.Agent.StateDir = ""
 	ns := newDiscoveringState("itest-net")
 	declareOrders(t, ns.InMemoryNetworkState, "itest-net")
-	bs, err := buildAgent(Options{Config: cfg, NetworkState: ns}, nil)
+	bs, err := build(housegate.Options{Config: cfg, NetworkState: ns}, Options{})
 	if err != nil {
 		t.Fatalf("buildAgent: %v", err)
 	}
@@ -306,7 +307,7 @@ func TestBuildAgent_SignedInsertsAreCounted(t *testing.T) {
 	}
 	ns := newDiscoveringState("itest-net")
 	declareOrders(t, ns.InMemoryNetworkState, "itest-net")
-	bs, err := buildAgent(Options{Config: agentSIConfig(t), NetworkState: ns}, nil)
+	bs, err := build(housegate.Options{Config: agentSIConfig(t), NetworkState: ns}, Options{})
 	if err != nil {
 		t.Fatalf("buildAgent: %v", err)
 	}
@@ -335,9 +336,16 @@ func TestBuildAgentReleasesSeqCounterOnBuildFailureAndTeardown(t *testing.T) {
 
 	t.Run("build failure", func(t *testing.T) {
 		cfg := newCfg(t)
-		cfg.StorageIntegrity.Agent.KeeperShardID = 1 // sistatement.New refuses it
-		_, err := buildAgent(Options{Config: cfg, NetworkState: newState(t)}, nil)
-		if err == nil || !strings.Contains(err.Error(), "keeper_shard_id") {
+		cfg.StorageIntegrity.Agent.Lanes = "off" // the module opens the counter before it fails
+		// sistatement.New refuses the shard. housegate.New would refuse it earlier,
+		// so the module is called directly.
+		env := agentEnv(t, housegate.Options{Config: cfg, NetworkState: newState(t)})
+		cfg.StorageIntegrity.Agent.KeeperShardID = 1
+		am, err := New(Options{}).BeginAgent(module.AgentEnv{Config: cfg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := am.Contribute(env); err == nil || !strings.Contains(err.Error(), "sistatement: keeper_shard_id") {
 			t.Fatalf("expected a sistatement.New failure, got %v", err)
 		}
 		seq, err := sistatement.OpenSeqCounter(cfg.StorageIntegrity.Agent.StateDir, agentSignerAddress(t, cfg))
@@ -349,7 +357,7 @@ func TestBuildAgentReleasesSeqCounterOnBuildFailureAndTeardown(t *testing.T) {
 
 	t.Run("successful teardown", func(t *testing.T) {
 		cfg := newCfg(t)
-		bs, err := buildAgent(Options{Config: cfg, NetworkState: newState(t)}, nil)
+		bs, err := build(housegate.Options{Config: cfg, NetworkState: newState(t)}, Options{})
 		if err != nil {
 			t.Fatalf("buildAgent: %v", err)
 		}
@@ -357,7 +365,7 @@ func TestBuildAgentReleasesSeqCounterOnBuildFailureAndTeardown(t *testing.T) {
 		requireCounterHeldThenReleased(t, bs, cfg.StorageIntegrity.Agent.StateDir, agentSignerAddress(t, cfg), 1)
 		// The same process can build the agent again and continues the
 		// counter.
-		again, err := buildAgent(Options{Config: cfg, NetworkState: newState(t)}, nil)
+		again, err := build(housegate.Options{Config: cfg, NetworkState: newState(t)}, Options{})
 		if err != nil {
 			t.Fatalf("rebuild after teardown: %v", err)
 		}
@@ -393,7 +401,7 @@ func TestBuildAgent_ExplicitStateDirOpensTheCounterAtBuild(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer held.Close()
-		bs, err := buildAgent(Options{Config: cfg, NetworkState: newState(t)}, nil)
+		bs, err := build(housegate.Options{Config: cfg, NetworkState: newState(t)}, Options{})
 		if err == nil {
 			bs.teardown()
 			t.Fatal("buildAgent must fail while another process holds the counter")
@@ -411,7 +419,7 @@ func TestBuildAgent_ExplicitStateDirOpensTheCounterAtBuild(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer held.Close()
-		bs, err := buildAgent(Options{Config: cfg, NetworkState: newState(t)}, nil)
+		bs, err := build(housegate.Options{Config: cfg, NetworkState: newState(t)}, Options{})
 		if err != nil {
 			t.Fatalf("a second agent sharing the state dir must start with lanes auto: %v", err)
 		}
@@ -427,7 +435,7 @@ func TestBuildAgent_ExplicitStateDirOpensTheCounterAtBuild(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg.StorageIntegrity.Agent.StateDir = filepath.Join(blocker, "state")
-			bs, err := buildAgent(Options{Config: cfg, NetworkState: newState(t)}, nil)
+			bs, err := build(housegate.Options{Config: cfg, NetworkState: newState(t)}, Options{})
 			if err == nil {
 				bs.teardown()
 				t.Fatal("buildAgent must fail when the state directory cannot be created")
@@ -451,7 +459,7 @@ func TestBuildAgent_ExplicitStateDirOpensTheCounterAtBuild(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 			cfg.StorageIntegrity.Agent.StateDir = dir
-			bs, err := buildAgent(Options{Config: cfg, NetworkState: newState(t)}, nil)
+			bs, err := build(housegate.Options{Config: cfg, NetworkState: newState(t)}, Options{})
 			if err == nil {
 				bs.teardown()
 				t.Fatal("buildAgent must fail when the state directory is not writable")
@@ -464,7 +472,7 @@ func TestBuildAgent_ExplicitStateDirOpensTheCounterAtBuild(t *testing.T) {
 
 	t.Run("held from build until teardown", func(t *testing.T) {
 		cfg := newCfg(t)
-		bs, err := buildAgent(Options{Config: cfg, NetworkState: newState(t)}, nil)
+		bs, err := build(housegate.Options{Config: cfg, NetworkState: newState(t)}, Options{})
 		if err != nil {
 			t.Fatalf("buildAgent: %v", err)
 		}
@@ -488,8 +496,7 @@ func TestBuildAgent_ExplicitStateDirOpensTheCounterAtBuild(t *testing.T) {
 // with the same state_dir.
 func wiringOptions(t *testing.T, cfg *config.Config, reg registry.Registry, signer string) (sistatement.Options, string, error) {
 	t.Helper()
-	host := Options{Config: cfg}
-	opts, label, err := agentStatementOptions(cfg, host, agentChainEnv(host, nil, nil, nil, false), reg, signer)
+	opts, label, err := agentStatementOptions(cfg, Options{}, agentEnv(t, housegate.Options{Config: cfg, NetworkState: reg}), reg, signer)
 	if err == nil && opts.Seq != nil {
 		if cerr := opts.Seq.Close(); cerr != nil {
 			t.Fatal(cerr)
@@ -541,8 +548,8 @@ func TestAgentStatementOptions_Wiring(t *testing.T) {
 		cfg.StorageIntegrity.Agent.NetworkID = "testnet-v2"
 		cfg.StorageIntegrity.Agent.Lanes = "off"
 		cfg.StorageIntegrity.Agent.MaxInflightPerLane = 3
-		host := Options{Config: cfg, StorageIntegrityClientLanes: func() bool { return true }}
-		opts, _, err := agentStatementOptions(cfg, host, agentChainEnv(host, nil, nil, nil, false), network.NewInMemoryNetworkState(), signer)
+		host, reg := Options{ClientLanes: func() bool { return true }}, network.NewInMemoryNetworkState()
+		opts, _, err := agentStatementOptions(cfg, host, agentEnv(t, housegate.Options{Config: cfg, NetworkState: reg}), reg, signer)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -909,12 +916,12 @@ func TestBuildAgent_PinnedQuickstartSignsThroughPresetRPC(t *testing.T) {
 		t.Fatalf("validate: %v", err)
 	}
 
-	bs, err := buildAgent(Options{Config: &cfg}, nil)
+	bs, err := build(housegate.Options{Config: &cfg}, Options{})
 	if err != nil {
 		t.Fatalf("buildAgent: %v", err)
 	}
 	t.Cleanup(bs.teardown)
-	chain := requireProxyServer(t, bs.listeners[0]).Hooks.(*plugin.PluginChain)
+	chain := bs.chains["agent"]
 	var si *sistatement.Plugin
 	for _, p := range chain.QueryPlugins {
 		if p, ok := p.(*sistatement.Plugin); ok {
@@ -926,15 +933,28 @@ func TestBuildAgent_PinnedQuickstartSignsThroughPresetRPC(t *testing.T) {
 	}
 
 	// Routing: every dial goes to the pinned address and asks the RPC nothing.
-	dialer, err := buildAgentDialer(Options{Config: &cfg}, nil, "0x00000000000000000000000000000000000000aa", "0x00000000000000000000000000000000000000aa", nil)
+	agent, err := housegate.New(housegate.Options{Config: &cfg, Modules: []housegate.Module{New(Options{})}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	codec, err := dialer(context.Background(), nil)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatalf("pinned dial: %v", err)
+		t.Fatal(err)
 	}
-	_ = codec.Conn().(net.Conn).Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); _ = agent.RunWith(ctx, ln) }()
+	t.Cleanup(func() { cancel(); <-stopped })
+	client, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	var hello proto.Buffer
+	(&proto.ClientHello{Name: "test-client", Major: 1, ProtocolVersion: 54453, Database: "shop", User: "writer"}).Encode(&hello)
+	if _, err := client.Write(hello.Buf); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case <-accepted:
 	case <-time.After(5 * time.Second):
@@ -949,7 +969,7 @@ func TestBuildAgent_PinnedQuickstartSignsThroughPresetRPC(t *testing.T) {
 	mu.Unlock()
 
 	// Signing: statuses and discovery come from the preset RPC, the switch is off.
-	reg, err := agentNetworkState(Options{Config: &cfg}, nil)
+	reg, err := agentEnv(t, housegate.Options{Config: &cfg}).NetworkState()
 	if err != nil {
 		t.Fatal(err)
 	}

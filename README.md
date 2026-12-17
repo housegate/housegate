@@ -190,14 +190,14 @@ The rewriter is the canonical owner of physical/logical database mapping. Every 
 
 ### `storage_integrity` — Protected Table Read Policy
 
-`storage_integrity.enabled` switches storage integrity on. It defaults to true exactly when `storage_integrity.tables` is non-empty, so existing configs keep their meaning. An enabled server needs exactly one table-set source: the static `storage_integrity.tables` list, or a table-state port injected by the embedding host through `Options.StorageIntegrityTableState` (then set `enabled: true` explicitly and leave `tables` empty). `read.default_mode` and `runtime` require `enabled`.
+`storage_integrity.enabled` switches storage integrity on. It defaults to true exactly when `storage_integrity.tables` is non-empty, so existing configs keep their meaning. An enabled server needs exactly one table-set source: the static `storage_integrity.tables` list, or a table-state port injected by the embedding host through `simodule.Options.TableState` (then set `enabled: true` explicitly and leave `tables` empty). `read.default_mode` and `runtime` require `enabled`.
 
 `storage_integrity.tables` is the static logical membership list: every listed table is Active and every other table is ordinary. HouseGate derives both guarded physical homes from each `<database>.<table>` id; operators must not configure `runtime.merge_guard.tables` separately. An empty `read.default_mode` has the same safe behavior as `safe`.
 
 **Dynamic table state.** With an injected table state, every table has one status per query snapshot: `Ordinary` (not governed on this host — a table another indexer hosts, including one another SI indexer of the network owns; plain ClickHouse behavior), `Pending` (governed but not yet active, including every unrecorded name, and an Active table this host holds back — not yet ready on its SNode or, in the owner audit's repair mode, while its owner's `hg_safe` audit is unclean (spec 2026-10-14 §14); such a held table keeps its schema so journal recovery still resolves it, and its reads and writes get the same retryable refusal), `Refused` (the registry refused the table, or — refused code `indexer_quarantined`, schema kept — this host's SI indexer is quarantined, which refuses reads as well as writes while it is quarantined and, after a release, until its rejected parts are cleaned; spec 2026-10-10 §10), `Active` (reads served from `hg_safe` / `hg_unsafe`, writes only through the signed lane), `Gone` (retiring or being purged) and `Replica` (a table another SI indexer of the network owns that this host serves read-only from its member's verified copy while that owner is quarantined or unreachable; reads and metadata only, spec 2026-10-14 §11). Refusals end the query and keep the client's connection. Retryable, code 733 (`TABLE_IS_BEING_RESTARTED`): `storage_integrity: table <id> is pending activation (retryable)`, `storage_integrity: table <id> is being activated; retry shortly (retryable)`, `storage_integrity: table <id> is still being purged; retry CREATE later (retryable)`, `storage_integrity: table <id> requires a signed INSERT; the client's table state is stale (retryable)` and `storage_integrity: the source of table <id> is not active yet; retry shortly (retryable)` (the arbiter's `SOURCE_UNAVAILABLE`: the table's owning indexer has no registered, Active SNode yet; spec 2026-10-10 §6.4) and `storage_integrity: the verifiers of table <id> are not available yet; retry shortly (retryable)` (the arbiter's `VERIFIERS_UNAVAILABLE`: the table's database group has fewer than three eligible verifiers; spec 2026-10-14 §7.3). Non-retryable, code 392 (`QUERY_IS_PROHIBITED`): `storage_integrity: table <id> was refused: <code>: <reason>`, `storage_integrity: table <id> is not active; the signed lane admits only active tables`, `storage_integrity: table <id> no longer accepts writes`, `storage_integrity: table <id> is governed by storage integrity and cannot be created with data; create the table first, then INSERT`, `storage_integrity: table <id> is governed by storage integrity; ALTER and RENAME are not supported`, `storage_integrity: table <id> is served read-only from a copy of indexer <n>'s published data; write through its owner` (every write, DDL and data-carrying creation of a Replica table) and `storage_integrity: the indexer that owns table <id> is quarantined; writes to it are refused until the indexer is released (not retryable)` (the arbiter's `INDEXER_QUARANTINED`: the table's owning SI indexer is quarantined; spec 2026-10-10 §7.4). Back-pressure, code 252 (`TOO_MANY_PARTS`, which clients already retry): `storage_integrity: back-pressure: table <id> waits for its replica copies to catch up; retry later (retryable)` (the arbiter's `COPIES_BACKPRESSURE` in strict mode: the table's cleanup waits for its replica copies; spec 2026-10-14 §9.3). A Gone table is answered with code 60 (`UNKNOWN_TABLE`), `Table <id> does not exist`. Clients may match these prefixes; the full contract is §7.4 of the dynamic storage-integrity table-set design (spec 2026-09-24, internal design doc `2026-09-24-dynamic-si-table-set-housegate-design`).
 
 - `safe` reads only `hg_safe.<database>__<table>`.
-- `unsafe_latest` unions safe rows with staged `hg_unsafe` rows, excluding unsafe parts already copied into safe but not yet cleanup-acknowledged. It requires a co-located promotion journal through `Options.StorageIntegrityReadState`; HouseGate never silently degrades it to `safe`.
+- `unsafe_latest` unions safe rows with staged `hg_unsafe` rows, excluding unsafe parts already copied into safe but not yet cleanup-acknowledged. It requires a co-located promotion journal through `simodule.Options.ReadState`; HouseGate never silently degrades it to `safe`.
 - `SETTINGS SQL_x_read_mode = 'safe'|'unsafe_latest'` overrides the default for one query. The custom setting is forwarded unchanged; an unknown value is rejected.
 - `SELECT *` and DESCRIBE hide the protocol-owned `_hg_row_id`; addressing that identifier directly is rejected. Non-INSERT writes, DDL, and DCL touching an SI table are rejected except `DROP TABLE`, which contract V2 rewrites to drop only the ordinary physical table (`hg_*` untouched; the data plane purges them). INSERT is admitted only through the signed statement lane (without it: `storage-integrity table <t> accepts INSERT only through the signed statement lane, which is not enabled on this server`); the other refused writes, DDL and DCL on an SI table get the engines' `is append-only` refusal, and a view, table engine, mutation subquery or SI-target write that reads one gets their `can be read only by SELECT` refusal.
 - SI requests require the rewriter's exact contract-V2 acknowledgement. Missing/old backends, unavailable classification, read-state failures, and SI-classified rewriter errors all fail closed; ordinary tables retain the legacy fail-open behavior only when storage integrity is disabled. With it enabled, the arguments are sent even when no table is Active and always name `hg_safe`, `hg_unsafe`, `hg_promote` and the stage-3 member databases `hg_member_unsafe`, `hg_replica`, `hg_rstage` and `hg_xfer` as reserved databases (spec 2026-10-14 §14; HouseGate never creates the last four), so session `SET`, `SYSTEM` and direct access to those databases stay refused. A tenant database, table or column named after one of the seven is not addressable through HouseGate, string literals included.
@@ -631,6 +631,7 @@ import (
 
     "github.com/housegate/housegate"
     "github.com/housegate/housegate/pkg/config"
+    "github.com/housegate/housegate/pkg/simodule"
 )
 
 cfg := /* your *config.Config — load from file or build programmatically */
@@ -658,6 +659,17 @@ p, err := housegate.New(housegate.Options{
     //   CommitGateObservers []commitgate.Observer
     //   RedisClients        map[string]*redis.Client
     //   Logger              *slog.Logger  // any slog.Logger; nil → pkg/log default
+
+    // Optional parts of the proxy. Without the storage-integrity module New
+    // refuses a config that sets storage_integrity, lthash or an implicit
+    // materializer.
+    Modules: []housegate.Module{
+        simodule.New(simodule.Options{
+            // Optional: the ports of your host, for example
+            //   AdmissionConsumer, Runtime, ReadState, TableSchemas,
+            //   TableState, ReplicaReads, ClientLanes, WriteMeter
+        }),
+    },
 })
 if err != nil { return err }
 
@@ -678,6 +690,8 @@ The `Proxy` interface:
 | `IndexerId() uint64` | Resolves the `GetIndexerId` getter on every call (returns 0 when no getter was supplied). |
 
 **Ownership rules.** Any dep you pass in (non-nil field on `Options`) is yours to close after `Run` returns. Anything `New` built from the config is closed by the proxy itself in reverse construction order. There is no separate `Close` method — `Run` / `RunWith` is the lifecycle scope.
+
+**Storage integrity is a module.** `cmd/housegate` passes `simodule.New(simodule.Options{})`; a library host passes the module itself, with its own ports where the configuration needs them. A host without the module runs no storage-integrity code and also does without three things that the module does when storage integrity is off: a session stays open after a late storage-integrity refusal of an upstream housegate; a signed statement that is refused before its data is read is marked as unspent, so the agent can use its sequence number again; and an agent without a pinned `agent.upstream` [fails reads over](#agent-auto-discovery) to a replica host, with an RPC `network_state.source` or an injected registry that knows the replica hosts. The process also has no `storage_integrity_*` metrics. So pass the module also when storage integrity is off, unless the process has nothing to do with a network that uses it.
 
 Use cases that benefit from library mode:
 - Embedding House Gate inside a larger service that already has a Redis pool, network-state mirror, or ckh-manager you'd like to reuse.

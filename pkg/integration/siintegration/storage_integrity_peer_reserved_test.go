@@ -9,13 +9,13 @@ import (
 
 	clickhouse "github.com/ClickHouse/clickhouse-go/v2"
 
-	housegate "github.com/housegate/housegate"
 	"github.com/housegate/housegate/pkg/config"
 	"github.com/housegate/housegate/pkg/integration/testenv"
 	"github.com/housegate/housegate/pkg/lthash"
 	"github.com/housegate/housegate/pkg/plugins/sireserved"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/rewriter"
+	"github.com/housegate/housegate/pkg/simodule"
 	"github.com/housegate/housegate/pkg/sitable"
 )
 
@@ -75,7 +75,7 @@ func startPeerReservedInternal(t *testing.T) clickhouse.Conn {
 			cfg.Rewriter.FailOpenOnUnavailable = false
 			cfg.StorageIntegrity.Enabled = &enabled
 		}),
-		func(_ *config.Config, opts *housegate.Options) { opts.StorageIntegrityTableState = state },
+		withStorageIntegrity(simodule.Options{TableState: state}),
 		asPeerTestServer(t),
 	)
 	return openPeerConnDB(t, internal, peerReservedPhys)

@@ -29,6 +29,7 @@ import (
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/rewriter"
 	"github.com/housegate/housegate/pkg/siauth"
+	"github.com/housegate/housegate/pkg/simodule"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 	pb "github.com/housegate/rewriter-proto/gen/pb"
 )
@@ -140,9 +141,9 @@ func startInlineValuesPair(t *testing.T, networkID string, columns []lthash.Colu
 			cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{signer.Address()}
 			cfg.StorageIntegrity.Ingress.NetworkID = networkID
 		}),
-		func(_ *config.Config, opts *housegate.Options) { opts.StorageIntegrityAdmissionConsumer = consumer },
+		withStorageIntegrity(simodule.Options{AdmissionConsumer: consumer}),
 	)
-	agent := testenv.StartAgentProxy(t, testenv.AuthTestKey1, server.Addr, declared,
+	agent := testenv.StartAgentProxy(t, testenv.AuthTestKey1, server.Addr, declared, withStorageIntegrity(simodule.Options{}),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			cfg.StorageIntegrity.Agent.Enabled = true
 			cfg.StorageIntegrity.Agent.NetworkID = networkID

@@ -15,6 +15,7 @@ import (
 	"github.com/housegate/housegate/pkg/integration/testenv"
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/registry"
+	"github.com/housegate/housegate/pkg/simodule"
 	"github.com/housegate/housegate/pkg/sitable"
 )
 
@@ -100,8 +101,10 @@ func startReplicaReadsHost(t *testing.T, state sitable.TableState, extra ...test
 		testenv.WithIndexerID(1),
 		testenv.WithLogicalDatabaseAt(chEnv.Database, 1),
 		testenv.WithLogicalDatabaseAt(replicaReadsDB, replicaReadsOwner),
-		testenv.WithHousegateOptions(func(o *housegate.Options) {
-			o.StorageIntegrityReadState = &siReadStateStub{parts: map[string][]string{}}
+		withStorageIntegrity(simodule.Options{
+			ReadState:         &siReadStateStub{parts: map[string][]string{}},
+			TableState:        state,
+			AdmissionConsumer: &capturingConsumer{},
 		}),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			enabled := true
@@ -117,8 +120,6 @@ func startReplicaReadsHost(t *testing.T, state sitable.TableState, extra ...test
 		func(_ *config.Config, opts *housegate.Options) {
 			ns := opts.NetworkState.(*network.InMemoryNetworkState)
 			ns.IndexerInfos[replicaReadsOwner] = network.IndexerInfo{IndexerId: replicaReadsOwner, IndexerUrl: ownerHost, ClickhouseProxyPort: ownerPort}
-			opts.StorageIntegrityTableState = state
-			opts.StorageIntegrityAdmissionConsumer = &capturingConsumer{}
 		},
 	}
 	return testenv.StartServerProxy(t, chEnv.Addr, append(opts, extra...)...)
@@ -293,8 +294,10 @@ func startQuarantinedOwnerHost(t *testing.T) *testenv.TestProxy {
 		testenv.WithCredentialReplace(),
 		testenv.WithIndexerID(replicaReadsOwner),
 		testenv.WithLogicalDatabaseAt(replicaReadsDB, replicaReadsOwner),
-		testenv.WithHousegateOptions(func(o *housegate.Options) {
-			o.StorageIntegrityReadState = &siReadStateStub{parts: map[string][]string{}}
+		withStorageIntegrity(simodule.Options{
+			ReadState:         &siReadStateStub{parts: map[string][]string{}},
+			TableState:        state,
+			AdmissionConsumer: &capturingConsumer{},
 		}),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			enabled := true
@@ -307,10 +310,6 @@ func startQuarantinedOwnerHost(t *testing.T) *testenv.TestProxy {
 			cfg.StorageIntegrity.Ingress.NetworkID = "itest-replica-reads-owner"
 			cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{signer.Address()}
 		}),
-		func(_ *config.Config, opts *housegate.Options) {
-			opts.StorageIntegrityTableState = state
-			opts.StorageIntegrityAdmissionConsumer = &capturingConsumer{}
-		},
 	)
 }
 

@@ -69,8 +69,8 @@ func storageIntegritySimpleIdentifier(s string) bool {
 type StorageIntegrityConfig struct {
 	// Enabled is the explicit storage-integrity switch (spec 2026-09-24 §6).
 	// Nil defaults to len(Tables) > 0, so every existing config keeps its
-	// meaning. A host that injects Options.StorageIntegrityTableState sets it
-	// to true explicitly. Read it through IsEnabled.
+	// meaning. A host that injects simodule.Options.TableState sets it to
+	// true explicitly. Read it through IsEnabled.
 	Enabled *bool `json:"enabled,omitempty" yaml:"enabled,omitempty"`
 	// Tables is the explicit SI membership (Spec G D4): logical
 	// "<database>.<table>" ids. Shared by the merge guard (which guards

@@ -18,6 +18,7 @@ import (
 	"github.com/housegate/housegate/pkg/log"
 	"github.com/housegate/housegate/pkg/metricshttp"
 	"github.com/housegate/housegate/pkg/secretsload"
+	"github.com/housegate/housegate/pkg/simodule"
 	"github.com/housegate/housegate/pkg/version"
 )
 
@@ -45,7 +46,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	p, err := housegate.New(housegate.Options{Config: &cfg})
+	// The standalone proxy has none of the ports that an embedding host can give
+	// the storage-integrity module.
+	p, err := housegate.New(housegate.Options{Config: &cfg, Modules: []housegate.Module{simodule.New(simodule.Options{})}})
 	if err != nil {
 		log.Fatale(err, "init housegate")
 	}
@@ -253,7 +256,7 @@ func agentQuickstartInputs(configFile string, explicit map[string]bool, f agentQ
 
 func validateStandaloneRuntimeConfig(cfg *config.Config) error {
 	if cfg.StorageIntegrity.Ingress.Enabled {
-		return fmt.Errorf("storage_integrity.ingress.enabled is library-host-only for standalone cmd/housegate: embedders must provide housegate.Options.StorageIntegrityAdmissionConsumer")
+		return fmt.Errorf("storage_integrity.ingress.enabled is library-host-only for standalone cmd/housegate: embedders must provide simodule.Options.AdmissionConsumer")
 	}
 	return nil
 }

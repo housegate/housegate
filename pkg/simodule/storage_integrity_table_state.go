@@ -1,4 +1,4 @@
-package housegate
+package simodule
 
 import (
 	"context"
@@ -18,34 +18,30 @@ import (
 // 2026-09-24 §6.1). It returns (nil, nil, nil) when storage integrity is
 // disabled. When enabled exactly one source is required: the configured
 // storage_integrity.tables (served by sitable.Static, returned as the second
-// value) or the host-injected Options.StorageIntegrityTableState.
-// Options.StorageIntegrityReplicaReads requires the injected state, the only
+// value) or the host-injected simodule.Options.TableState.
+// simodule.Options.ReplicaReads requires the injected state, the only
 // one that answers Replica (spec 2026-10-14 §11).
-func resolveStorageIntegrityTableState(opts Options, reg registry.Registry) (sitable.TableState, *sitable.Static, error) {
-	cfg := opts.Config
-	injected := opts.StorageIntegrityTableState
-	if isNilInterface(injected) {
-		injected = nil
-	}
-	if opts.StorageIntegrityReplicaReads != nil && injected == nil {
-		return nil, nil, errors.New("Options.StorageIntegrityReplicaReads requires Options.StorageIntegrityTableState")
+func resolveStorageIntegrityTableState(cfg *config.Config, opts Options, reg registry.Registry) (sitable.TableState, *sitable.Static, error) {
+	injected := opts.TableState
+	if opts.ReplicaReads != nil && injected == nil {
+		return nil, nil, errors.New("simodule.Options.ReplicaReads requires simodule.Options.TableState")
 	}
 	hasTables := len(cfg.StorageIntegrity.Tables) > 0
 	if !cfg.StorageIntegrity.IsEnabled() {
 		if injected != nil {
-			return nil, nil, errors.New("Options.StorageIntegrityTableState requires storage_integrity.enabled: true")
+			return nil, nil, errors.New("simodule.Options.TableState requires storage_integrity.enabled: true")
 		}
 		return nil, nil, nil
 	}
 	switch {
 	case hasTables && injected != nil:
-		return nil, nil, errors.New("storage_integrity: configure exactly one table-set source, storage_integrity.tables or Options.StorageIntegrityTableState, not both")
+		return nil, nil, errors.New("storage_integrity: configure exactly one table-set source, storage_integrity.tables or simodule.Options.TableState, not both")
 	case injected != nil:
 		return injected, nil, nil
 	case !hasTables:
-		return nil, nil, errors.New("storage_integrity.enabled requires a table-set source: storage_integrity.tables or Options.StorageIntegrityTableState")
+		return nil, nil, errors.New("storage_integrity.enabled requires a table-set source: storage_integrity.tables or simodule.Options.TableState")
 	}
-	schemas, err := staticStorageIntegritySchemas(opts, reg)
+	schemas, err := staticStorageIntegritySchemas(cfg, opts, reg)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -64,11 +60,10 @@ const staticSchemaLoadTimeout = 30 * time.Second
 // enabled and no declared-schema source at all, startup fails (final ruling
 // I3), as it did before the dynamic table set; a single table that cannot be
 // loaded only warns, stays schema-less, and the ingress refuses writes to it.
-func staticStorageIntegritySchemas(opts Options, reg registry.Registry) (map[string]payloadexec.TableSchema, error) {
-	cfg := opts.Config
+func staticStorageIntegritySchemas(cfg *config.Config, opts Options, reg registry.Registry) (map[string]payloadexec.TableSchema, error) {
 	out := map[string]payloadexec.TableSchema{}
-	if len(opts.StorageIntegrityRuntime.TableSchemas) > 0 {
-		for _, schema := range opts.StorageIntegrityRuntime.TableSchemas {
+	if len(opts.Runtime.TableSchemas) > 0 {
+		for _, schema := range opts.Runtime.TableSchemas {
 			out[schema.TableID] = schema
 		}
 		return out, nil
@@ -76,7 +71,7 @@ func staticStorageIntegritySchemas(opts Options, reg registry.Registry) (map[str
 	if !cfg.StorageIntegrity.Ingress.Enabled {
 		return out, nil
 	}
-	source, err := resolveTableSchemas(opts, reg, "storage_integrity.ingress")
+	source, err := resolveTableSchemas(opts.TableSchemas, reg, "storage_integrity.ingress")
 	if err != nil {
 		return nil, err
 	}

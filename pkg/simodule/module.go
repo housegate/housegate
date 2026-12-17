@@ -1,17 +1,25 @@
-package housegate
+// Package simodule is the storage-integrity module of housegate: it gives a
+// server or an agent the plugins and ports that the storage_integrity and lthash
+// sections of the configuration ask for (package module, internal design doc
+// 2026-12-16-repo-consolidation). A host passes New(Options{...}) in
+// housegate.Options.Modules; a process without it refuses these sections.
+//
+// This package does not import the root package, which takes the module through
+// the interface only.
+package simodule
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
-
-	pb "github.com/sentioxyz/arbiter-proto/gen/pb"
 
 	"github.com/housegate/housegate/pkg/auth"
 	"github.com/housegate/housegate/pkg/config"
@@ -25,7 +33,6 @@ import (
 	"github.com/housegate/housegate/pkg/plugins/sitablestate"
 	"github.com/housegate/housegate/pkg/plugins/storageintegrity"
 	"github.com/housegate/housegate/pkg/registry"
-	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/reservedns"
 	"github.com/housegate/housegate/pkg/rewriter"
 	"github.com/housegate/housegate/pkg/siauth"
@@ -35,402 +42,132 @@ import (
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
 
-// StorageIntegrityMergeGuard keeps native merges off the hg_* tables and
-// reports per logical table (spec 2026-09-24 §9.4): activeTableIDs are
-// required to exist, every other present hg_* table is checked when present.
-// *storageintegrity.MergeGuard satisfies it; hosts may inject their own
-// implementation at the library boundary. The error return is reserved for a
-// failure that applies to every table.
-type StorageIntegrityMergeGuard interface {
-	AssertTables(ctx context.Context, activeTableIDs []string) (sicore.MergeGuardReport, error)
+// Options are the parts of storage integrity that only an embedding host can
+// supply. The zero value serves every configuration that needs none of them. A
+// nil pointer in one of its interface fields, though not in those of Runtime,
+// counts as not set. The caller owns what it passes and closes it after the proxy
+// stopped.
+type Options struct {
+	// AdmissionConsumer receives completed, input-bound storage-integrity
+	// admissions when storage_integrity.ingress.enabled is true. Server-mode
+	// startup fails if ingress is enabled without this consumer and without
+	// storage_integrity.runtime, because completed admissions would then remain
+	// pending and block subsequent storage writes on persistent client sessions.
+	// With storage_integrity.runtime.enabled the module has a consumer of its own
+	// and refuses this one.
+	AdmissionConsumer storageintegrity.AdmissionConsumer
+	// Runtime supplies the real P1e runtime ports used when
+	// config.storage_integrity.runtime.enabled is true. It lets HouseGate build
+	// the admission consumer while the host supplies the source-side adapter.
+	Runtime StorageIntegrityRuntimeOptions
+	// ReadState supplies the promoted-but-not-yet-cleaned unsafe part names the
+	// read rewrite excludes in unsafe_latest mode (Spec G D2). sentio-node
+	// passes its embedded *snode.Role. Nil means unsafe_latest is refused per
+	// query and rejected at startup as the configured default.
+	ReadState sirewrite.ReadState
+	// TableSchemas optionally supplies the declared table schema source used by
+	// the agent-mode statement plugin (storage_integrity.agent) and the
+	// server-mode ingress (storage_integrity.ingress) to resolve schema_hash.
+	// When nil, the module takes the schemas that sinetwork.PortsOf finds in the
+	// effective registry (housegate.Options.NetworkState or the config-loaded
+	// one); the YAML-backed in-memory state and sentio-node's adapter provide
+	// it, while the agent RPC backend does not. An agent with this field set does
+	// not load the network state for its statement plugin, so it neither discovers
+	// the network id nor switches to the indexer that hosts a table. For a server's
+	// runtime over configured tables, Runtime.TableSchemas goes first.
+	TableSchemas sinetwork.TableSchemas
+	// TableState is the host's storage-integrity table-state port (spec
+	// 2026-09-24 §5): versioned snapshots of every table's status. It requires
+	// storage_integrity.enabled: true and excludes storage_integrity.tables;
+	// when nil, an enabled server serves the configured tables through
+	// sitable.Static.
+	TableState sitable.TableState
+	// ReplicaReads is the host-injected in-flight counter of replica-served
+	// reads (spec 2026-10-14 §11). sitablestate counts every allowed query that
+	// accesses a Replica table, once per database, until the query completes or
+	// its session closes, and admits it only while the host's fence of each such
+	// database (ServeUntil: its local lease deadline minus
+	// serve.HostDeadlineMargin) is open; the host releases a database's serving
+	// lease only once none is in flight. It requires TableState, the only source
+	// of Replica tables. Nil counts nothing.
+	ReplicaReads *sitable.ReplicaReads
+	// ClientLanes reports whether the arbiter committed client lanes (spec
+	// 2026-10-09 D13); sentio-node reads it from its table-registry follower.
+	// Nil means disabled: the SI ingress refuses laned statement ids. It is
+	// called on the query path once per laned SI INSERT. It receives no context,
+	// so it must be cheap and non-blocking, for example an atomic read of a
+	// follower snapshot, and never an RPC. In agent mode the same port says
+	// "client lanes are active on this host's network": an agent without RPC
+	// discovery (a host-injected or YAML status source) signs on a client lane
+	// only while it reports true, and reads it once per SI INSERT.
+	ClientLanes func() bool
+	// WriteMeter optionally receives an OnStatementSequenced event for every
+	// storage-integrity statement the built-in runtime got accepted by the
+	// arbiter (spec 2026-10-09 §6.9). Best-effort and asynchronous; nil disables
+	// it. An idempotent ACK2 replay of the same statement may fire again, so
+	// implementations dedupe on StatementID.
+	WriteMeter sicore.WriteMeter
 }
 
-// StorageIntegrityRuntimeOptions supplies the host-owned C1/P1e runtime ports.
-// HouseGate can adapt arbiter-proto clients into its core ports and can build
-// its durable local journal/spool/merge-guard helpers from config, but the
-// selected-SNode SourcePreparer remains host-owned because HouseGate does not
-// import arbiter-core. Production construction requires that adapter to also
-// implement PreparedStatementLookup.
-type StorageIntegrityRuntimeOptions struct {
-	ArbiterIngressClient pb.ArbiterIngressClient
-	PayloadStoreClient   pb.PayloadStoreClient
-	// PayloadPutAuthorizer, when set, authorises every put made through
-	// PayloadStoreClient (the payload store's write authentication). Nil
-	// sends puts without authorisation. It does not apply to a host-supplied
-	// PayloadWriter.
-	PayloadPutAuthorizer sicore.PayloadPutAuthorizer
-
-	StatementSubmitter sicore.StatementSubmitter
-	SourcePreparer     sicore.SourcePreparer
-	StatusQuerier      sicore.IntakeStatusQuerier
-	PayloadWriter      sicore.PayloadWriter
-	Journal            sicore.IntakeJournal
-	PayloadSpool       *sicore.FilePayloadSpool
-	MergeConn          sicore.MergeConn
-	MergeGuard         StorageIntegrityMergeGuard
-	// TableSchemas is the complete authoritative startup schema set. Runtime
-	// construction validates its frozen physical outputs globally before any
-	// listener, DDL, or Keeper-backed role can mix distinct logical tables.
-	TableSchemas  []payloadexec.TableSchema
-	PartsPressure StorageIntegrityPartsPressure
-	// RecoveryGate, when set, defers the drain of recovered intake records
-	// past preServe. preServe then only restores them (their source frontiers
-	// stay fenced, so a new admission for such a source waits behind them) and
-	// the listeners open; a background task drains them once RecoveryGate
-	// returns nil. An embedding host whose source can prepare only after its
-	// listeners are up (sentio-node's SNode role starts after the HouseGate
-	// surface is ready) must set it: without it a recovered statement that
-	// needs a fresh source prepare blocks preServe forever. Nil drains in
-	// preServe, before any listener admits a write.
-	RecoveryGate func(context.Context) error
+// New returns the storage-integrity module. It has the plugins and ports that o
+// and the storage_integrity and lthash config sections ask for; the two refusal
+// hooks and the scope of an implicit materializer it contributes whatever the
+// configuration says.
+func New(o Options) module.Module {
+	o.AdmissionConsumer = orNil(o.AdmissionConsumer)
+	o.ReadState = orNil(o.ReadState)
+	o.TableSchemas = orNil(o.TableSchemas)
+	o.TableState = orNil(o.TableState)
+	o.WriteMeter = orNil(o.WriteMeter)
+	return &storageIntegrityModule{opts: o, newEvaluator: newUpstreamValuesEvaluator}
 }
 
-// buildStorageIntegrityRuntimeConsumer builds the runtime over the table-state
-// port. state is always non-nil (the runtime requires storage_integrity.enabled);
-// static is non-nil exactly when the table set is the configured
-// storage_integrity.tables, and only then are the startup schema set, the
-// physical-name injectivity and the config-to-schema bijection checked
-// (dynamic hosts rely on the arbiter's physical_name_collision admission rule).
-func buildStorageIntegrityRuntimeConsumer(runtimeCfg config.StorageIntegrityRuntimeConfig, state sitable.TableState, static *sitable.Static, opts StorageIntegrityRuntimeOptions) (*StorageIntegrityIngress, *StorageIntegrityMergeSupervisor, error) {
-	expectedSource := strings.TrimSpace(runtimeCfg.ExpectedSource)
-
-	submitter := opts.StatementSubmitter
-	if submitter == nil && opts.ArbiterIngressClient != nil {
-		submitter = sicore.NewArbiterStatementSubmitter(opts.ArbiterIngressClient)
+// orNil returns v, or a nil interface when v holds a nil pointer or the like,
+// whose first method call would panic.
+func orNil[T any](v T) T {
+	if isNil(v) {
+		var none T
+		return none
 	}
-	statusQuerier := opts.StatusQuerier
-	if statusQuerier == nil && opts.ArbiterIngressClient != nil {
-		statusQuerier = sicore.NewArbiterIntakeStatusQuerier(opts.ArbiterIngressClient)
-	}
-	payloadWriter := opts.PayloadWriter
-	if payloadWriter == nil && opts.PayloadStoreClient != nil {
-		payloadWriter = sicore.NewAuthorizedArbiterPayloadStoreWriter(opts.PayloadStoreClient, opts.PayloadPutAuthorizer)
-	}
-
-	journal := opts.Journal
-	if journal == nil && strings.TrimSpace(runtimeCfg.JournalDir) != "" {
-		var err error
-		journal, err = sicore.NewFileIntakeJournal(strings.TrimSpace(runtimeCfg.JournalDir))
-		if err != nil {
-			return nil, nil, fmt.Errorf("storage_integrity.runtime.journal: %w", err)
-		}
-	}
-
-	spool := opts.PayloadSpool
-	if spool == nil && strings.TrimSpace(runtimeCfg.PayloadSpoolDir) != "" {
-		var err error
-		spool, err = sicore.NewFilePayloadSpool(strings.TrimSpace(runtimeCfg.PayloadSpoolDir))
-		if err != nil {
-			return nil, nil, fmt.Errorf("storage_integrity.runtime.payload_spool: %w", err)
-		}
-	}
-	var leaseManager sicore.PayloadLeaseManager
-	if payloadWriter != nil && spool != nil {
-		spoolingWriter := sicore.NewSpoolingPayloadWriterWithLeasePolicy(
-			spool,
-			payloadWriter,
-			runtimeCfg.PayloadLease.RefreshBefore.Duration,
-		)
-		payloadWriter = spoolingWriter
-		leaseManager = sicore.NewPayloadLeaseSupervisor(
-			spoolingWriter,
-			runtimeCfg.PayloadLease.RefreshInterval.Duration,
-		)
-	}
-
-	rawMergeGuard := buildStorageIntegrityMergeGuard(opts)
-
-	var errs []error
-	if submitter == nil {
-		errs = append(errs, errors.New("storage_integrity.runtime.statement_submitter is required"))
-	}
-	if opts.SourcePreparer == nil {
-		errs = append(errs, errors.New("storage_integrity.runtime.source_preparer is required"))
-	} else if _, ok := opts.SourcePreparer.(sicore.PreparedStatementLookup); !ok {
-		errs = append(errs, errors.New("storage_integrity.runtime.source_preparer must implement prepared statement lookup"))
-	}
-	if statusQuerier == nil {
-		errs = append(errs, errors.New("storage_integrity.runtime.status_querier is required"))
-	}
-	if payloadWriter == nil {
-		errs = append(errs, errors.New("storage_integrity.runtime.payload_writer is required"))
-	}
-	if journal == nil {
-		errs = append(errs, errors.New("storage_integrity.runtime.journal or journal_dir is required"))
-	}
-	if spool == nil {
-		errs = append(errs, errors.New("storage_integrity.runtime.payload_spool or payload_spool_dir is required"))
-	}
-	if rawMergeGuard == nil {
-		errs = append(errs, errors.New("storage_integrity.runtime.merge_guard or merge_conn is required"))
-	}
-	if state == nil {
-		errs = append(errs, errors.New("storage_integrity.runtime requires storage_integrity.enabled and a table-state source"))
-	}
-	if static != nil {
-		if len(opts.TableSchemas) == 0 {
-			errs = append(errs, errors.New("storage_integrity.runtime requires the authoritative table schema set (StorageIntegrityRuntimeOptions.TableSchemas)"))
-		} else {
-			if err := sicore.ValidatePhysicalTableNames(opts.TableSchemas); err != nil {
-				errs = append(errs, fmt.Errorf("storage_integrity.runtime schema set: %w", err))
-			}
-			if err := validateStorageIntegrityRuntimeTableSchemas(static.TableIDs(), opts.TableSchemas); err != nil {
-				errs = append(errs, err)
-			}
-		}
-	}
-	if joined := errors.Join(errs...); joined != nil {
-		return nil, nil, joined
-	}
-	mergeGuard := NewStorageIntegrityMergeSupervisor(
-		rawMergeGuard,
-		state,
-		runtimeCfg.MergeGuard.ReassertInterval.Duration,
-	)
-
-	var orch *sicore.Orchestrator
-	orchCfg := sicore.OrchestratorConfig{
-		ExpectedSource:        expectedSource,
-		Journal:               journal,
-		PayloadLeaseManager:   leaseManager,
-		StageObserver:         intakeStageMetrics{},
-		RecoveryRetryObserver: newRecoveryRetryLogger(time.Now, recoveryRetryLogEvery).observe,
-	}
-	orch = sicore.NewOrchestratorWithQuerier(submitter, opts.SourcePreparer, statusQuerier, orchCfg)
-	ingress, err := NewStorageIntegrityIngressWithPayloadWriter(orch, mergeGuard, sicore.MaterializerNative, payloadWriter)
-	if err != nil {
-		return nil, nil, fmt.Errorf("storage_integrity.runtime: %w", err)
-	}
-	ingress.leaseManager = leaseManager
-	ingress.mergeRunner = mergeGuard
-	schemaResolver := tableStateSchemaResolver(state)
-	ingress.WithTableSchemas(schemaResolver)
-	ingress.requireAdmissionSchema = true
-	if backpressure := runtimeCfg.Backpressure; backpressure.Enabled {
-		unsafeDatabase := strings.TrimSpace(backpressure.UnsafeDatabase)
-		safeDatabase := strings.TrimSpace(backpressure.SafeDatabase)
-		if safeDatabase == "" || safeDatabase == unsafeDatabase {
-			return nil, nil, errors.New("storage_integrity.runtime.backpressure requires a non-empty safe_database distinct from unsafe_database")
-		}
-		pressure := opts.PartsPressure
-		var pressureRunner StorageIntegrityPartsPressureLifecycle
-		if pressure == nil {
-			if opts.MergeConn == nil {
-				return nil, nil, errors.New("storage_integrity.runtime.backpressure requires merge_conn (or set storage_integrity.runtime.backpressure.enabled: false)")
-			}
-			guard := sicore.NewPartsPressureGuard(opts.MergeConn, sicore.PartsPressureConfig{
-				UnsafeDatabase:        unsafeDatabase,
-				SafeDatabase:          safeDatabase,
-				SoftPartsPerPartition: backpressure.SoftPartsPerPartition,
-				HardPartsPerPartition: backpressure.HardPartsPerPartition,
-				RefreshTimeout:        backpressure.RefreshTimeout.Duration,
-				SnapshotTTL:           backpressure.SnapshotTTL.Duration,
-			})
-			supervisor := NewStorageIntegrityPartsPressureSupervisor(
-				guard,
-				backpressure.PollInterval.Duration,
-				unsafeDatabase,
-				safeDatabase,
-			)
-			pressureRunner = supervisor
-			pressure = supervisor
-		} else {
-			var ok bool
-			pressureRunner, ok = pressure.(StorageIntegrityPartsPressureLifecycle)
-			if !ok {
-				return nil, nil, errors.New("storage_integrity.runtime injected parts pressure must implement the parts pressure lifecycle (Refresh and Run)")
-			}
-		}
-		ingress.pressureRunner = pressureRunner
-		ingress.WithPartsPressure(pressure, schemaResolver)
-	}
-	return ingress, mergeGuard, nil
+	return v
 }
 
-func validateStorageIntegrityRuntimeTableSchemas(tables []string, schemas []payloadexec.TableSchema) error {
-	configured := make(map[string]struct{}, len(tables))
-	for _, tableID := range tables {
-		configured[tableID] = struct{}{}
+// isNil reports whether v is nil or holds a nil value.
+func isNil(v any) bool {
+	r := reflect.ValueOf(v)
+	switch r.Kind() {
+	case reflect.Invalid:
+		return true
+	case reflect.Chan, reflect.Func, reflect.Map, reflect.Pointer, reflect.Slice:
+		return r.IsNil()
+	default:
+		return false
 	}
-	resolved := make(map[string]struct{}, len(schemas))
-	var errs []error
-	for _, schema := range schemas {
-		resolved[schema.TableID] = struct{}{}
-		if _, ok := configured[schema.TableID]; !ok {
-			errs = append(errs, fmt.Errorf("storage_integrity.runtime table schema %q is not listed in storage_integrity.tables", schema.TableID))
-		}
-	}
-	for _, tableID := range tables {
-		if _, ok := resolved[tableID]; !ok {
-			errs = append(errs, fmt.Errorf("storage_integrity.tables entry %q has no authoritative runtime table schema", tableID))
-		}
-	}
-	return errors.Join(errs...)
-}
-
-// tableStateSchemaResolver resolves journal-recovery and cleanup schemas from
-// the current snapshot, which answers Active and Gone tables (spec 2026-09-24
-// §9.2), so statements admitted before a retirement still finish; a Refused
-// table that carries a schema (a quarantined indexer's, spec 2026-10-10 §10),
-// so statements admitted before a quarantine still recover and clean up while
-// the host refuses the table; and a Pending table that carries one (an Active
-// incarnation its host holds back, not ready on its SNode or with an unclean
-// owner hg_safe audit, spec 2026-10-14 §14), so a record admitted while the
-// table was Active still recovers when a restart finds it held. A table
-// without a schema never resolves. Under sitable.Static it answers the
-// startup schema set, exactly as before.
-func tableStateSchemaResolver(state sitable.TableState) StorageIntegrityTableSchemaResolver {
-	return StorageIntegrityTableSchemaResolverFunc(func(tableID string) (payloadexec.TableSchema, bool) {
-		table, ok := state.Current().Schema(tableID)
-		if !ok || table.Schema.TableID == "" {
-			return payloadexec.TableSchema{}, false
-		}
-		return table.Schema, true
-	})
-}
-
-// startStorageIntegrityRuntime asserts the merge guard once before recovery.
-// failOnTableError keeps the static table set's startup fail-fast; a dynamic
-// host starts with the failing tables' latches closed, so one unready table
-// blocks only its own admissions (spec 2026-09-24 §9.4).
-//
-// With recoveryGate set, recovery is split: the pending records are restored
-// here and drained in the background once the gate opens (see
-// StorageIntegrityRuntimeOptions.RecoveryGate).
-func startStorageIntegrityRuntime(ctx context.Context, runtime *StorageIntegrityIngress, guard *StorageIntegrityMergeSupervisor, failOnTableError bool, recoveryGate func(context.Context) error) error {
-	if guard != nil {
-		if err := guard.Assert(ctx); err != nil {
-			if failOnTableError {
-				return fmt.Errorf("storage_integrity.merge_guard: %w", err)
-			}
-			log.Warnw("storage_integrity: merge guard unhealthy at startup; affected tables refuse admission until a reassert succeeds", "error", err)
-		}
-	}
-	if runtime == nil {
-		return nil
-	}
-	if runtime.pressureRunner != nil {
-		if err := runtime.pressureRunner.Refresh(ctx); err != nil {
-			return fmt.Errorf("storage_integrity.backpressure: initial parts snapshot: %w", err)
-		}
-	}
-	if recoveryGate != nil {
-		if err := runtime.RestorePending(ctx); err != nil {
-			return fmt.Errorf("storage_integrity.recovery: %w", err)
-		}
-		runtime.StartBackground(ctx)
-		refresh := func(ctx context.Context) {
-			if runtime.pressureRunner == nil {
-				return
-			}
-			runtime.pressureRunner.Invalidate()
-			if err := runtime.pressureRunner.Refresh(ctx); err != nil && ctx.Err() == nil {
-				log.Warnw("storage_integrity.backpressure: post-recovery parts snapshot failed; the periodic refresh retries", "error", err)
-			}
-		}
-		if !runtime.startRecoveryDrain(ctx, recoveryGate, refresh) {
-			return fmt.Errorf("storage_integrity.recovery: the ingress is closed")
-		}
-		log.Info("storage_integrity durable intake records restored; the drain waits for the host's recovery gate")
-		return nil
-	}
-	if err := runtime.RecoverPending(ctx); err != nil {
-		return fmt.Errorf("storage_integrity.recovery: %w", err)
-	}
-	if runtime.pressureRunner != nil {
-		runtime.pressureRunner.Invalidate()
-		if err := runtime.pressureRunner.Refresh(ctx); err != nil {
-			return fmt.Errorf("storage_integrity.backpressure: post-recovery parts snapshot: %w", err)
-		}
-	}
-	runtime.StartBackground(ctx)
-	log.Info("storage_integrity durable intake recovery completed")
-	return nil
-}
-
-func buildStorageIntegrityMergeGuard(opts StorageIntegrityRuntimeOptions) StorageIntegrityMergeGuard {
-	if opts.MergeGuard != nil {
-		return opts.MergeGuard
-	}
-	if opts.MergeConn == nil {
-		return nil
-	}
-	return sicore.NewMergeGuard(opts.MergeConn, nil)
-}
-
-// recoveryRetryLogEvery bounds how often one pending statement's recovery
-// retries are logged: the first attempt that leaves it pending, then at most
-// once per interval. Recovery retries every second, so an unbounded log would
-// flood; a silent one hid why a devnet host could not finish starting
-// (2026-11-14).
-const recoveryRetryLogEvery = 30 * time.Second
-
-// recoveryRetryLogger logs recovery attempts that left a statement pending,
-// rate-limited per statement.
-type recoveryRetryLogger struct {
-	mu    sync.Mutex
-	now   func() time.Time
-	every time.Duration
-	last  map[string]time.Time
-	count map[string]int
-}
-
-func newRecoveryRetryLogger(now func() time.Time, every time.Duration) *recoveryRetryLogger {
-	return &recoveryRetryLogger{now: now, every: every, last: map[string]time.Time{}, count: map[string]int{}}
-}
-
-// observe is a sicore.OrchestratorConfig.RecoveryRetryObserver.
-func (l *recoveryRetryLogger) observe(statementID string, res sicore.IntakeResult, err error) {
-	l.mu.Lock()
-	l.count[statementID]++
-	attempts := l.count[statementID]
-	at := l.now()
-	last, seen := l.last[statementID]
-	if seen && at.Sub(last) < l.every {
-		l.mu.Unlock()
-		return
-	}
-	l.last[statementID] = at
-	l.mu.Unlock()
-	reason := res.Reason
-	if reason == "" {
-		reason = res.Submit.Reason
-	}
-	log.Warnw("storage_integrity: intake recovery attempt left the statement pending; retrying",
-		"statement_id", statementID, "attempts", attempts, "lifecycle", res.Lifecycle,
-		"submit", res.Submit.Category, "reason", reason, "error", err)
 }
 
 // storageIntegrityModule wires storage integrity into a server or an agent
-// through the module interface. It has the plugins and ports that the
-// Options.StorageIntegrity* fields and the storage_integrity and lthash config
-// sections ask for; the two refusal hooks and the scope of an implicit
-// materializer it contributes whatever the configuration says.
+// through the module interface.
 type storageIntegrityModule struct {
-	// opts has only the StorageIntegrity* fields (storageIntegrityOptions).
 	opts Options
-	// newEvaluator is used by agents only.
+	// newEvaluator is used by agents only. Tests replace it.
 	newEvaluator inlineValuesEvaluatorBuilder
 }
 
-func (*storageIntegrityModule) Name() string { return storageIntegrityModuleName }
+// Name is the name that core gives in its refusal of a configuration that needs
+// this module.
+func (*storageIntegrityModule) Name() string { return "storage-integrity" }
 
 // BeginServer resolves the table-set source, so that a configuration without a
 // usable one is refused before the rewriter is built.
 func (m *storageIntegrityModule) BeginServer(env module.ServerEnv) (module.ServerModule, error) {
-	opts, cfg := m.opts, env.Config
-	opts.Config = cfg
-	readState := opts.StorageIntegrityReadState
-	if isNilInterface(readState) {
-		readState = nil
-	}
-	state, static, err := resolveStorageIntegrityTableState(opts, env.NetworkState)
+	cfg, readState := env.Config, m.opts.ReadState
+	state, static, err := resolveStorageIntegrityTableState(cfg, m.opts, env.NetworkState)
 	if err != nil {
 		return nil, err
 	}
 	rewriterOptions := storageIntegrityRewriterOptions(cfg, readState, state)
 	if rewriterOptions.DefaultReadMode == rewriter.ReadModeUnsafeLatest && readState == nil {
-		return nil, fmt.Errorf("storage_integrity.read.default_mode unsafe_latest requires Options.StorageIntegrityReadState (co-located SNode promotion journal); reference binaries can only serve safe reads")
+		return nil, fmt.Errorf("storage_integrity.read.default_mode unsafe_latest requires simodule.Options.ReadState (co-located SNode promotion journal); reference binaries can only serve safe reads")
 	}
 	if rewriterOptions.Enabled && readState == nil {
 		log.Warn("storage_integrity: no read-state port wired; unsafe_latest reads will be refused")
@@ -438,12 +175,12 @@ func (m *storageIntegrityModule) BeginServer(env module.ServerEnv) (module.Serve
 	if warning := storageIntegrityInternalListenWarning(cfg); warning != "" {
 		log.Warnw(warning, "internal_listen", cfg.InternalListen)
 	}
-	return &storageIntegrityServer{opts: opts, env: env, state: state, static: static, rewriterOptions: rewriterOptions}, nil
+	return &storageIntegrityServer{opts: m.opts, env: env, state: state, static: static, rewriterOptions: rewriterOptions}, nil
 }
 
 // storageIntegrityServer is the storage-integrity module in one server build.
 type storageIntegrityServer struct {
-	opts            Options // the module's, with Config
+	opts            Options
 	env             module.ServerEnv
 	state           sitable.TableState // nil when storage integrity is disabled
 	static          *sitable.Static    // the state when it is the configured tables
@@ -464,7 +201,7 @@ func (s *storageIntegrityServer) RewriterOptions() *rewriter.StorageIntegrityOpt
 // table-state gate, the signed ingress and, when configured, the runtime behind
 // it.
 func (s *storageIntegrityServer) Contribute() (module.ServerContribution, error) {
-	cfg := s.opts.Config
+	cfg := s.env.Config
 	out := module.ServerContribution{
 		KeepsSessionOnException: sicore.KeepsSessionOnIngressRefusal,
 		MarkPreInputRefusal:     sicore.MarkUnspentIfSigned,
@@ -508,9 +245,9 @@ func (s *storageIntegrityServer) Contribute() (module.ServerContribution, error)
 		// the state rewrite took the query's snapshot from, and ends it when the
 		// query completes or its session closes (spec 2026-10-14 §11). Without the
 		// counter there is no read to end.
-		gate := &sitablestate.Plugin{ReplicaReads: s.opts.StorageIntegrityReplicaReads}
+		gate := &sitablestate.Plugin{ReplicaReads: s.opts.ReplicaReads}
 		events := []plugin.Event{plugin.EventQuery}
-		if s.opts.StorageIntegrityReplicaReads != nil {
+		if s.opts.ReplicaReads != nil {
 			gate.TableState = s.state
 			events = append(events, plugin.EventQueryComplete, plugin.EventClose)
 		}
@@ -531,36 +268,33 @@ func (s *storageIntegrityServer) Contribute() (module.ServerContribution, error)
 // consumes its admissions unless the host injected a consumer. It does not close
 // the runtime when it fails after it built one.
 func (s *storageIntegrityServer) contributeIngress(out *module.ServerContribution) error {
-	cfg, opts, reg := s.opts.Config, s.opts, s.env.NetworkState
+	cfg, opts, reg := s.env.Config, s.opts, s.env.NetworkState
 	// Spec 2026-10-09 D17: writes are open to every database writer, so the
 	// ingress cannot start without the host's contract predicate — whether
 	// or not an allowlist is configured. It is resolved before the runtime
 	// consumer is built, so a refusal tears nothing down.
 	ingressWriters, ok := reg.(registry.WriterAccess)
-	if !ok || isNilInterface(ingressWriters) {
+	if !ok || isNil(ingressWriters) {
 		return errors.New("storage_integrity.ingress requires a registry that implements WriterAccess (contract isDatabaseWriter)")
 	}
-	admissionConsumer := opts.StorageIntegrityAdmissionConsumer
-	if isNilInterface(admissionConsumer) {
-		admissionConsumer = nil
-	}
+	admissionConsumer := opts.AdmissionConsumer
 	if cfg.StorageIntegrity.Runtime.Enabled {
 		if admissionConsumer != nil {
-			return fmt.Errorf("storage_integrity.runtime.enabled cannot be combined with StorageIntegrityAdmissionConsumer")
+			return fmt.Errorf("storage_integrity.runtime.enabled cannot be combined with simodule.Options.AdmissionConsumer")
 		}
-		consumer, guard, err := buildStorageIntegrityRuntimeConsumer(cfg.StorageIntegrity.Runtime, s.state, s.static, opts.StorageIntegrityRuntime)
+		consumer, guard, err := buildStorageIntegrityRuntimeConsumer(cfg.StorageIntegrity.Runtime, s.state, s.static, opts.Runtime)
 		if err != nil {
 			return err
 		}
-		if !isNilInterface(opts.StorageIntegrityWriteMeter) {
-			consumer.SetWriteMeter(opts.StorageIntegrityWriteMeter)
+		if opts.WriteMeter != nil {
+			consumer.SetWriteMeter(opts.WriteMeter)
 		}
 		consumer.SetAccountBudgetRetryAfter(cfg.StorageIntegrity.Ingress.AccountBudgetRetryAfter.Duration)
 		admissionConsumer = consumer
 		s.runtime = consumer
 		out.Teardown = consumer.Close
 		out.PreServe = func(ctx context.Context) error {
-			if err := startStorageIntegrityRuntime(ctx, consumer, guard, s.static != nil, opts.StorageIntegrityRuntime.RecoveryGate); err != nil {
+			if err := startStorageIntegrityRuntime(ctx, consumer, guard, s.static != nil, opts.Runtime.RecoveryGate); err != nil {
 				return err
 			}
 			log.Info("storage_integrity merge guard asserted")
@@ -577,7 +311,7 @@ func (s *storageIntegrityServer) contributeIngress(out *module.ServerContributio
 	var ingressSchemas sinetwork.TableSchemas
 	if !s.rewriterOptions.Enabled {
 		var err error
-		ingressSchemas, err = resolveTableSchemas(opts, reg, "storage_integrity.ingress")
+		ingressSchemas, err = resolveTableSchemas(opts.TableSchemas, reg, "storage_integrity.ingress")
 		if err != nil {
 			return err
 		}
@@ -628,7 +362,7 @@ func (s *storageIntegrityServer) contributeIngress(out *module.ServerContributio
 		Operators:            reg,
 		DeniedAddresses:      ingressCfg.DeniedAddresses,
 		AllowedAddresses:     ingressCfg.AllowedAddresses,
-		ClientLanesEnabled:   opts.StorageIntegrityClientLanes,
+		ClientLanesEnabled:   opts.ClientLanes,
 		AccountQuota:         accountQuota,
 	})
 	out.Plugins = append(out.Plugins, plugin.Registration{Name: "si_ingress", Plugin: storageIntegrityIngress, Events: []plugin.Event{
@@ -645,7 +379,7 @@ func (s *storageIntegrityServer) contributeIngress(out *module.ServerContributio
 		"request_timeout", ingressCfg.RequestTimeout.Duration,
 		"max_payload_bytes", ingressCfg.MaxPayloadBytes,
 		"runtime_enabled", cfg.StorageIntegrity.Runtime.Enabled,
-		"client_lanes_port", opts.StorageIntegrityClientLanes != nil,
+		"client_lanes_port", opts.ClientLanes != nil,
 		"account_quota_mode", accountQuota.Mode(),
 	)
 	return nil
@@ -668,24 +402,24 @@ func grantsReadOnlyDatabases(replicaCopies bool) []string {
 // already enforces this; the same rule runs here so a host that constructs the
 // agent directly gets the identical startup refusal.
 func (m *storageIntegrityModule) BeginAgent(env module.AgentEnv) (module.AgentModule, error) {
-	opts, cfg := m.opts, env.Config
-	opts.Config = cfg
+	cfg := env.Config
 	if prereq := errors.Join(cfg.StorageIntegrity.Agent.InlineValuesPrerequisiteErrors(cfg.Materialize.Enabled)...); prereq != nil {
 		return nil, prereq
 	}
-	return &storageIntegrityAgent{opts: opts, newEvaluator: m.newEvaluator}, nil
+	return &storageIntegrityAgent{cfg: cfg, opts: m.opts, newEvaluator: m.newEvaluator}, nil
 }
 
 // storageIntegrityAgent is the storage-integrity module in one agent build.
 type storageIntegrityAgent struct {
-	opts         Options // the module's, with Config
+	cfg          *config.Config
+	opts         Options
 	newEvaluator inlineValuesEvaluatorBuilder
 }
 
 // Contribute builds the read-mode injector, the statement plugin and the replica
 // read failover, each independent of the others.
 func (a *storageIntegrityAgent) Contribute(env module.AgentChainEnv) (module.AgentContribution, error) {
-	cfg := a.opts.Config
+	cfg := a.cfg
 	out := module.AgentContribution{
 		MaterializeScope:        sistatement.IsInlineValuesCandidate,
 		KeepsSessionOnException: sicore.KeepsSessionOnIngressRefusal,
@@ -728,13 +462,13 @@ func (a *storageIntegrityAgent) Contribute(env module.AgentChainEnv) (module.Age
 // contributeStatements adds the statement plugin to out. out.Teardown releases
 // what it has opened so far, also when it returns an error.
 func (a *storageIntegrityAgent) contributeStatements(env module.AgentChainEnv, out *module.AgentContribution) error {
-	cfg := a.opts.Config
+	cfg := a.cfg
 	stmtSigner, err := siauth.StatementSignerFor(env.Signer)
 	if err != nil {
 		return fmt.Errorf("storage_integrity.agent: %w", err)
 	}
 	var reg registry.Registry
-	if a.opts.StorageIntegrityTableSchemas == nil {
+	if a.opts.TableSchemas == nil {
 		reg, err = env.NetworkState()
 		if err != nil {
 			return fmt.Errorf("storage_integrity.agent: %w", err)
@@ -827,7 +561,7 @@ type inlineValuesEvaluator interface {
 }
 
 // inlineValuesEvaluatorBuilder builds the evaluator of an agent; dial opens a
-// connection to the endpoint of the session. Tests replace it.
+// connection to the endpoint of the session.
 type inlineValuesEvaluatorBuilder func(dial func(ctx context.Context, address string) (net.Conn, error), signer auth.Signer) inlineValuesEvaluator
 
 func newUpstreamValuesEvaluator(dial func(context.Context, string) (net.Conn, error), signer auth.Signer) inlineValuesEvaluator {
@@ -846,7 +580,7 @@ func newUpstreamValuesEvaluator(dial func(context.Context, string) (net.Conn, er
 // then stay off. The caller sets Signer, Evaluator and Observer.
 func agentStatementOptions(cfg *config.Config, opts Options, env module.AgentChainEnv, reg registry.Registry, signerAddress string) (sistatement.Options, string, error) {
 	agentCfg := cfg.StorageIntegrity.Agent
-	statuses, fromRegistry, err := resolveAgentTableStatuses(opts, reg)
+	statuses, fromRegistry, err := resolveAgentTableStatuses(opts.TableSchemas, reg)
 	if err != nil {
 		return sistatement.Options{}, "", err
 	}
@@ -856,7 +590,7 @@ func agentStatementOptions(cfg *config.Config, opts Options, env module.AgentCha
 	}
 	pinned := cfg.Agent.Upstream != ""
 	var hosting registry.DatabaseHosting
-	if h, ok := reg.(registry.DatabaseHosting); ok && !isNilInterface(h) {
+	if h, ok := reg.(registry.DatabaseHosting); ok && !isNil(h) {
 		hosting = h
 	} else if !pinned {
 		log.Warnw("storage_integrity agent: the network state does not resolve database hosting (registry.DatabaseHosting), so the upstream switch to the indexer hosting an SI INSERT's database is disabled; such an INSERT runs on the session's upstream and the server decides",
@@ -888,7 +622,7 @@ func agentStatementOptions(cfg *config.Config, opts Options, env module.AgentCha
 		// on this host's network". The plugin reads it only without RPC
 		// discovery; with discovery the hosting indexer's
 		// client_lanes_enabled decides.
-		ClientLanesEnabled: opts.StorageIntegrityClientLanes,
+		ClientLanesEnabled: opts.ClientLanes,
 		WriterPrecheck:     !cfg.Agent.Driver,
 		MaxPayloadBytes:    agentCfg.MaxPayloadBytes,
 		Owner:              cfg.Agent.Owner,
@@ -1001,4 +735,172 @@ func sharedSeqOpener(open func() (*sistatement.SeqCounter, error)) func(string) 
 		opened = c
 		return c, nil
 	}
+}
+
+// storageIntegrityRewriterOptions derives the rewriter's SI options: the args
+// source over the table-state port (nil when storage integrity is disabled)
+// and the host read-state port, the default read mode, and whether the signed
+// INSERT lane (ingress) is on. The source is built in both cases; with storage
+// integrity disabled it builds no block.
+func storageIntegrityRewriterOptions(cfg *config.Config, rs sirewrite.ReadState, state sitable.TableState) rewriter.StorageIntegrityOptions {
+	return rewriter.StorageIntegrityOptions{
+		Enabled:           state != nil,
+		Args:              sirewrite.NewArgsSource(sirewrite.ArgsOptions{Enabled: state != nil, TableState: state, ReadState: rs}),
+		DefaultReadMode:   rewriter.ReadMode(cfg.StorageIntegrity.Read.DefaultMode),
+		InsertLaneEnabled: cfg.StorageIntegrity.Ingress.Enabled,
+	}
+}
+
+// storageIntegrityInternalListenWarning returns the operator warnings for the
+// Spec I D6 peer and privileged-operator boundaries, or an empty string when
+// neither applies.
+//
+// A peer-trusted remote() loopback carries SQL already rewritten by its origin;
+// running the rewriter again could double-prefix physical names, so the
+// rewrite bypass is deliberate. sireserved's peer rules refuse every mention
+// of a reserved name there (spec 2026-10-14 §14) and every object-carrier
+// callable with a computed argument (Plan S3-C4 K48), but they are a lexical
+// guard, so network isolation of the internal port remains the corresponding
+// control.
+func storageIntegrityInternalListenWarning(cfg *config.Config) string {
+	if !cfg.StorageIntegrity.IsEnabled() {
+		return ""
+	}
+	var warnings []string
+	if cfg.InternalListen != "" {
+		warnings = append(warnings, "storage_integrity: peer-trusted sessions arriving on internal_listen bypass storage-integrity rewrite; the reserved-name guard refuses any mention of the "+reservedDatabaseNames()+" databases and of "+rewriter.DefaultReservedRowIDColumn+" there, string literals included, and every object-carrier table function called with a computed argument, but it is a lexical guard, so internal_listen MUST still be reachable only from trusted peer subnets")
+	}
+	if count := len(cfg.Auth.PlatformOperatorAddresses); count > 0 {
+		warnings = append(warnings, fmt.Sprintf("storage_integrity: %d platform-operator addresses use the raw-SQL bypass for SI tables; the operator guard conservatively rejects every %s / _hg_row_id mention (including ordinary columns and string literals), Identifier placeholders, any backslash-bearing literal or quoted identifier, and local-catalog object-carrier callables regardless of arguments; use a direct ClickHouse connection for physical access",
+			count, reservedDatabaseNames()))
+	}
+	return strings.Join(warnings, "; ")
+}
+
+// reservedDatabaseNames renders the storage-integrity reserved databases for
+// operator-facing messages, so they cannot drift from reservedns.Databases.
+func reservedDatabaseNames() string {
+	return strings.Join(reservedns.Databases(), " / ")
+}
+
+// resolveTableSchemas selects the declared-schema source used to bind SI
+// statement envelopes. Routing-only Registry implementations may omit schema
+// content, so embedders can supply the narrower interface independently.
+func resolveTableSchemas(injected sinetwork.TableSchemas, reg registry.Registry, feature string) (sinetwork.TableSchemas, error) {
+	if injected != nil {
+		return injected, nil
+	}
+	if schemas := sinetwork.PortsOf(reg).Schemas; schemas != nil {
+		return schemas, nil
+	}
+	return nil, fmt.Errorf("%s requires a NetworkState that implements sinetwork.TableSchemas (YAML source or host-injected state); set simodule.Options.TableSchemas explicitly otherwise", feature)
+}
+
+// resolveAgentTableStatuses selects the agent's per-INSERT table status source
+// (spec 2026-09-24 §10.2): a host-injected declared-schema source, then a
+// registry that answers sentio_getStorageIntegrityTableStatus (RpcNetworkState),
+// then a registry with declared schemas (the YAML table_schemas fixture). A
+// declared-schema source reports its declared tables Active and every other
+// table Ordinary. fromRegistry reports the second case, where every answer
+// is a lookup worth caching; callers must not compare interfaces to find it
+// out, since a host registry's dynamic type may not be comparable.
+func resolveAgentTableStatuses(injected sinetwork.TableSchemas, reg registry.Registry) (statuses sinetwork.TableStatuses, fromRegistry bool, err error) {
+	if injected != nil {
+		return sinetwork.TableStatusesFromSchemas(injected), false, nil
+	}
+	ports := sinetwork.PortsOf(reg)
+	if ports.Statuses != nil {
+		return ports.Statuses, true, nil
+	}
+	if ports.Schemas != nil {
+		return sinetwork.TableStatusesFromSchemas(ports.Schemas), false, nil
+	}
+	return nil, false, fmt.Errorf("storage_integrity.agent requires a table status source: an RPC network state (sentio_getStorageIntegrityTableStatus), a YAML table_schemas fixture, or simodule.Options.TableSchemas")
+}
+
+// agentTableStatusCacheTTL bounds how long the agent reuses a table status
+// answer: a burst of INSERTs costs one lookup (spec 2026-10-09 §6.4).
+const agentTableStatusCacheTTL = 5 * time.Second
+
+// agentTableStatusFailureTTL bounds how long a failed status lookup is
+// reused (final review M4): an indexer that does not answer the status method
+// costs three RPCs per INSERT without it. It is as short as the success TTL,
+// not infoFailureTTL's minute: a failed lookup sends an INSERT into an Active
+// table unsigned, which the server refuses as retryable, so a long negative
+// entry would turn one transient failure into a minute of refusals.
+const agentTableStatusFailureTTL = 5 * time.Second
+
+// agentSwitchTimeout bounds one upstream switch: the hosting lookups, the
+// dial and the replayed handshake. It is 10s, or the dial timeout plus 5s
+// when that is longer.
+func agentSwitchTimeout(dialTimeout time.Duration) time.Duration {
+	return max(10*time.Second, dialTimeout+5*time.Second)
+}
+
+// defaultAgentStateBase is the running platform's default agent state base.
+func defaultAgentStateBase() (string, bool) {
+	home, _ := os.UserHomeDir()
+	return config.DefaultAgentStateBase(runtime.GOOS, os.Getenv, home)
+}
+
+// probeWritableDir creates dir when missing and proves the agent can write
+// there: MkdirAll alone accepts an existing read-only directory, after which
+// every SI INSERT would fail at its first lazy open. Every lane and seq file
+// lives below dir, so this is the startup check for all of them.
+func probeWritableDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create state_dir %s: %w", dir, err)
+	}
+	f, err := os.CreateTemp(dir, ".housegate-write-probe-*")
+	if err != nil {
+		return fmt.Errorf("state_dir %s is not writable by the agent: %w", dir, err)
+	}
+	name := f.Name()
+	syncErr := f.Sync()
+	closeErr := f.Close()
+	removeErr := os.Remove(name)
+	if err := errors.Join(syncErr, closeErr, removeErr); err != nil {
+		return fmt.Errorf("state_dir %s is not writable by the agent: %w", dir, err)
+	}
+	return nil
+}
+
+// validNetworkDirName refuses a network id that is not exactly one path
+// element: the id comes from the hosting indexer and names a state directory.
+func validNetworkDirName(networkID string) error {
+	if networkID == "" || networkID == "." || networkID == ".." || strings.ContainsAny(networkID, `/\`) {
+		return fmt.Errorf("network id %q cannot name a state directory", networkID)
+	}
+	return nil
+}
+
+// agentLanesLabel describes storage_integrity.agent.lanes for the startup log.
+func agentLanesLabel(lanes string) string {
+	if lanes == "off" {
+		return "off"
+	}
+	return "auto (a client lane once the hosting indexer reports client lanes enabled)"
+}
+
+// buildAgentReplicaFailover returns the agent's replica read failover (spec
+// 2026-10-14 §11, Plan S3-C4 K46), or nil. It exists only when the agent
+// discovers its upstreams (no agent.upstream pin) through a network state that
+// answers replica-host discovery, which only the RPC source does: a pinned
+// upstream, a YAML file and a host-injected in-memory state keep every relay
+// exactly as before.
+func buildAgentReplicaFailover(cfg *config.Config, env module.AgentChainEnv) (plugin.UpstreamFailover, error) {
+	if cfg.Agent.Upstream != "" || (!env.HostNetworkState && !cfg.NetworkState.IsRpcSource()) {
+		return nil, nil
+	}
+	reg, err := env.NetworkState()
+	if err != nil {
+		return nil, err
+	}
+	// The agent's one replica-hosts cache lives in this value, as long as the
+	// failover policy that holds it.
+	discovery := sinetwork.PortsOf(reg).ReplicaHosts
+	if discovery == nil {
+		return nil, nil
+	}
+	return &sinetwork.ReplicaFailover{Discovery: discovery, Databases: reg, Topology: reg}, nil
 }

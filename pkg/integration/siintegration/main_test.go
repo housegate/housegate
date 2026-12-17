@@ -8,7 +8,9 @@ import (
 	"os"
 	"testing"
 
+	housegate "github.com/housegate/housegate"
 	"github.com/housegate/housegate/pkg/integration/testenv"
+	"github.com/housegate/housegate/pkg/simodule"
 )
 
 // chEnv is this package's shared ClickHouse container, started once in
@@ -28,4 +30,12 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	cleanup()
 	os.Exit(code)
+}
+
+// withStorageIntegrity gives a proxy the storage-integrity module with the host
+// ports o. Every proxy of this package is started with it once; New refuses two.
+func withStorageIntegrity(o simodule.Options) testenv.ProxyOption {
+	return testenv.WithHousegateOptions(func(host *housegate.Options) {
+		host.Modules = append(host.Modules, simodule.New(o))
+	})
 }

@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"math/rand"
 	"net"
-	"os"
 	"reflect"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -51,9 +49,6 @@ import (
 	"github.com/housegate/housegate/pkg/replicationproxy"
 	"github.com/housegate/housegate/pkg/reservedns"
 	"github.com/housegate/housegate/pkg/rewriter"
-	"github.com/housegate/housegate/pkg/sinetwork"
-	"github.com/housegate/housegate/pkg/sirewrite"
-	"github.com/housegate/housegate/pkg/sitable"
 	"github.com/housegate/housegate/pkg/sqlmeta"
 
 	"github.com/redis/go-redis/v9"
@@ -208,20 +203,6 @@ func resolveNativeLibraryPath(engine, explicitPath, release, sha256, baseURL str
 	return p, nil
 }
 
-// storageIntegrityRewriterOptions derives the rewriter's SI options: the args
-// source over the table-state port (nil when storage integrity is disabled)
-// and the host read-state port, the default read mode, and whether the signed
-// INSERT lane (ingress) is on. The source is built in both cases; with storage
-// integrity disabled it builds no block.
-func storageIntegrityRewriterOptions(cfg *config.Config, rs sirewrite.ReadState, state sitable.TableState) rewriter.StorageIntegrityOptions {
-	return rewriter.StorageIntegrityOptions{
-		Enabled:           state != nil,
-		Args:              sirewrite.NewArgsSource(sirewrite.ArgsOptions{Enabled: state != nil, TableState: state, ReadState: rs}),
-		DefaultReadMode:   rewriter.ReadMode(cfg.StorageIntegrity.Read.DefaultMode),
-		InsertLaneEnabled: cfg.StorageIntegrity.Ingress.Enabled,
-	}
-}
-
 // guardModeLabel names the effective guard mode for logs; the plugin treats
 // the empty mode as enforce.
 func guardModeLabel(mode string) string {
@@ -240,32 +221,6 @@ func tableRefGuardPhysicalDatabaseWarning(cfg *config.Config) string {
 		return ""
 	}
 	return "tableref_guard: rewriter.physical_database is empty, so the guard's physical-database rule (G2) is inactive; reserved-name, carrier-callable, identifier-placeholder and scan rules still apply"
-}
-
-// storageIntegrityInternalListenWarning returns the operator warnings for the
-// Spec I D6 peer and privileged-operator boundaries, or an empty string when
-// neither applies.
-//
-// A peer-trusted remote() loopback carries SQL already rewritten by its origin;
-// running the rewriter again could double-prefix physical names, so the
-// rewrite bypass is deliberate. sireserved's peer rules refuse every mention
-// of a reserved name there (spec 2026-10-14 §14) and every object-carrier
-// callable with a computed argument (Plan S3-C4 K48), but they are a lexical
-// guard, so network isolation of the internal port remains the corresponding
-// control.
-func storageIntegrityInternalListenWarning(cfg *config.Config) string {
-	if !cfg.StorageIntegrity.IsEnabled() {
-		return ""
-	}
-	var warnings []string
-	if cfg.InternalListen != "" {
-		warnings = append(warnings, "storage_integrity: peer-trusted sessions arriving on internal_listen bypass storage-integrity rewrite; the reserved-name guard refuses any mention of the "+reservedDatabaseNames()+" databases and of "+rewriter.DefaultReservedRowIDColumn+" there, string literals included, and every object-carrier table function called with a computed argument, but it is a lexical guard, so internal_listen MUST still be reachable only from trusted peer subnets")
-	}
-	if count := len(cfg.Auth.PlatformOperatorAddresses); count > 0 {
-		warnings = append(warnings, fmt.Sprintf("storage_integrity: %d platform-operator addresses use the raw-SQL bypass for SI tables; the operator guard conservatively rejects every %s / _hg_row_id mention (including ordinary columns and string literals), Identifier placeholders, any backslash-bearing literal or quoted identifier, and local-catalog object-carrier callables regardless of arguments; use a direct ClickHouse connection for physical access",
-			count, reservedDatabaseNames()))
-	}
-	return strings.Join(warnings, "; ")
 }
 
 // isNilInterface recognizes typed-nil implementations stored in an interface.
@@ -518,8 +473,7 @@ type builtServer struct {
 // opts.Config must be non-nil; New validates this before calling.
 func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 	cfg := opts.Config
-	mods, err := buildModules(opts, nil)
-	if err != nil {
+	if err := checkModules(opts.Modules); err != nil {
 		return nil, err
 	}
 
@@ -650,7 +604,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		opts.CommitGateObservers...,
 	)
 
-	modules, siOptions, err := beginServerModules(mods, module.ServerEnv{Config: cfg, NetworkState: reg, IndexerAddress: indexerAddr})
+	modules, siOptions, err := beginServerModules(opts.Modules, module.ServerEnv{Config: cfg, NetworkState: reg, IndexerAddress: indexerAddr})
 	if err != nil {
 		return nil, err
 	}
@@ -1266,25 +1220,15 @@ func buildAgentWithMaterializerBuilder(
 	rf *redisFactory,
 	materializerBuilder func(*config.Config) (rewriter.Materializer, error),
 ) (*builtServer, error) {
-	return buildAgentWithBuilders(opts, rf, materializerBuilder, newUpstreamValuesEvaluator)
-}
-
-func buildAgentWithBuilders(
-	opts Options,
-	rf *redisFactory,
-	materializerBuilder func(*config.Config) (rewriter.Materializer, error),
-	evaluatorBuilder inlineValuesEvaluatorBuilder,
-) (*builtServer, error) {
 	cfg := opts.Config
-	mods, err := buildModules(opts, evaluatorBuilder)
-	if err != nil {
+	if err := checkModules(opts.Modules); err != nil {
 		return nil, err
 	}
 	upstreamTLS, err := agentUpstreamTLS(cfg, agentTopology(opts, rf, nil))
 	if err != nil {
 		return nil, err
 	}
-	modules, err := beginAgentModules(mods, module.AgentEnv{Config: cfg})
+	modules, err := beginAgentModules(opts.Modules, module.AgentEnv{Config: cfg})
 	if err != nil {
 		return nil, err
 	}
@@ -1388,7 +1332,7 @@ func buildAgentWithBuilders(
 		// its per-row non-deterministic values (final review I3). An explicit
 		// materialize.enabled rewrites all.
 		if contributed.MaterializeScope == nil {
-			return nil, errors.New("materialize: an implicit materializer needs a module that sets MaterializeScope; without one it would rewrite every statement")
+			return nil, errors.New("materialize: an implicit materializer needs a module in Options.Modules that sets MaterializeScope; without one it would rewrite every statement")
 		}
 		materializePlug.Scope = contributed.MaterializeScope
 	}
@@ -1451,105 +1395,6 @@ func agentNetworkState(opts Options, rf *redisFactory) (registry.Registry, error
 	return loadNetworkState(opts.Config, rf)
 }
 
-// resolveTableSchemas selects the declared-schema source used to bind SI
-// statement envelopes. Routing-only Registry implementations may omit schema
-// content, so embedders can supply the narrower interface independently.
-func resolveTableSchemas(opts Options, reg registry.Registry, feature string) (sinetwork.TableSchemas, error) {
-	if opts.StorageIntegrityTableSchemas != nil {
-		return opts.StorageIntegrityTableSchemas, nil
-	}
-	if schemas := sinetwork.PortsOf(reg).Schemas; schemas != nil {
-		return schemas, nil
-	}
-	return nil, fmt.Errorf("%s requires a NetworkState that implements sinetwork.TableSchemas (YAML source or host-injected state); set Options.StorageIntegrityTableSchemas explicitly otherwise", feature)
-}
-
-// resolveAgentTableStatuses selects the agent's per-INSERT table status source
-// (spec 2026-09-24 §10.2): a host-injected declared-schema source, then a
-// registry that answers sentio_getStorageIntegrityTableStatus (RpcNetworkState),
-// then a registry with declared schemas (the YAML table_schemas fixture). A
-// declared-schema source reports its declared tables Active and every other
-// table Ordinary. fromRegistry reports the second case, where every answer
-// is a lookup worth caching; callers must not compare interfaces to find it
-// out, since a host registry's dynamic type may not be comparable.
-func resolveAgentTableStatuses(opts Options, reg registry.Registry) (statuses sinetwork.TableStatuses, fromRegistry bool, err error) {
-	if opts.StorageIntegrityTableSchemas != nil {
-		return sinetwork.TableStatusesFromSchemas(opts.StorageIntegrityTableSchemas), false, nil
-	}
-	ports := sinetwork.PortsOf(reg)
-	if ports.Statuses != nil {
-		return ports.Statuses, true, nil
-	}
-	if ports.Schemas != nil {
-		return sinetwork.TableStatusesFromSchemas(ports.Schemas), false, nil
-	}
-	return nil, false, fmt.Errorf("storage_integrity.agent requires a table status source: an RPC network state (sentio_getStorageIntegrityTableStatus), a YAML table_schemas fixture, or Options.StorageIntegrityTableSchemas")
-}
-
-// agentTableStatusCacheTTL bounds how long the agent reuses a table status
-// answer: a burst of INSERTs costs one lookup (spec 2026-10-09 §6.4).
-const agentTableStatusCacheTTL = 5 * time.Second
-
-// agentTableStatusFailureTTL bounds how long a failed status lookup is
-// reused (final review M4): an indexer that does not answer the status method
-// costs three RPCs per INSERT without it. It is as short as the success TTL,
-// not infoFailureTTL's minute: a failed lookup sends an INSERT into an Active
-// table unsigned, which the server refuses as retryable, so a long negative
-// entry would turn one transient failure into a minute of refusals.
-const agentTableStatusFailureTTL = 5 * time.Second
-
-// agentSwitchTimeout bounds one upstream switch: the hosting lookups, the
-// dial and the replayed handshake. It is 10s, or the dial timeout plus 5s
-// when that is longer.
-func agentSwitchTimeout(dialTimeout time.Duration) time.Duration {
-	return max(10*time.Second, dialTimeout+5*time.Second)
-}
-
-// defaultAgentStateBase is the running platform's default agent state base.
-func defaultAgentStateBase() (string, bool) {
-	home, _ := os.UserHomeDir()
-	return config.DefaultAgentStateBase(runtime.GOOS, os.Getenv, home)
-}
-
-// probeWritableDir creates dir when missing and proves the agent can write
-// there: MkdirAll alone accepts an existing read-only directory, after which
-// every SI INSERT would fail at its first lazy open. Every lane and seq file
-// lives below dir, so this is the startup check for all of them.
-func probeWritableDir(dir string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create state_dir %s: %w", dir, err)
-	}
-	f, err := os.CreateTemp(dir, ".housegate-write-probe-*")
-	if err != nil {
-		return fmt.Errorf("state_dir %s is not writable by the agent: %w", dir, err)
-	}
-	name := f.Name()
-	syncErr := f.Sync()
-	closeErr := f.Close()
-	removeErr := os.Remove(name)
-	if err := errors.Join(syncErr, closeErr, removeErr); err != nil {
-		return fmt.Errorf("state_dir %s is not writable by the agent: %w", dir, err)
-	}
-	return nil
-}
-
-// validNetworkDirName refuses a network id that is not exactly one path
-// element: the id comes from the hosting indexer and names a state directory.
-func validNetworkDirName(networkID string) error {
-	if networkID == "" || networkID == "." || networkID == ".." || strings.ContainsAny(networkID, `/\`) {
-		return fmt.Errorf("network id %q cannot name a state directory", networkID)
-	}
-	return nil
-}
-
-// agentLanesLabel describes storage_integrity.agent.lanes for the startup log.
-func agentLanesLabel(lanes string) string {
-	if lanes == "off" {
-		return "off"
-	}
-	return "auto (a client lane once the hosting indexer reports client lanes enabled)"
-}
-
 // buildAgentDialer returns the per-session upstream dialer for agent
 // mode. When cfg.Agent.Upstream is set, every dial returns that exact
 // address. Otherwise, NetworkState is loaded once at build time and a
@@ -1609,29 +1454,6 @@ func buildAgentDialer(opts Options, rf *redisFactory, signerAddress, routingAcco
 		}
 		return dialEndpoint(ctx, choice.Addr(), cfg.DialTimeout.Duration, endpointTLS)
 	}, nil
-}
-
-// buildAgentReplicaFailover returns the agent's replica read failover (spec
-// 2026-10-14 §11, Plan S3-C4 K46), or nil. It exists only when the agent
-// discovers its upstreams (no agent.upstream pin) through a network state that
-// answers replica-host discovery, which only the RPC source does: a pinned
-// upstream, a YAML file and a host-injected in-memory state keep every relay
-// exactly as before.
-func buildAgentReplicaFailover(cfg *config.Config, env module.AgentChainEnv) (plugin.UpstreamFailover, error) {
-	if cfg.Agent.Upstream != "" || (!env.HostNetworkState && !cfg.NetworkState.IsRpcSource()) {
-		return nil, nil
-	}
-	reg, err := env.NetworkState()
-	if err != nil {
-		return nil, err
-	}
-	// The agent's one replica-hosts cache lives in this value, as long as the
-	// failover policy that holds it.
-	discovery := sinetwork.PortsOf(reg).ReplicaHosts
-	if discovery == nil {
-		return nil, nil
-	}
-	return &sinetwork.ReplicaFailover{Discovery: discovery, Databases: reg, Topology: reg}, nil
 }
 
 // dialRaw dials a configured plaintext upstream (a local ClickHouse or a
@@ -1808,10 +1630,4 @@ func isLocalAddress(host string) bool {
 		}
 	}
 	return false
-}
-
-// reservedDatabaseNames renders the storage-integrity reserved databases for
-// operator-facing messages, so they cannot drift from reservedns.Databases.
-func reservedDatabaseNames() string {
-	return strings.Join(reservedns.Databases(), " / ")
 }

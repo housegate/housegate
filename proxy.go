@@ -28,13 +28,8 @@ import (
 	"github.com/housegate/housegate/pkg/credentials"
 	"github.com/housegate/housegate/pkg/log"
 	"github.com/housegate/housegate/pkg/plugins/commitgate"
-	"github.com/housegate/housegate/pkg/plugins/storageintegrity"
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/rewriter"
-	"github.com/housegate/housegate/pkg/sinetwork"
-	"github.com/housegate/housegate/pkg/sirewrite"
-	"github.com/housegate/housegate/pkg/sitable"
-	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
 
 // Proxy is a started, ready-to-Serve proxy. Run/RunWith blocks until
@@ -105,69 +100,10 @@ type Options struct {
 	Cluster               cluster.Cluster
 
 	// Modules are the optional parts of the proxy, called in this order (see
-	// package module). New adds the built-in storage-integrity module, made from
-	// the StorageIntegrity* fields below, after them. A module named
-	// "storage-integrity" takes its place; New then refuses these fields when one
-	// of them is set, because that module would not see it.
+	// package module). Storage integrity is one of them, simodule.New of
+	// pkg/simodule. Without it New refuses a configuration that asks for storage
+	// integrity, the lthash commitment or an implicit materializer.
 	Modules []Module
-
-	// StorageIntegrityAdmissionConsumer receives completed, input-bound
-	// storage-integrity admissions when storage_integrity.ingress.enabled is
-	// true. Server-mode startup fails if ingress is enabled without this
-	// consumer, because otherwise completed admissions would remain pending
-	// and block subsequent storage writes on persistent client sessions.
-	StorageIntegrityAdmissionConsumer storageintegrity.AdmissionConsumer
-	// StorageIntegrityRuntime supplies the real P1e runtime ports used when
-	// config.storage_integrity.runtime.enabled is true. It lets HouseGate build
-	// the admission consumer while the host supplies the source-side adapter.
-	StorageIntegrityRuntime StorageIntegrityRuntimeOptions
-	// StorageIntegrityReadState supplies the promoted-but-not-yet-cleaned
-	// unsafe part names the read rewrite excludes in unsafe_latest mode
-	// (Spec G D2). sentio-node passes its embedded *snode.Role. Nil means
-	// unsafe_latest is refused per query and rejected at startup as the
-	// configured default.
-	StorageIntegrityReadState sirewrite.ReadState
-	// StorageIntegrityTableSchemas optionally supplies the declared table
-	// schema source used by the agent-mode statement plugin
-	// (storage_integrity.agent) and the server-mode ingress
-	// (storage_integrity.ingress) to resolve schema_hash. When nil, housegate
-	// takes the schemas that sinetwork.PortsOf finds in the effective registry
-	// (Options.NetworkState or the config-loaded one); the YAML-backed
-	// in-memory state and sentio-node's adapter provide it, while the agent RPC
-	// backend does not.
-	StorageIntegrityTableSchemas sinetwork.TableSchemas
-	// StorageIntegrityTableState is the host's storage-integrity table-state
-	// port (spec 2026-09-24 §5): versioned snapshots of every table's status.
-	// It requires storage_integrity.enabled: true and excludes
-	// storage_integrity.tables; when nil, an enabled server serves the
-	// configured tables through sitable.Static.
-	StorageIntegrityTableState sitable.TableState
-	// StorageIntegrityReplicaReads is the host-injected in-flight counter of
-	// replica-served reads (spec 2026-10-14 §11). sitablestate counts every
-	// allowed query that accesses a Replica table, once per database, until
-	// the query completes or its session closes, and admits it only while the
-	// host's fence of each such database (ServeUntil: its local lease deadline
-	// minus serve.HostDeadlineMargin) is open; the host releases a database's
-	// serving lease only once none is in flight. It requires
-	// Options.StorageIntegrityTableState, the only source of Replica tables.
-	// Nil counts nothing.
-	StorageIntegrityReplicaReads *sitable.ReplicaReads
-	// StorageIntegrityClientLanes reports whether the arbiter committed client
-	// lanes (spec 2026-10-09 D13); sentio-node reads it from its table-registry
-	// follower. Nil means disabled: the SI ingress refuses laned statement ids.
-	// It is called on the query path once per laned SI INSERT. It receives no
-	// context, so it must be cheap and non-blocking, for example an atomic read
-	// of a follower snapshot, and never an RPC. In agent mode the same port
-	// says "client lanes are active on this host's network": an agent without
-	// RPC discovery (a host-injected or YAML status source) signs on a client
-	// lane only while it reports true, and reads it once per SI INSERT.
-	StorageIntegrityClientLanes func() bool
-	// StorageIntegrityWriteMeter optionally receives an OnStatementSequenced
-	// event for every storage-integrity statement the built-in runtime got
-	// accepted by the arbiter (spec 2026-10-09 §6.9). Best-effort and
-	// asynchronous; nil disables it. An idempotent ACK2 replay of the same
-	// statement may fire again, so implementations dedupe on StatementID.
-	StorageIntegrityWriteMeter sicore.WriteMeter
 
 	// CommitGateObservers gate DDL statements (CREATE / DROP TABLE,
 	// CREATE / DROP DATABASE) on host-supplied external commits.

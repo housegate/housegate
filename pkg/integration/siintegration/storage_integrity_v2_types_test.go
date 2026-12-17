@@ -27,6 +27,7 @@ import (
 	"github.com/housegate/housegate/pkg/replay/chexec"
 	"github.com/housegate/housegate/pkg/replay/nativepayload"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/simodule"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 	pb "github.com/housegate/rewriter-proto/gen/pb"
 )
@@ -362,9 +363,10 @@ func startSIAgentPairForTable(t *testing.T, networkID, table, ddl string, schema
 			cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{signer.Address()}
 			cfg.StorageIntegrity.Ingress.NetworkID = networkID
 		}),
-		func(_ *config.Config, opts *housegate.Options) { opts.StorageIntegrityAdmissionConsumer = consumer },
+		withStorageIntegrity(simodule.Options{AdmissionConsumer: consumer}),
 	)
 	agent := testenv.StartAgentProxy(t, testenv.AuthTestKey1, server.Addr,
+		withStorageIntegrity(simodule.Options{}),
 		declared,
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			cfg.StorageIntegrity.Agent.Enabled = true

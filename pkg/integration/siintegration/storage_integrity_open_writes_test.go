@@ -24,6 +24,7 @@ import (
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/rewriter"
+	"github.com/housegate/housegate/pkg/simodule"
 	"github.com/housegate/housegate/pkg/sitable"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 	pb "github.com/housegate/rewriter-proto/gen/pb"
@@ -52,13 +53,14 @@ func openWritesPair(t *testing.T, key string, consumer siplugin.AdmissionConsume
 			cfg.StorageIntegrity.Ingress.AllowedAddresses = nil
 			cfg.StorageIntegrity.Ingress.NetworkID = networkID
 		}),
-		func(_ *config.Config, opts *housegate.Options) { opts.StorageIntegrityAdmissionConsumer = consumer },
+		withStorageIntegrity(simodule.Options{AdmissionConsumer: consumer}),
 	}
 	for account, bits := range grants {
 		opts = append(opts, testenv.WithDatabasePermission(account, siTenantDB, bits))
 	}
 	server := testenv.StartServerProxy(t, chEnv.Addr, append(opts, serverExtra...)...)
 	return testenv.StartAgentProxy(t, key, server.Addr,
+		withStorageIntegrity(simodule.Options{}),
 		withDeclaredSchema(t, networkID),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			cfg.StorageIntegrity.Agent.Enabled = true
@@ -431,13 +433,14 @@ func TestOpenWrites_AgentSwitchesToTheHostingIndexer(t *testing.T) {
 				cfg.StorageIntegrity.Ingress.Enabled = true
 				cfg.StorageIntegrity.Ingress.NetworkID = networkID
 			}),
-			func(_ *config.Config, opts *housegate.Options) { opts.StorageIntegrityAdmissionConsumer = consumer },
+			withStorageIntegrity(simodule.Options{AdmissionConsumer: consumer}),
 		), mock
 	}
 	first, firstMock := server(&capturingConsumer{})
 	hostingConsumer := &capturingConsumer{}
 	hosting, hostingMock := server(hostingConsumer)
 	agent := testenv.StartAgentProxyWithSelector(t, testenv.AuthTestKey1,
+		withStorageIntegrity(simodule.Options{}),
 		testenv.WithPeerAt(1, first),
 		testenv.WithPeerAt(2, hosting),
 		testenv.WithLogicalDatabaseAt("home", 1),
@@ -519,7 +522,7 @@ func TestOpenWrites_PeerGuardRefusesGovernedPhysicalReads(t *testing.T) {
 			cfg.Rewriter.FailOpenOnUnavailable = false
 			cfg.StorageIntegrity.Enabled = &enabled
 		}),
-		func(_ *config.Config, opts *housegate.Options) { opts.StorageIntegrityTableState = state },
+		withStorageIntegrity(simodule.Options{TableState: state}),
 		asPeerTestServer(t),
 	)
 	conn := openPeerConnDB(t, internal, phys)

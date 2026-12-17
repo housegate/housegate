@@ -1,4 +1,4 @@
-package housegate
+package simodule
 
 import (
 	"context"
@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/housegate/housegate"
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/config"
@@ -49,7 +50,7 @@ func TestResolveStorageIntegrityTableState(t *testing.T) {
 			cfg := minimalServerCfg(t)
 			cfg.StorageIntegrity.Enabled = tc.enabled
 			cfg.StorageIntegrity.Tables = tc.tables
-			state, static, err := resolveStorageIntegrityTableState(Options{Config: cfg, StorageIntegrityTableState: tc.injected}, network.NewInMemoryNetworkState())
+			state, static, err := resolveStorageIntegrityTableState(cfg, Options{TableState: tc.injected}, network.NewInMemoryNetworkState())
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("err = %v, want %q", err, tc.wantErr)
@@ -82,8 +83,8 @@ func TestResolveStorageIntegrityTableState(t *testing.T) {
 func TestStaticSchemasPreferTheRuntimeSet(t *testing.T) {
 	cfg := minimalServerCfg(t)
 	cfg.StorageIntegrity.Tables = []string{"net1.events"}
-	opts := Options{Config: cfg, StorageIntegrityRuntime: StorageIntegrityRuntimeOptions{TableSchemas: bpSchemas()}}
-	_, static, err := resolveStorageIntegrityTableState(opts, network.NewInMemoryNetworkState())
+	opts := Options{Runtime: StorageIntegrityRuntimeOptions{TableSchemas: bpSchemas()}}
+	_, static, err := resolveStorageIntegrityTableState(cfg, opts, network.NewInMemoryNetworkState())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,19 +101,18 @@ func TestBuildServer_InjectedTableStateEnablesTheSurface(t *testing.T) {
 	cfg := minimalServerCfg(t)
 	cfg.StorageIntegrity.Enabled = boolPtr(true)
 	fake := sitable.NewFake(sitable.Pending)
-	bs, err := buildServer(Options{
-		Config:                     cfg,
-		NetworkState:               network.NewInMemoryNetworkState(),
-		Rewriter:                   siProbeStubRewriterFactory{},
-		StorageIntegrityTableState: fake,
-	}, nil)
+	bs, err := build(housegate.Options{
+		Config:       cfg,
+		NetworkState: network.NewInMemoryNetworkState(),
+		Rewriter:     siProbeStubRewriterFactory{},
+	}, Options{TableState: fake})
 	if err != nil {
 		t.Fatalf("build with an injected table state: %v", err)
 	}
 	defer bs.teardown()
 	var rw *rewrite.Plugin
 	guarded := false
-	for _, candidate := range requireExternalChain(t, bs).QueryPlugins {
+	for _, candidate := range bs.chains["external"].QueryPlugins {
 		switch typed := candidate.(type) {
 		case *rewrite.Plugin:
 			rw = typed
@@ -143,19 +143,20 @@ func TestBuildServer_TableStateGateWiring(t *testing.T) {
 	cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
 	cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
 	fake := sitable.NewFake(sitable.Pending)
-	bs, err := buildServer(Options{
-		Config:                            cfg,
-		NetworkState:                      network.NewInMemoryNetworkState(),
-		Rewriter:                          siProbeStubRewriterFactory{},
-		StorageIntegrityTableState:        fake,
-		StorageIntegrityAdmissionConsumer: &recordingAdmissionConsumer{},
-	}, nil)
+	bs, err := build(housegate.Options{
+		Config:       cfg,
+		NetworkState: network.NewInMemoryNetworkState(),
+		Rewriter:     siProbeStubRewriterFactory{},
+	}, Options{
+		TableState:        fake,
+		AdmissionConsumer: &recordingAdmissionConsumer{},
+	})
 	if err != nil {
 		t.Fatalf("build with an injected table state: %v", err)
 	}
 	defer bs.teardown()
 	rewriteAt, gateAt, ingressAt, commitAt := -1, -1, -1, -1
-	for i, candidate := range requireExternalChain(t, bs).QueryPlugins {
+	for i, candidate := range bs.chains["external"].QueryPlugins {
 		switch candidate.(type) {
 		case *rewrite.Plugin:
 			rewriteAt = i
@@ -173,16 +174,16 @@ func TestBuildServer_TableStateGateWiring(t *testing.T) {
 }
 
 func TestBuildServer_DisabledWiresNoTableStateGate(t *testing.T) {
-	bs, err := buildServer(Options{
+	bs, err := build(housegate.Options{
 		Config:       minimalServerCfg(t),
 		NetworkState: network.NewInMemoryNetworkState(),
 		Rewriter:     stubRewriterFactory{},
-	}, nil)
+	}, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer bs.teardown()
-	for _, candidate := range requireExternalChain(t, bs).QueryPlugins {
+	for _, candidate := range bs.chains["external"].QueryPlugins {
 		if _, ok := candidate.(*sitablestate.Plugin); ok {
 			t.Fatal("a disabled deployment must not wire sitablestate")
 		}
@@ -218,25 +219,25 @@ func TestBuildServer_EnabledIngressNeedsNoDeclaredSchemaSource(t *testing.T) {
 	cfg.StorageIntegrity.Ingress.Enabled = true
 	cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
 	cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
-	bs, err := buildServer(Options{
-		Config:                            cfg,
-		NetworkState:                      newWriterRegistryOnly(),
-		Rewriter:                          siProbeStubRewriterFactory{},
-		StorageIntegrityTableState:        sitable.NewFake(sitable.Pending),
-		StorageIntegrityAdmissionConsumer: &recordingAdmissionConsumer{},
-	}, nil)
+	bs, err := build(housegate.Options{
+		Config:       cfg,
+		NetworkState: newWriterRegistryOnly(),
+		Rewriter:     siProbeStubRewriterFactory{},
+	}, Options{
+		TableState:        sitable.NewFake(sitable.Pending),
+		AdmissionConsumer: &recordingAdmissionConsumer{},
+	})
 	if err != nil {
 		t.Fatalf("an enabled ingress must build without a declared-schema source: %v", err)
 	}
 	bs.teardown()
 
 	cfg.StorageIntegrity.Enabled = nil
-	_, err = buildServer(Options{
-		Config:                            cfg,
-		NetworkState:                      newWriterRegistryOnly(),
-		Rewriter:                          stubRewriterFactory{},
-		StorageIntegrityAdmissionConsumer: &recordingAdmissionConsumer{},
-	}, nil)
+	_, err = build(housegate.Options{
+		Config:       cfg,
+		NetworkState: newWriterRegistryOnly(),
+		Rewriter:     stubRewriterFactory{},
+	}, Options{AdmissionConsumer: &recordingAdmissionConsumer{}})
 	if err == nil || !strings.Contains(err.Error(), "implements sinetwork.TableSchemas") {
 		t.Fatalf("err = %v, want the disabled ingress to require a declared-schema source", err)
 	}
@@ -253,19 +254,20 @@ func TestBuildServer_EnabledIngressRequiresSnapshotAndIgnoresDeclaredSchemas(t *
 	cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
 	ns := network.NewInMemoryNetworkState()
 	var _ sinetwork.TableSchemas = inMemorySchemas(ns) // the declared source is available
-	bs, err := buildServer(Options{
-		Config:                            cfg,
-		NetworkState:                      ns,
-		Rewriter:                          siProbeStubRewriterFactory{},
-		StorageIntegrityTableState:        sitable.NewFake(sitable.Pending),
-		StorageIntegrityAdmissionConsumer: &recordingAdmissionConsumer{},
-	}, nil)
+	bs, err := build(housegate.Options{
+		Config:       cfg,
+		NetworkState: ns,
+		Rewriter:     siProbeStubRewriterFactory{},
+	}, Options{
+		TableState:        sitable.NewFake(sitable.Pending),
+		AdmissionConsumer: &recordingAdmissionConsumer{},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer bs.teardown()
 	var ingress *storageintegrity.Plugin
-	for _, candidate := range requireExternalChain(t, bs).QueryPlugins {
+	for _, candidate := range bs.chains["external"].QueryPlugins {
 		if p, ok := candidate.(*storageintegrity.Plugin); ok {
 			ingress = p
 		}
@@ -291,12 +293,12 @@ func TestStaticIngressRequiresADeclaredSchemaSource(t *testing.T) {
 	cfg.StorageIntegrity.Ingress.Enabled = true
 	cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
 
-	_, _, err := resolveStorageIntegrityTableState(Options{Config: cfg}, registryOnly{network.NewInMemoryNetworkState()})
+	_, _, err := resolveStorageIntegrityTableState(cfg, Options{}, registryOnly{network.NewInMemoryNetworkState()})
 	if err == nil || !strings.Contains(err.Error(), "implements sinetwork.TableSchemas") {
 		t.Fatalf("err = %v, want startup refused without a declared-schema source", err)
 	}
 
-	_, static, err := resolveStorageIntegrityTableState(Options{Config: cfg}, network.NewInMemoryNetworkState())
+	_, static, err := resolveStorageIntegrityTableState(cfg, Options{}, network.NewInMemoryNetworkState())
 	if err != nil {
 		t.Fatalf("a resolvable source with an undeclared table must only warn: %v", err)
 	}
@@ -305,7 +307,7 @@ func TestStaticIngressRequiresADeclaredSchemaSource(t *testing.T) {
 	}
 
 	cfg.StorageIntegrity.Ingress.Enabled = false
-	if _, _, err := resolveStorageIntegrityTableState(Options{Config: cfg}, registryOnly{network.NewInMemoryNetworkState()}); err != nil {
+	if _, _, err := resolveStorageIntegrityTableState(cfg, Options{}, registryOnly{network.NewInMemoryNetworkState()}); err != nil {
 		t.Fatalf("without the ingress no declared-schema source is needed: %v", err)
 	}
 }
@@ -319,12 +321,11 @@ func TestBuildServer_StaticIngressWithoutDeclaredSchemasFailsFast(t *testing.T) 
 	cfg.StorageIntegrity.Ingress.Enabled = true
 	cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
 	cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
-	bs, err := buildServer(Options{
-		Config:                            cfg,
-		NetworkState:                      registryOnly{network.NewInMemoryNetworkState()},
-		Rewriter:                          siProbeStubRewriterFactory{},
-		StorageIntegrityAdmissionConsumer: &recordingAdmissionConsumer{},
-	}, nil)
+	bs, err := build(housegate.Options{
+		Config:       cfg,
+		NetworkState: registryOnly{network.NewInMemoryNetworkState()},
+		Rewriter:     siProbeStubRewriterFactory{},
+	}, Options{AdmissionConsumer: &recordingAdmissionConsumer{}})
 	if err == nil {
 		bs.teardown()
 		t.Fatal("buildServer succeeded, want startup refused without a declared-schema source")
@@ -335,7 +336,7 @@ func TestBuildServer_StaticIngressWithoutDeclaredSchemasFailsFast(t *testing.T) 
 }
 
 // TestBuildServer_ThreadsTheClientLanesPortToTheIngress pins that the host's
-// Options.StorageIntegrityClientLanes reaches the SI ingress, and that a host
+// Options.ClientLanes reaches the SI ingress, and that a host
 // without the port leaves laned statement ids refused (spec 2026-10-09 §6.1).
 func TestBuildServer_ThreadsTheClientLanesPortToTheIngress(t *testing.T) {
 	for _, tc := range []struct {
@@ -353,20 +354,21 @@ func TestBuildServer_ThreadsTheClientLanesPortToTheIngress(t *testing.T) {
 			cfg.StorageIntegrity.Ingress.Enabled = true
 			cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
 			cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
-			bs, err := buildServer(Options{
-				Config:                            cfg,
-				NetworkState:                      network.NewInMemoryNetworkState(),
-				Rewriter:                          siProbeStubRewriterFactory{},
-				StorageIntegrityTableState:        sitable.NewFake(sitable.Pending),
-				StorageIntegrityAdmissionConsumer: &recordingAdmissionConsumer{},
-				StorageIntegrityClientLanes:       tc.port,
-			}, nil)
+			bs, err := build(housegate.Options{
+				Config:       cfg,
+				NetworkState: network.NewInMemoryNetworkState(),
+				Rewriter:     siProbeStubRewriterFactory{},
+			}, Options{
+				TableState:        sitable.NewFake(sitable.Pending),
+				AdmissionConsumer: &recordingAdmissionConsumer{},
+				ClientLanes:       tc.port,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer bs.teardown()
 			var ingress *storageintegrity.Plugin
-			for _, candidate := range requireExternalChain(t, bs).QueryPlugins {
+			for _, candidate := range bs.chains["external"].QueryPlugins {
 				if p, ok := candidate.(*storageintegrity.Plugin); ok {
 					ingress = p
 				}
@@ -385,16 +387,15 @@ func TestBuildServer_ThreadsTheClientLanesPortToTheIngress(t *testing.T) {
 // state answers Replica (spec 2026-10-14 §11), so an in-flight counter is
 // refused with the static table set and with storage integrity off.
 func TestBuildRefusesReplicaReadsWithoutATableState(t *testing.T) {
-	const want = "Options.StorageIntegrityReplicaReads requires Options.StorageIntegrityTableState"
+	const want = "simodule.Options.ReplicaReads requires simodule.Options.TableState"
 	static := minimalServerCfg(t)
 	static.StorageIntegrity.Tables = []string{"db1.t"}
 	for name, cfg := range map[string]*config.Config{"static tables": static, "disabled": minimalServerCfg(t)} {
-		_, err := buildServer(Options{
-			Config:                       cfg,
-			NetworkState:                 network.NewInMemoryNetworkState(),
-			Rewriter:                     siProbeStubRewriterFactory{},
-			StorageIntegrityReplicaReads: sitable.NewReplicaReads(),
-		}, nil)
+		_, err := build(housegate.Options{
+			Config:       cfg,
+			NetworkState: network.NewInMemoryNetworkState(),
+			Rewriter:     siProbeStubRewriterFactory{},
+		}, Options{ReplicaReads: sitable.NewReplicaReads()})
 		if err == nil || err.Error() != want {
 			t.Fatalf("%s: err = %v, want %q", name, err, want)
 		}
@@ -421,18 +422,19 @@ func TestBuildWiresReplicaReadsIntoSitablestate(t *testing.T) {
 			cfg := minimalServerCfg(t)
 			cfg.StorageIntegrity.Enabled = boolPtr(true)
 			state := sitable.NewFake(sitable.Pending)
-			bs, err := buildServer(Options{
-				Config:                       cfg,
-				NetworkState:                 network.NewInMemoryNetworkState(),
-				Rewriter:                     siProbeStubRewriterFactory{},
-				StorageIntegrityTableState:   state,
-				StorageIntegrityReplicaReads: tc.reads,
-			}, nil)
+			bs, err := build(housegate.Options{
+				Config:       cfg,
+				NetworkState: network.NewInMemoryNetworkState(),
+				Rewriter:     siProbeStubRewriterFactory{},
+			}, Options{
+				TableState:   state,
+				ReplicaReads: tc.reads,
+			})
 			if err != nil {
 				t.Fatalf("build: %v", err)
 			}
 			defer bs.teardown()
-			chain := requireExternalChain(t, bs)
+			chain := bs.chains["external"]
 			var gate *sitablestate.Plugin
 			for _, candidate := range chain.QueryPlugins {
 				if typed, ok := candidate.(*sitablestate.Plugin); ok {

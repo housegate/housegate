@@ -869,7 +869,7 @@ func TestOnQuery_UnicodeWhitespaceCannotHideACarrier(t *testing.T) {
 }
 
 // TestOnQuery_RefusesEveryReservedDatabase is spec 2026-09-26 T11 and spec
-// 2026-10-14 §14: the guard, built from sitable.ReservedDatabases() as build.go
+// 2026-10-14 §14: the guard, built from sitable.ReservedDatabases() as pkg/simodule
 // does, refuses each reserved database, hg_promote and the stage-3 member
 // databases included, on an operator session (the operator message) and on a
 // peer loopback (the peer 392).
@@ -898,7 +898,7 @@ func TestOnQuery_RefusesEveryReservedDatabase(t *testing.T) {
 	}
 }
 
-// peerGuard is the guard as build.go wires it.
+// peerGuard is the guard as pkg/simodule wires it.
 func peerGuard() *Plugin {
 	return &Plugin{ReservedDatabases: sitable.ReservedDatabases(), ReservedRowIDColumn: "_hg_row_id"}
 }

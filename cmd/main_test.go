@@ -1,8 +1,15 @@
 package main
 
 import (
+	"bufio"
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/housegate/housegate/pkg/config"
 )
@@ -18,8 +25,64 @@ func TestValidateStandaloneRuntimeConfigRejectsStorageIntegrityIngress(t *testin
 	if !strings.Contains(err.Error(), "standalone") {
 		t.Fatalf("error = %q, want standalone context", err)
 	}
-	if !strings.Contains(err.Error(), "StorageIntegrityAdmissionConsumer") {
+	if !strings.Contains(err.Error(), "simodule.Options.AdmissionConsumer") {
 		t.Fatalf("error = %q, want consumer requirement", err)
+	}
+}
+
+// TestMain runs the program itself when a test started this binary for that.
+func TestMain(m *testing.M) {
+	if args := os.Getenv("CMD_TEST_MAIN_ARGS"); args != "" {
+		os.Args = append(os.Args[:1], strings.Fields(args)...)
+		main()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+// TestMain_BringsStorageIntegrity starts the program with two settings that
+// housegate.New refuses without the storage-integrity module.
+func TestMain_BringsStorageIntegrity(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "network.yaml")
+	if err := os.WriteFile(state, []byte("indexer_infos: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct{ cfg, want string }{
+		"an agent's read mode": {
+			`{"listen": "127.0.0.1:0", "agent": {"mode": true, "upstream": "127.0.0.1:1", "private_key_hex": "` + strings.Repeat("a", 64) + `"},
+			  "storage_integrity": {"agent": {"read_mode": "unsafe_latest"}}}`,
+			"agent read mode injected on SELECTs"},
+		"lthash on a server": {
+			`{"listen": "127.0.0.1:0", "upstream": "", "network_state": {"source": "` + state + `"}, "lthash": {"enabled": true}}`,
+			"lthash commitment plugin enabled"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, []byte(tc.cfg), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0])
+			cmd.Env = []string{"CMD_TEST_MAIN_ARGS=-config " + path, "HOME=" + t.TempDir()}
+			stderr, err := cmd.StderrPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			var logged strings.Builder
+			for lines := bufio.NewScanner(stderr); lines.Scan(); {
+				logged.WriteString(lines.Text() + "\n")
+				if strings.Contains(lines.Text(), "housegate listening") {
+					_ = cmd.Process.Signal(syscall.SIGTERM)
+				}
+			}
+			if err := cmd.Wait(); err != nil || !strings.Contains(logged.String(), tc.want) || !strings.Contains(logged.String(), "housegate listening") {
+				t.Errorf("the program ended with %v, want it to listen and to log %q:\n%s", err, tc.want, &logged)
+			}
+		})
 	}
 }
 
