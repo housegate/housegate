@@ -61,23 +61,12 @@ func (s *RelaySigner) SignTokenWithPurpose(sql, purpose string) (string, error) 
 	return s.signToken(sql, purpose)
 }
 
-// SignStatementV2 produces the storage-integrity statement token. Purpose is
-// forced to StatementPurposeV2 and Iat is filled with the current time when
-// zero (tests and vector generation pass an explicit Iat for determinism;
-// secp256k1 signing is RFC 6979 deterministic so a fixed payload yields a
-// fixed token).
-func (s *RelaySigner) SignStatementV2(payload JWSStatementPayloadV2) (string, error) {
-	payload.Purpose = StatementPurposeV2
-	if payload.Iat == 0 {
-		payload.Iat = time.Now().Unix()
-	}
-	return s.SignCompactJWS(payload)
-}
-
 // SignCompactJWS is the single compact-JWS construction primitive for every
-// RelaySigner lane (query, statement, and peer login). Keeping the protected
-// header, signing input, Ethereum recovery-byte convention, and encoding in
-// one place prevents a new lane from drifting from the canonical profile.
+// lane signed with a RelaySigner key: query and peer login in this package,
+// and the storage-integrity lanes that pkg/siauth builds on CompactSigner.
+// Keeping the protected header, signing input, Ethereum recovery-byte
+// convention, and encoding in one place prevents a new lane from drifting from
+// the canonical profile.
 //
 // The token is three unpadded base64url segments joined by ".":
 // CanonicalJWSProtectedHeader, json.Marshal(payload), and the 65-byte

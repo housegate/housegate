@@ -7,9 +7,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/housegate/housegate/pkg/auth"
 	"github.com/housegate/housegate/pkg/lthash"
 	"github.com/housegate/housegate/pkg/replay"
+	"github.com/housegate/housegate/pkg/siauth"
 )
 
 // VerifyRequest is in-process only. The trusted lifecycle owner supplies its
@@ -38,10 +38,10 @@ type Verifier struct {
 	policy          HistoricalPolicy
 	verifySignature statementV3SignatureVerifier
 }
-type statementV3SignatureVerifier func(string, auth.JWSStatementPayloadV3) (string, error)
+type statementV3SignatureVerifier func(string, siauth.JWSStatementPayloadV3) (string, error)
 
 func NewVerifier(opts VerifierOptions) (*Verifier, error) {
-	return newVerifier(opts, auth.VerifyStatementV3Signature)
+	return newVerifier(opts, siauth.VerifyStatementV3Signature)
 }
 func newVerifier(opts VerifierOptions, verify statementV3SignatureVerifier) (*Verifier, error) {
 	if opts.Dispatcher == nil || len(opts.Dispatcher.queryByProfile) == 0 || isNil(opts.Signer) || isNil(opts.HistoricalPolicy) || verify == nil {

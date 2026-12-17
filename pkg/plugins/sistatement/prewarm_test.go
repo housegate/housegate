@@ -15,6 +15,7 @@ import (
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/siauth"
 )
 
 // rendezvous releases every caller once want callers have arrived, and fails
@@ -96,7 +97,7 @@ func lookupPlugin(t *testing.T, statuses registry.TableStatuses, d registry.Stor
 		t.Fatal(err)
 	}
 	o := Options{
-		Signer: signer, Statuses: statuses, Discovery: d, WriterPrecheck: true, Seq: seq,
+		Signer: siauth.NewSigner(signer), Statuses: statuses, Discovery: d, WriterPrecheck: true, Seq: seq,
 		MaxPayloadBytes: 1 << 20, Observer: metrics,
 	}
 	for _, opt := range opts {

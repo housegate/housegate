@@ -1,4 +1,4 @@
-package auth
+package siauth
 
 import (
 	"crypto/sha256"
@@ -7,6 +7,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/housegate/housegate/pkg/auth"
 	"github.com/housegate/housegate/pkg/replay"
 )
 
@@ -59,7 +60,7 @@ func TestStatementV3FixedIdentityVectors(t *testing.T) {
 	if root != f.InputRoot {
 		t.Fatalf("input root = %s, want %s", root, f.InputRoot)
 	}
-	signer, err := NewRelaySigner(statementV2TestKey)
+	signer, err := auth.NewRelaySigner(statementV2TestKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +84,7 @@ func TestStatementV3FixedIdentityVectors(t *testing.T) {
 			t.Fatal("iat changed")
 		}
 		want.Iat = identity.Iat
-		token, err := signer.SignStatementV3(want)
+		token, err := NewSigner(signer).SignStatementV3(want)
 		if err != nil || token != identity.UserJWS {
 			t.Fatalf("signer must reproduce the unchanged A1 bytes: %v", err)
 		}

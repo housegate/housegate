@@ -56,6 +56,7 @@ import (
 	"github.com/housegate/housegate/pkg/replicationproxy"
 	"github.com/housegate/housegate/pkg/reservedns"
 	"github.com/housegate/housegate/pkg/rewriter"
+	"github.com/housegate/housegate/pkg/siauth"
 	"github.com/housegate/housegate/pkg/sitable"
 	"github.com/housegate/housegate/pkg/sqlmeta"
 
@@ -1134,7 +1135,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		}
 		storageIntegrityIngress = storageintegrity.New(storageintegrity.Config{
 			Enabled:           true,
-			AuthValidator:     ingressValidator,
+			AuthValidator:     siauth.NewValidator(ingressValidator),
 			Purpose:           auth.QueryPurpose,
 			RequestTimeout:    ingressCfg.RequestTimeout.Duration,
 			MaxPayloadBytes:   ingressCfg.MaxPayloadBytes,
@@ -1606,9 +1607,9 @@ func buildAgentWithBuilders(
 	// token at the strict input-complete boundary, after the SI plugin. siPlug
 	// also joins the exception chain to recycle a seq the server proved unspent.
 	if cfg.StorageIntegrity.Agent.Enabled {
-		stmtSigner, ok := signer.(auth.StatementSignerV2)
-		if !ok {
-			return nil, fmt.Errorf("storage_integrity.agent: signer %T does not implement auth.StatementSignerV2", signer)
+		stmtSigner, err := siauth.StatementSignerFor(signer)
+		if err != nil {
+			return nil, fmt.Errorf("storage_integrity.agent: %w", err)
 		}
 		var reg registry.Registry
 		if opts.StorageIntegrityTableSchemas == nil {

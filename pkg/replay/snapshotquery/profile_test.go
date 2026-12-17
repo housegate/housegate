@@ -4,10 +4,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/housegate/housegate/pkg/auth"
 	"github.com/housegate/housegate/pkg/lthash"
 	"github.com/housegate/housegate/pkg/replay"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/siauth"
 )
 
 const schemaProfileTestKey = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -55,7 +55,7 @@ func signProfile(t *testing.T, manifest replay.SafeSnapshotManifest, pin replay.
 	if err != nil {
 		t.Fatal(err)
 	}
-	signer, err := auth.NewSnapshotSchemaCertificateSigner(schemaProfileTestKey)
+	signer, err := siauth.NewSnapshotSchemaCertificateSigner(schemaProfileTestKey)
 	if err != nil {
 		t.Fatal(err)
 	}

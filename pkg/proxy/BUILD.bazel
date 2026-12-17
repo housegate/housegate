@@ -72,6 +72,7 @@ go_test(
         "//pkg/replay/nativepayload",
         "//pkg/replay/payloadexec",
         "//pkg/rewriter",
+        "//pkg/siauth",
         "//pkg/sitable",
         "//pkg/sqlmeta",
         "@com_github_clickhouse_ch_go//compress",

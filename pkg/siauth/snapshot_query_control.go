@@ -1,4 +1,4 @@
-package auth
+package siauth
 
 import (
 	"bytes"
@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/housegate/housegate/pkg/auth"
 )
 
 // SnapshotQueryControlPurposeV1 domain-separates reservation-control tokens
@@ -66,17 +67,17 @@ type SnapshotQueryControlValidator interface {
 // SignSnapshotQueryControl signs a canonical v1 reservation-control binding.
 // It forces the domain purpose and fills Iat when callers do not provide one;
 // deterministic fixed vectors can be built with signSnapshotQueryControlAt.
-func (s *RelaySigner) SignSnapshotQueryControl(binding SnapshotQueryControlBinding) (string, error) {
+func (s *Signer) SignSnapshotQueryControl(binding SnapshotQueryControlBinding) (string, error) {
 	return s.signSnapshotQueryControlAt(binding, time.Now().Unix())
 }
 
-func (s *RelaySigner) signSnapshotQueryControlAt(binding SnapshotQueryControlBinding, iat int64) (string, error) {
+func (s *Signer) signSnapshotQueryControlAt(binding SnapshotQueryControlBinding, iat int64) (string, error) {
 	payload := SnapshotQueryControlPayloadV1{
 		Purpose:                     SnapshotQueryControlPurposeV1,
 		Iat:                         iat,
 		SnapshotQueryControlBinding: binding,
 	}
-	return s.SignCompactJWS(payload)
+	return s.compact.SignCompactJWS(payload)
 }
 
 // DecodeSnapshotQueryControlPayload verifies only compact-JWS canonical
@@ -104,14 +105,14 @@ func decodeSnapshotQueryControlInto(token string, p any) (string, []byte, error)
 	if len(parts) != 3 {
 		return "", nil, fmt.Errorf("invalid snapshot query control JWS format: expected 3 parts")
 	}
-	header, err := DecodeCanonicalRawURL("snapshot query control header", parts[0])
+	header, err := auth.DecodeCanonicalRawURL("snapshot query control header", parts[0])
 	if err != nil {
 		return "", nil, err
 	}
-	if string(header) != CanonicalJWSProtectedHeader {
-		return "", nil, fmt.Errorf("invalid snapshot query control protected header: must be exact canonical %s", CanonicalJWSProtectedHeader)
+	if string(header) != auth.CanonicalJWSProtectedHeader {
+		return "", nil, fmt.Errorf("invalid snapshot query control protected header: must be exact canonical %s", auth.CanonicalJWSProtectedHeader)
 	}
-	raw, err := DecodeCanonicalRawURL("snapshot query control payload", parts[1])
+	raw, err := auth.DecodeCanonicalRawURL("snapshot query control payload", parts[1])
 	if err != nil {
 		return "", nil, err
 	}
@@ -125,7 +126,7 @@ func decodeSnapshotQueryControlInto(token string, p any) (string, []byte, error)
 	if !bytes.Equal(raw, canonical) {
 		return "", nil, fmt.Errorf("invalid snapshot query control payload: noncanonical JSON")
 	}
-	sig, err := DecodeCanonicalRawURL("snapshot query control signature", parts[2])
+	sig, err := auth.DecodeCanonicalRawURL("snapshot query control signature", parts[2])
 	if err != nil {
 		return "", nil, err
 	}
@@ -156,7 +157,7 @@ func VerifySnapshotQueryControlSignature(token string, want SnapshotQueryControl
 	if field := SnapshotQueryControlBindingMismatch(p.SnapshotQueryControlBinding, want); field != "" {
 		return "", fmt.Errorf("snapshot query control token binding mismatch on %s", field)
 	}
-	account, err := RecoverAddress(Keccak256([]byte(input)), sig)
+	account, err := auth.RecoverAddress(auth.Keccak256([]byte(input)), sig)
 	if err != nil {
 		return "", fmt.Errorf("snapshot query control signature verification failed: %w", err)
 	}
@@ -167,10 +168,10 @@ func VerifySnapshotQueryControlSignature(token string, want SnapshotQueryControl
 }
 
 // ValidateSnapshotQueryControl adds the normal ingress freshness and allowlist
-// policies to pure verification. This never follows EthValidator.Enabled or
+// policies to pure verification. This never follows auth.EthValidator.Enabled or
 // AllowNoAuth: a reservation-control token is mandatory even while ordinary
 // query authentication is disabled.
-func (v *EthValidator) ValidateSnapshotQueryControl(token string, want SnapshotQueryControlBinding) (string, error) {
+func (v *Validator) ValidateSnapshotQueryControl(token string, want SnapshotQueryControlBinding) (string, error) {
 	account, err := VerifySnapshotQueryControlSignature(token, want)
 	if err != nil {
 		return "", err
@@ -179,10 +180,10 @@ func (v *EthValidator) ValidateSnapshotQueryControl(token string, want SnapshotQ
 	if err != nil {
 		return "", err
 	}
-	if err := snapshotQueryControlFreshness(p.Iat, time.Now().Unix(), v.MaxTokenAge); err != nil {
+	if err := snapshotQueryControlFreshness(p.Iat, time.Now().Unix(), v.eth.MaxTokenAge); err != nil {
 		return "", err
 	}
-	if len(v.AllowedAddresses) > 0 && !v.AllowedAddresses[account] {
+	if len(v.eth.AllowedAddresses) > 0 && !v.eth.AllowedAddresses[account] {
 		return "", fmt.Errorf("snapshot query control signer %s not in allowlist", account)
 	}
 	return account, nil
@@ -230,6 +231,6 @@ func SnapshotQueryControlBindingMismatch(got, want SnapshotQueryControlBinding) 
 }
 
 var (
-	_ SnapshotQueryControlSigner    = (*RelaySigner)(nil)
-	_ SnapshotQueryControlValidator = (*EthValidator)(nil)
+	_ SnapshotQueryControlSigner    = (*Signer)(nil)
+	_ SnapshotQueryControlValidator = (*Validator)(nil)
 )

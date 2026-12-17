@@ -36,18 +36,6 @@ type CompactSigner interface {
 	SignCompactJWS(payload any) (string, error)
 }
 
-// StatementSignerV2 signs storage-integrity statement tokens (agent side).
-type StatementSignerV2 interface {
-	Address() string
-	SignStatementV2(payload JWSStatementPayloadV2) (string, error)
-}
-
-// StatementValidatorV2 verifies storage-integrity statement tokens against
-// an envelope-derived expectation (ingress side).
-type StatementValidatorV2 interface {
-	ValidateStatementV2(token string, want JWSStatementPayloadV2) (string, error)
-}
-
 // Compile-time guards: *RelaySigner must satisfy Signer and CompactSigner.
 var (
 	_ Signer        = (*RelaySigner)(nil)
@@ -90,8 +78,6 @@ type IndexerSignerSet interface {
 
 // Compile-time guards.
 var (
-	_ PeerSigner           = (*RelaySigner)(nil)
-	_ PeerValidator        = (*EthValidator)(nil)
-	_ StatementSignerV2    = (*RelaySigner)(nil)
-	_ StatementValidatorV2 = (*EthValidator)(nil)
+	_ PeerSigner    = (*RelaySigner)(nil)
+	_ PeerValidator = (*EthValidator)(nil)
 )

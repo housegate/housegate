@@ -37,6 +37,7 @@ import (
 	"github.com/housegate/housegate/pkg/replay"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/rewriter"
+	"github.com/housegate/housegate/pkg/siauth"
 	"github.com/housegate/housegate/pkg/sitable"
 	"github.com/housegate/housegate/pkg/sqlmeta"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
@@ -2027,7 +2028,7 @@ func signedStorageIntegrityQuerySQL(t *testing.T, signer *auth.RelaySigner, sql 
 	state.ClientRevision = 54453
 	statementID := buildTestStatementID(signer, 1)
 	payload := []byte{byte(chproto.ClientDataCode), 1}
-	statementToken, err := signer.SignStatementV2(auth.JWSStatementPayloadV2{
+	statementToken, err := siauth.NewSigner(signer).SignStatementV2(siauth.JWSStatementPayloadV2{
 		NetworkID:      "testnet-v2",
 		StatementID:    statementID,
 		SQLHash:        replay.DigestString(sql),

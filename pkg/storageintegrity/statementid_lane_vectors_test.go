@@ -11,7 +11,7 @@ import (
 // grammar against the shared lane vectors: every accepted vector's signed flat
 // id parses to its structured fields and renders back byte-identically.
 func TestStatementIDGrammarMatchesTheLaneVectors(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "auth", "testdata", "statement_jws_v2_lanes.json"))
+	raw, err := os.ReadFile(filepath.Join("..", "siauth", "testdata", "statement_jws_v2_lanes.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

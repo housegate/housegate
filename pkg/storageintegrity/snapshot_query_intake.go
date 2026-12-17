@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/housegate/housegate/pkg/auth"
 	"github.com/housegate/housegate/pkg/replay"
+	"github.com/housegate/housegate/pkg/siauth"
 )
 
 // SnapshotQuerySubmitGate serializes a one-shot relay generation. It grants no
@@ -26,7 +26,7 @@ type QuerySequencer interface {
 // SnapshotQueryEnvelopeValidator verifies the original compact JWS against the
 // full recomputed envelope binding before any journal or sequencer side effect.
 type SnapshotQueryEnvelopeValidator interface {
-	ValidateStatementV3(string, auth.JWSStatementPayloadV3) (string, error)
+	ValidateStatementV3(string, siauth.JWSStatementPayloadV3) (string, error)
 }
 
 // SnapshotQueryIntentReconciler owns the C2 conditional fence/release action.
@@ -333,7 +333,7 @@ func validateSnapshotQueryEnvelope(ctx context.Context, validator SnapshotQueryE
 	if root != env.InputRoot {
 		return errors.New("storageintegrity: snapshot query input root mismatch")
 	}
-	_, err = validator.ValidateStatementV3(env.UserJWS, auth.JWSStatementPayloadV3{Purpose: auth.StatementPurposeV3, Binding: env.Input.Binding, InputRoot: root})
+	_, err = validator.ValidateStatementV3(env.UserJWS, siauth.JWSStatementPayloadV3{Purpose: siauth.StatementPurposeV3, Binding: env.Input.Binding, InputRoot: root})
 	if err != nil {
 		return fmt.Errorf("storageintegrity: validate snapshot query JWS: %w", err)
 	}
@@ -358,7 +358,7 @@ func validateSnapshotQueryEnvelopeHistorical(ctx context.Context, env replay.Sna
 	if env.UserJWS == "" {
 		return errors.New("storageintegrity: snapshot query original user JWS is required")
 	}
-	_, err = auth.VerifyStatementV3Signature(env.UserJWS, auth.JWSStatementPayloadV3{Purpose: auth.StatementPurposeV3, Binding: env.Input.Binding, InputRoot: root})
+	_, err = siauth.VerifyStatementV3Signature(env.UserJWS, siauth.JWSStatementPayloadV3{Purpose: siauth.StatementPurposeV3, Binding: env.Input.Binding, InputRoot: root})
 	if err != nil {
 		return fmt.Errorf("storageintegrity: verify historical snapshot query JWS: %w", err)
 	}

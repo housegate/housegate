@@ -13,6 +13,7 @@ import (
 	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/replay"
+	"github.com/housegate/housegate/pkg/siauth"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
 
@@ -25,12 +26,12 @@ const testKey = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 type fakeReservations struct {
 	grant Grant
-	got   auth.SnapshotQueryControlBinding
+	got   siauth.SnapshotQueryControlBinding
 	token string
 	calls int
 }
 
-func (f *fakeReservations) AcquireSnapshotQuery(_ context.Context, b auth.SnapshotQueryControlBinding, token string) (Grant, error) {
+func (f *fakeReservations) AcquireSnapshotQuery(_ context.Context, b siauth.SnapshotQueryControlBinding, token string) (Grant, error) {
 	f.calls++
 	f.got, f.token = b, token
 	return f.grant, nil
@@ -356,7 +357,7 @@ func newFixture(t *testing.T) *fixture {
 	// The base fixture catalog pins no tables, so the analyzer's complete read
 	// closure over it is explicitly empty.
 	f := &fixture{t: t, signer: signer, classifier: &fakeClassifier{candidate: Candidate{Recognized: true, LogicalDatabase: "logical"}}, reservations: &fakeReservations{grant: Grant{RequestID: r.StatementID, BlockSeq: 9, Reservation: r}}, catalog: &fakeCatalog{value: Catalog{ReadSet: replay.SnapshotReadSet{ReadSnapshot: pin}}}, analyzer: &fakeAnalyzer{value: Analysis{SQL: "INSERT INTO physical SELECT 1", TargetTableID: "target", SchemaHash: "schema-hash", RowIDProfileID: "row-profile", ClientRevision: 54470, ReadTableIDs: []string{}}}, sequence: &fakeSequence{id: r.StatementID}, journal: &fakeJournal{}}
-	f.p, err = New(Options{Classifier: f.classifier, Reservations: f.reservations, Catalog: f.catalog, Analyzer: f.analyzer, ControlSigner: signer, StatementSigner: signer, Sequence: f.sequence, Journal: f.journal, NetworkID: "net", KeeperShardID: 7, MaxControlBytes: 4096})
+	f.p, err = New(Options{Classifier: f.classifier, Reservations: f.reservations, Catalog: f.catalog, Analyzer: f.analyzer, ControlSigner: siauth.NewSigner(signer), StatementSigner: siauth.NewSigner(signer), Sequence: f.sequence, Journal: f.journal, NetworkID: "net", KeeperShardID: 7, MaxControlBytes: 4096})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,21 +402,21 @@ func TestPrepareBuildsDetachedSignedOperationAndForwardOrder(t *testing.T) {
 	if prepared.Query.ID != f.sequence.id || prepared.Query.Body != f.analyzer.value.SQL {
 		t.Fatalf("prepared=%#v", prepared.Query)
 	}
-	if f.reservations.got.StatementID != f.sequence.id || f.reservations.got.RequestID != f.sequence.id || f.reservations.got.Operation != auth.SnapshotQueryControlOperationAcquire {
+	if f.reservations.got.StatementID != f.sequence.id || f.reservations.got.RequestID != f.sequence.id || f.reservations.got.Operation != siauth.SnapshotQueryControlOperationAcquire {
 		t.Fatalf("control=%#v", f.reservations.got)
 	}
-	if _, err := auth.DecodeSnapshotQueryControlPayload(f.reservations.token); err != nil {
+	if _, err := siauth.DecodeSnapshotQueryControlPayload(f.reservations.token); err != nil {
 		t.Fatal(err)
 	}
 	token := setting(prepared.Query, auth.StatementTokenSettingKey)
-	payload, err := auth.DecodeStatementV3Payload(strings.Trim(token, "'"))
+	payload, err := siauth.DecodeStatementV3Payload(strings.Trim(token, "'"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if payload.InputRoot == "" || payload.Binding.ReadSetRoot == "" || payload.Binding.ReservationID != "reservation" || payload.Binding.FencingGeneration != 4 {
 		t.Fatalf("binding=%#v", payload.Binding)
 	}
-	if got, err := auth.VerifyStatementV3Signature(strings.Trim(token, "'"), auth.JWSStatementPayloadV3{Purpose: auth.StatementPurposeV3, Binding: payload.Binding, InputRoot: payload.InputRoot}); err != nil || got != f.signer.Address() {
+	if got, err := siauth.VerifyStatementV3Signature(strings.Trim(token, "'"), siauth.JWSStatementPayloadV3{Purpose: siauth.StatementPurposeV3, Binding: payload.Binding, InputRoot: payload.InputRoot}); err != nil || got != f.signer.Address() {
 		t.Fatalf("verify=%q %v", got, err)
 	}
 	if err := plan.PersistForwardIntent(context.Background(), prepared); err != nil {
@@ -1183,9 +1184,9 @@ type fakeSigner struct {
 	calls int
 }
 
-func (s *fakeSigner) SignStatementV3(p auth.JWSStatementPayloadV3) (string, error) {
+func (s *fakeSigner) SignStatementV3(p siauth.JWSStatementPayloadV3) (string, error) {
 	s.calls++
-	return s.RelaySigner.SignStatementV3(p)
+	return siauth.NewSigner(s.RelaySigner).SignStatementV3(p)
 }
 
 // newPreparedPlugin returns a plugin whose catalog serves the given pinned read

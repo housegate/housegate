@@ -13,6 +13,7 @@ import (
 	"github.com/housegate/housegate/pkg/auth"
 	"github.com/housegate/housegate/pkg/replay"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/siauth"
 )
 
 type snapshotQueryMemoryJournal struct {
@@ -60,11 +61,11 @@ type snapshotQueryFakeValidator struct {
 	reject bool
 }
 
-func (v snapshotQueryFakeValidator) ValidateStatementV3(_ string, want auth.JWSStatementPayloadV3) (string, error) {
+func (v snapshotQueryFakeValidator) ValidateStatementV3(_ string, want siauth.JWSStatementPayloadV3) (string, error) {
 	if v.events != nil {
 		*v.events = append(*v.events, "validate")
 	}
-	if want.Purpose != auth.StatementPurposeV3 {
+	if want.Purpose != siauth.StatementPurposeV3 {
 		return "", errors.New("missing snapshot query statement purpose")
 	}
 	if v.reject {
@@ -134,7 +135,7 @@ func newSnapshotQueryIntakeFixture(t *testing.T) (*SnapshotQueryIntake, replay.S
 		t.Fatal(err)
 	}
 	env.InputRoot = root
-	env.UserJWS, err = signer.SignStatementV3(auth.JWSStatementPayloadV3{Purpose: auth.StatementPurposeV3, Binding: env.Input.Binding, InputRoot: env.InputRoot})
+	env.UserJWS, err = siauth.NewSigner(signer).SignStatementV3(siauth.JWSStatementPayloadV3{Purpose: siauth.StatementPurposeV3, Binding: env.Input.Binding, InputRoot: env.InputRoot})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +254,7 @@ func TestSnapshotQueryIntakeRecoverAcceptsExpiredHistoricalJWS(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := snapshotQueryEnvelopeForAccount(t, signer.Address())
-	env.UserJWS, err = signer.SignStatementV3(auth.JWSStatementPayloadV3{Purpose: auth.StatementPurposeV3, Iat: 1, Binding: env.Input.Binding, InputRoot: env.InputRoot})
+	env.UserJWS, err = siauth.NewSigner(signer).SignStatementV3(siauth.JWSStatementPayloadV3{Purpose: siauth.StatementPurposeV3, Iat: 1, Binding: env.Input.Binding, InputRoot: env.InputRoot})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +267,7 @@ func TestSnapshotQueryIntakeRecoverAcceptsExpiredHistoricalJWS(t *testing.T) {
 	sequencer := &snapshotQueryFakeSequencer{events: &events, status: replay.SnapshotQueryStatus{Found: true, Accepted: snapshotQueryAcceptedResult(env)}}
 	// This validator would reject the old token for both freshness and policy;
 	// recovery intentionally uses only the pure historical verifier.
-	validator := auth.NewEthValidator([]string{"0x0000000000000000000000000000000000000001"}, time.Second, true, false, "", nil)
+	validator := siauth.NewValidator(auth.NewEthValidator([]string{"0x0000000000000000000000000000000000000001"}, time.Second, true, false, "", nil))
 	intake, err := NewSnapshotQueryIntake(SnapshotQueryIntakeOptions{Journal: journal, Sequencer: sequencer, Validator: validator, Reconciler: &snapshotQueryFakeReconciler{events: &events}})
 	if err != nil {
 		t.Fatal(err)
@@ -423,7 +424,7 @@ func TestSnapshotQueryIntakeUsesPurposeWithRealValidator(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := snapshotQueryEnvelopeForAccount(t, signer.Address())
-	env.UserJWS, err = signer.SignStatementV3(auth.JWSStatementPayloadV3{Purpose: auth.StatementPurposeV3, Binding: env.Input.Binding, InputRoot: env.InputRoot})
+	env.UserJWS, err = siauth.NewSigner(signer).SignStatementV3(siauth.JWSStatementPayloadV3{Purpose: siauth.StatementPurposeV3, Binding: env.Input.Binding, InputRoot: env.InputRoot})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -431,7 +432,7 @@ func TestSnapshotQueryIntakeUsesPurposeWithRealValidator(t *testing.T) {
 	journal := &snapshotQueryMemoryJournal{records: map[string]SnapshotQueryJournalRecord{}, events: &events}
 	sequencer := &snapshotQueryFakeSequencer{events: &events}
 	reconciler := &snapshotQueryFakeReconciler{events: &events}
-	validator := auth.NewEthValidator([]string{signer.Address()}, 0, true, false, "", nil)
+	validator := siauth.NewValidator(auth.NewEthValidator([]string{signer.Address()}, 0, true, false, "", nil))
 	intake, err := NewSnapshotQueryIntake(SnapshotQueryIntakeOptions{Journal: journal, Sequencer: sequencer, Validator: validator, Reconciler: reconciler})
 	if err != nil {
 		t.Fatal(err)
@@ -576,7 +577,7 @@ func TestSnapshotQueryIntakePhasePortPreparedCancelBeforeIntentIsDurableAndRecov
 	if err != nil {
 		t.Fatal(err)
 	}
-	env.UserJWS, err = signer.SignStatementV3(auth.JWSStatementPayloadV3{Purpose: auth.StatementPurposeV3, Binding: env.Input.Binding, InputRoot: env.InputRoot})
+	env.UserJWS, err = siauth.NewSigner(signer).SignStatementV3(siauth.JWSStatementPayloadV3{Purpose: siauth.StatementPurposeV3, Binding: env.Input.Binding, InputRoot: env.InputRoot})
 	if err != nil {
 		t.Fatal(err)
 	}

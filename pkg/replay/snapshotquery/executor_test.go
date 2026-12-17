@@ -5,7 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/housegate/housegate/pkg/auth"
+	"github.com/housegate/housegate/pkg/siauth"
 	"io"
 	"os"
 	"reflect"
@@ -506,7 +506,7 @@ func TestPrepareRejectsUncommittedOuterSchema(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				signer, err := auth.NewSnapshotSchemaCertificateSigner(strings.Repeat("b", 64))
+				signer, err := siauth.NewSnapshotSchemaCertificateSigner(strings.Repeat("b", 64))
 				if err != nil {
 					t.Fatal(err)
 				}

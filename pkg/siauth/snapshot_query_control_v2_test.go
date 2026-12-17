@@ -1,10 +1,12 @@
-package auth
+package siauth
 
 import (
 	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/housegate/housegate/pkg/auth"
 )
 
 func snapshotQueryControlV2Fixture(account string) SnapshotQueryControlBindingV2 {
@@ -15,12 +17,12 @@ func snapshotQueryControlV2Fixture(account string) SnapshotQueryControlBindingV2
 }
 
 func TestSnapshotQueryControlV2FixedCanonicalVector(t *testing.T) {
-	signer, err := NewRelaySigner(statementV2TestKey)
+	signer, err := auth.NewRelaySigner(statementV2TestKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	binding := snapshotQueryControlV2Fixture(signer.Address())
-	token, err := signer.signSnapshotQueryControlV2At(binding, 1789550000)
+	token, err := NewSigner(signer).signSnapshotQueryControlV2At(binding, 1789550000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +40,7 @@ func TestSnapshotQueryControlV2FixedCanonicalVector(t *testing.T) {
 	}
 	// The signature is deterministic (RFC 6979), so the same binding and iat
 	// always give the same token; the payload above is the pinned contract.
-	again, err := signer.signSnapshotQueryControlV2At(binding, 1789550000)
+	again, err := NewSigner(signer).signSnapshotQueryControlV2At(binding, 1789550000)
 	if err != nil || again != token {
 		t.Fatalf("re-signed token differs: %v", err)
 	}
@@ -53,9 +55,9 @@ func TestSnapshotQueryControlV2FixedCanonicalVector(t *testing.T) {
 }
 
 func TestSnapshotQueryControlV2BindsEveryField(t *testing.T) {
-	signer, _ := NewRelaySigner(statementV2TestKey)
+	signer, _ := auth.NewRelaySigner(statementV2TestKey)
 	binding := snapshotQueryControlV2Fixture(signer.Address())
-	token, err := signer.SignSnapshotQueryControlV2(binding)
+	token, err := NewSigner(signer).SignSnapshotQueryControlV2(binding)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +83,7 @@ func TestSnapshotQueryControlV2BindsEveryField(t *testing.T) {
 	}
 	bad := binding
 	bad.Operation = "submit"
-	badToken, err := signer.SignSnapshotQueryControlV2(bad)
+	badToken, err := NewSigner(signer).SignSnapshotQueryControlV2(bad)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,14 +96,14 @@ func TestSnapshotQueryControlV2BindsEveryField(t *testing.T) {
 // and the reverse, even when every shared field matches, so a sequencer that
 // accepts exactly one version per network cannot be handed the other.
 func TestSnapshotQueryControlVersionsNeverCross(t *testing.T) {
-	signer, _ := NewRelaySigner(statementV2TestKey)
+	signer, _ := auth.NewRelaySigner(statementV2TestKey)
 	v2 := snapshotQueryControlV2Fixture(signer.Address())
 	v1 := v2.SnapshotQueryControlBinding
-	v1Token, err := signer.SignSnapshotQueryControl(v1)
+	v1Token, err := NewSigner(signer).SignSnapshotQueryControl(v1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	v2Token, err := signer.SignSnapshotQueryControlV2(v2)
+	v2Token, err := NewSigner(signer).SignSnapshotQueryControlV2(v2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,34 +123,34 @@ func TestSnapshotQueryControlVersionsNeverCross(t *testing.T) {
 }
 
 func TestSnapshotQueryControlV2ValidatesFreshnessAndAllowlist(t *testing.T) {
-	signer, _ := NewRelaySigner(statementV2TestKey)
+	signer, _ := auth.NewRelaySigner(statementV2TestKey)
 	binding := snapshotQueryControlV2Fixture(signer.Address())
-	validator := NewEthValidator([]string{signer.Address()}, time.Minute, false, true, "", nil)
-	token, err := signer.SignSnapshotQueryControlV2(binding)
+	validator := NewValidator(auth.NewEthValidator([]string{signer.Address()}, time.Minute, false, true, "", nil))
+	token, err := NewSigner(signer).SignSnapshotQueryControlV2(binding)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if account, err := validator.ValidateSnapshotQueryControlV2(token, binding); err != nil || account != signer.Address() {
 		t.Fatalf("validate = %q, %v", account, err)
 	}
-	expired, err := signer.signSnapshotQueryControlV2At(binding, time.Now().Add(-2*time.Minute).Unix())
+	expired, err := NewSigner(signer).signSnapshotQueryControlV2At(binding, time.Now().Add(-2*time.Minute).Unix())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := validator.ValidateSnapshotQueryControlV2(expired, binding); err == nil || !strings.Contains(err.Error(), "expired") {
 		t.Fatalf("expired token accepted: %v", err)
 	}
-	other := NewEthValidator([]string{"0x0000000000000000000000000000000000000001"}, time.Minute, false, true, "", nil)
+	other := NewValidator(auth.NewEthValidator([]string{"0x0000000000000000000000000000000000000001"}, time.Minute, false, true, "", nil))
 	if _, err := other.ValidateSnapshotQueryControlV2(token, binding); err == nil || !strings.Contains(err.Error(), "allowlist") {
 		t.Fatalf("signer outside the allowlist accepted: %v", err)
 	}
 }
 
 func TestSnapshotQueryControlV2TreatsEmptyTargetAsExactValue(t *testing.T) {
-	signer, _ := NewRelaySigner(statementV2TestKey)
+	signer, _ := auth.NewRelaySigner(statementV2TestKey)
 	binding := snapshotQueryControlV2Fixture(signer.Address())
 	binding.TargetTableID = ""
-	token, err := signer.SignSnapshotQueryControlV2(binding)
+	token, err := NewSigner(signer).SignSnapshotQueryControlV2(binding)
 	if err != nil {
 		t.Fatal(err)
 	}

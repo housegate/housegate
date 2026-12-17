@@ -31,12 +31,12 @@ go_test(
     ],
     embed = [":chexec"],
     deps = [
-        "//pkg/auth",
         "//pkg/lthash",
         "//pkg/replay",
         "//pkg/replay/nativepayload",
         "//pkg/replay/payloadexec",
         "//pkg/replay/snapshotquery",
+        "//pkg/siauth",
         "@com_github_clickhouse_ch_go//proto",
         "@com_github_clickhouse_clickhouse_go_v2//:clickhouse-go",
         "@com_github_clickhouse_clickhouse_go_v2//lib/driver",

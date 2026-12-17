@@ -18,6 +18,7 @@ import (
 	"github.com/housegate/housegate/pkg/replay"
 	"github.com/housegate/housegate/pkg/replay/nativepayload"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/siauth"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
 
@@ -58,7 +59,7 @@ func inlineOptions(t *testing.T, ev ValuesEvaluator, declare bool) (Options, *Se
 		t.Fatal(err)
 	}
 	return Options{
-		Signer: signer, Schemas: ns, NetworkID: testNetworkID, Seq: seq, MaxPayloadBytes: 1 << 20, Evaluator: ev,
+		Signer: siauth.NewSigner(signer), Schemas: ns, NetworkID: testNetworkID, Seq: seq, MaxPayloadBytes: 1 << 20, Evaluator: ev,
 		InlineValues: InlineValuesOptions{Enabled: true, EvaluationTimeout: 5 * time.Second, MaxRows: 1000},
 	}, seq
 }
@@ -315,14 +316,14 @@ func TestPlugin_InlineValuesStrictHookHashesPlanPayload(t *testing.T) {
 		t.Fatal("no statement token was appended")
 	}
 	validator := auth.NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
-	want := auth.JWSStatementPayloadV2{
+	want := siauth.JWSStatementPayloadV2{
 		NetworkID: testNetworkID, StatementID: qctx.Query.ID, SQLHash: replay.DigestString(qctx.Query.Body),
 		SettingsHash: sicore.EmptySettingsHash, SchemaHash: payloadexec.TableSchemaHash(testNetworkID, testSchema()),
 		PayloadHash: replay.DigestBytes(plan.Payload()), PayloadLength: uint64(len(plan.Payload())),
 		PayloadFormat: sicore.PayloadEncodingClickHouseNativeData, ClientRevision: testRevision,
 		TargetTableID: "shop.orders", RowIDProfileID: payloadexec.RowIDProfileID, StatementKind: sicore.StatementKindCodeInsert,
 	}
-	if got, err := validator.ValidateStatementV2(token, want); err != nil || got != signer.Address() {
+	if got, err := siauth.NewValidator(validator).ValidateStatementV2(token, want); err != nil || got != signer.Address() {
 		t.Fatalf("token does not bind the plan payload: signer=%s err=%v", got, err)
 	}
 }

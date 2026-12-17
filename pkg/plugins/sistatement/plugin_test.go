@@ -19,6 +19,7 @@ import (
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/replay"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/siauth"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
 
@@ -106,7 +107,7 @@ func newTestPlugin(t *testing.T, ns *network.InMemoryNetworkState, stateDir stri
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = seq.Close() })
-	p, err := New(Options{Signer: signer, Schemas: ns, NetworkID: testNetworkID, KeeperShardID: 0, Seq: seq, MaxPayloadBytes: 1 << 20})
+	p, err := New(Options{Signer: siauth.NewSigner(signer), Schemas: ns, NetworkID: testNetworkID, KeeperShardID: 0, Seq: seq, MaxPayloadBytes: 1 << 20})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -185,7 +186,7 @@ func TestPlugin_HappyPathSignsStatementTokenAfterPayload(t *testing.T) {
 		t.Fatal("SQL_x_statement_token missing")
 	}
 	validator := auth.NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
-	want := auth.JWSStatementPayloadV2{
+	want := siauth.JWSStatementPayloadV2{
 		NetworkID:      testNetworkID,
 		KeeperShardID:  0,
 		StatementID:    qctx.Query.ID,
@@ -200,7 +201,7 @@ func TestPlugin_HappyPathSignsStatementTokenAfterPayload(t *testing.T) {
 		RowIDProfileID: payloadexec.RowIDProfileID,
 		StatementKind:  sicore.StatementKindCodeInsert,
 	}
-	if got, err := validator.ValidateStatementV2(token, want); err != nil || got != signer.Address() {
+	if got, err := siauth.NewValidator(validator).ValidateStatementV2(token, want); err != nil || got != signer.Address() {
 		t.Fatalf("token does not bind the envelope: got=%s err=%v", got, err)
 	}
 	// After signing the per-session state is released; the next INSERT gets seq 2.
@@ -572,7 +573,7 @@ func TestPlugin_OversizedPayloadAndAbortAndClose(t *testing.T) {
 	declareSchema(t, ns, testSchema())
 	signer, _ := auth.NewRelaySigner(testKey)
 	seq, _ := OpenSeqCounter(t.TempDir(), signer.Address())
-	p, err := New(Options{Signer: signer, Schemas: ns, NetworkID: testNetworkID, Seq: seq, MaxPayloadBytes: 16})
+	p, err := New(Options{Signer: siauth.NewSigner(signer), Schemas: ns, NetworkID: testNetworkID, Seq: seq, MaxPayloadBytes: 16})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -655,7 +656,7 @@ func TestPlugin_SequenceDirectoryDurabilityFailureDoesNotAdmitOrSign(t *testing.
 				t.Fatal(err)
 			}
 			seq.openDir = tc.openDir
-			p, err := New(Options{Signer: signer, Schemas: ns, NetworkID: testNetworkID, Seq: seq, MaxPayloadBytes: 1 << 20})
+			p, err := New(Options{Signer: siauth.NewSigner(signer), Schemas: ns, NetworkID: testNetworkID, Seq: seq, MaxPayloadBytes: 1 << 20})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -705,7 +706,7 @@ func TestPlugin_SignsInsertKind(t *testing.T) {
 	if token == "" {
 		t.Fatal("SQL_x_statement_token missing")
 	}
-	payload, err := auth.DecodeStatementV2Payload(token)
+	payload, err := siauth.DecodeStatementV2Payload(token)
 	if err != nil {
 		t.Fatalf("DecodeStatementV2Payload: %v", err)
 	}

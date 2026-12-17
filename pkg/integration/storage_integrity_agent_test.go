@@ -22,6 +22,7 @@ import (
 	"github.com/housegate/housegate/pkg/replay"
 	"github.com/housegate/housegate/pkg/replay/nativepayload"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/siauth"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 	pb "github.com/housegate/rewriter-proto/gen/pb"
 )
@@ -259,7 +260,7 @@ func TestStorageIntegrity_AgentSignsEnvelopeV2EndToEnd(t *testing.T) {
 	// The stored bytes are the signed bytes: recompute the expectation from the
 	// stored payload and validate the sequenced token against it.
 	validator := auth.NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
-	want := auth.JWSStatementPayloadV2{
+	want := siauth.JWSStatementPayloadV2{
 		NetworkID:      networkID,
 		StatementID:    adm.StatementID,
 		SQLHash:        replay.DigestString(adm.SQL),
@@ -273,7 +274,7 @@ func TestStorageIntegrity_AgentSignsEnvelopeV2EndToEnd(t *testing.T) {
 		RowIDProfileID: payloadexec.RowIDProfileID,
 		StatementKind:  sicore.StatementKindCodeInsert,
 	}
-	if got, err := validator.ValidateStatementV2(adm.UserJWS, want); err != nil || got != signer.Address() {
+	if got, err := siauth.NewValidator(validator).ValidateStatementV2(adm.UserJWS, want); err != nil || got != signer.Address() {
 		t.Fatalf("stored bytes do not match the signed envelope: signer=%s err=%v", got, err)
 	}
 	if adm.SchemaHash != payloadexec.TableSchemaHash(networkID, siAgentSchema()) {

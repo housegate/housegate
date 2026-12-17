@@ -28,6 +28,7 @@ import (
 	"github.com/housegate/housegate/pkg/replay/nativepayload"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/rewriter"
+	"github.com/housegate/housegate/pkg/siauth"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 	pb "github.com/housegate/rewriter-proto/gen/pb"
 )
@@ -174,14 +175,14 @@ func verifyInlineSignature(t *testing.T, networkID string, schema payloadexec.Ta
 		t.Fatal(err)
 	}
 	validator := auth.NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
-	want := auth.JWSStatementPayloadV2{
+	want := siauth.JWSStatementPayloadV2{
 		NetworkID: networkID, StatementID: adm.StatementID, SQLHash: replay.DigestString(adm.SQL),
 		SettingsHash: sicore.EmptySettingsHash, SchemaHash: payloadexec.TableSchemaHash(networkID, schema),
 		PayloadHash: replay.DigestBytes(adm.Payload.Bytes), PayloadLength: uint64(len(adm.Payload.Bytes)),
 		PayloadFormat: sicore.PayloadEncodingClickHouseNativeData, ClientRevision: uint32(adm.Payload.Revision),
 		TargetTableID: schema.TableID, RowIDProfileID: payloadexec.RowIDProfileID, StatementKind: sicore.StatementKindCodeInsert,
 	}
-	if got, err := validator.ValidateStatementV2(adm.UserJWS, want); err != nil || got != signer.Address() {
+	if got, err := siauth.NewValidator(validator).ValidateStatementV2(adm.UserJWS, want); err != nil || got != signer.Address() {
 		t.Fatalf("admitted exact SQL/payload signature: signer=%s err=%v", got, err)
 	}
 	if adm.Payload.SHA256 != "sha256:"+strings.TrimPrefix(want.PayloadHash, "0x") || adm.Payload.Length != want.PayloadLength {

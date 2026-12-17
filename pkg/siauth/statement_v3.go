@@ -1,4 +1,4 @@
-package auth
+package siauth
 
 import (
 	"bytes"
@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/housegate/housegate/pkg/auth"
 	"github.com/housegate/housegate/pkg/replay"
 )
 
@@ -28,12 +29,12 @@ type JWSStatementPayloadV3 struct {
 // v2, it forces the lane purpose and supplies the current time for a zero Iat.
 // Callers must validate the complete input and derive Binding and InputRoot
 // before signing: the payload alone contains neither SQL nor the read set.
-func (s *RelaySigner) SignStatementV3(p JWSStatementPayloadV3) (string, error) {
+func (s *Signer) SignStatementV3(p JWSStatementPayloadV3) (string, error) {
 	p.Purpose = StatementPurposeV3
 	if p.Iat == 0 {
 		p.Iat = time.Now().Unix()
 	}
-	return s.SignCompactJWS(p)
+	return s.compact.SignCompactJWS(p)
 }
 
 // DecodeStatementV3Payload checks the canonical compact serialization, including
@@ -51,14 +52,14 @@ func decodeStatementV3(token string) (JWSStatementPayloadV3, string, []byte, err
 	if len(parts) != 3 {
 		return p, "", nil, fmt.Errorf("invalid statement v3 JWS format: expected 3 parts")
 	}
-	header, err := DecodeCanonicalRawURL("statement v3 header", parts[0])
+	header, err := auth.DecodeCanonicalRawURL("statement v3 header", parts[0])
 	if err != nil {
 		return p, "", nil, err
 	}
-	if string(header) != CanonicalJWSProtectedHeader {
-		return p, "", nil, fmt.Errorf("invalid statement v3 protected header: must be exact canonical %s", CanonicalJWSProtectedHeader)
+	if string(header) != auth.CanonicalJWSProtectedHeader {
+		return p, "", nil, fmt.Errorf("invalid statement v3 protected header: must be exact canonical %s", auth.CanonicalJWSProtectedHeader)
 	}
-	raw, err := DecodeCanonicalRawURL("statement v3 payload", parts[1])
+	raw, err := auth.DecodeCanonicalRawURL("statement v3 payload", parts[1])
 	if err != nil {
 		return p, "", nil, err
 	}
@@ -76,12 +77,12 @@ func decodeStatementV3(token string) (JWSStatementPayloadV3, string, []byte, err
 	if !bytes.Equal(raw, canonical) {
 		return JWSStatementPayloadV3{}, "", nil, fmt.Errorf("invalid statement v3 payload: noncanonical JSON")
 	}
-	sig, err := DecodeCanonicalRawURL("statement v3 signature", parts[2])
+	sig, err := auth.DecodeCanonicalRawURL("statement v3 signature", parts[2])
 	if err != nil {
 		return JWSStatementPayloadV3{}, "", nil, err
 	}
 	// V=27/28 and low-S are the single v3 encoding of a recoverable signature.
-	// Do not narrow RecoverAddress: legacy lanes also accept V=0/1.
+	// Do not narrow auth.RecoverAddress: legacy lanes also accept V=0/1.
 	if len(sig) != 65 || (sig[64] != 27 && sig[64] != 28) {
 		return JWSStatementPayloadV3{}, "", nil, fmt.Errorf("invalid statement v3 signature: expected 65 bytes with V=27/28")
 	}
@@ -121,7 +122,7 @@ func verifyStatementV3(token string, want JWSStatementPayloadV3) (string, JWSSta
 	case p.Binding.StatementKind != replay.SnapshotQueryStatementKind:
 		return "", p, fmt.Errorf("invalid statement v3 statement_kind")
 	}
-	account, err := RecoverAddress(Keccak256([]byte(input)), sig)
+	account, err := auth.RecoverAddress(auth.Keccak256([]byte(input)), sig)
 	if err != nil {
 		return "", p, fmt.Errorf("statement v3 signature verification failed: %w", err)
 	}
@@ -135,15 +136,15 @@ func verifyStatementV3(token string, want JWSStatementPayloadV3) (string, JWSSta
 // existing address allowlist policy to pure verification. Enabled/AllowNoAuth
 // do not bypass signed statements, matching ValidateStatementV2. Profile/ACL
 // authorization and reservation equality remain separate caller duties.
-func (v *EthValidator) ValidateStatementV3(token string, want JWSStatementPayloadV3) (string, error) {
+func (v *Validator) ValidateStatementV3(token string, want JWSStatementPayloadV3) (string, error) {
 	account, p, err := verifyStatementV3(token, want)
 	if err != nil {
 		return "", err
 	}
-	if err := statementV3Freshness(p.Iat, time.Now().Unix(), v.MaxTokenAge); err != nil {
+	if err := statementV3Freshness(p.Iat, time.Now().Unix(), v.eth.MaxTokenAge); err != nil {
 		return "", err
 	}
-	if len(v.AllowedAddresses) > 0 && !v.AllowedAddresses[account] {
+	if len(v.eth.AllowedAddresses) > 0 && !v.eth.AllowedAddresses[account] {
 		return "", fmt.Errorf("statement v3 signer %s not in allowlist", account)
 	}
 	return account, nil

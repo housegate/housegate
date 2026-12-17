@@ -1,4 +1,4 @@
-package auth
+package siauth
 
 import (
 	"bytes"
@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/housegate/housegate/pkg/auth"
 )
 
 const SnapshotSchemaCertificatePurposeV1 = "housegate-snapshot-query-schema-v1"
@@ -23,17 +24,17 @@ type SnapshotSchemaCertificatePayloadV1 struct {
 }
 
 // SnapshotSchemaCertificateSigner is an explicitly constructed schema-key
-// credential. Keeping it distinct from RelaySigner prevents a caller from
+// credential. Keeping it distinct from auth.RelaySigner prevents a caller from
 // silently treating a relay, user, source or generic publisher key as the
 // schema authority.
 type SnapshotSchemaCertificateSigner struct {
-	compact *RelaySigner
+	compact auth.CompactSigner
 }
 
 // NewSnapshotSchemaCertificateSigner constructs only the explicit schema-key
 // credential; callers must supply its separately configured private key.
 func NewSnapshotSchemaCertificateSigner(privateKeyHex string) (*SnapshotSchemaCertificateSigner, error) {
-	signer, err := NewRelaySigner(privateKeyHex)
+	signer, err := auth.NewRelaySigner(privateKeyHex)
 	if err != nil {
 		return nil, fmt.Errorf("invalid snapshot schema authority private key: %w", err)
 	}
@@ -70,14 +71,14 @@ func decodeSnapshotSchemaCertificateV1(token string) (SnapshotSchemaCertificateP
 	if len(parts) != 3 {
 		return payload, "", nil, fmt.Errorf("invalid snapshot schema certificate JWS format: expected 3 parts")
 	}
-	header, err := DecodeCanonicalRawURL("snapshot schema certificate header", parts[0])
+	header, err := auth.DecodeCanonicalRawURL("snapshot schema certificate header", parts[0])
 	if err != nil {
 		return payload, "", nil, err
 	}
-	if string(header) != CanonicalJWSProtectedHeader {
-		return payload, "", nil, fmt.Errorf("invalid snapshot schema certificate protected header: must be exact canonical %s", CanonicalJWSProtectedHeader)
+	if string(header) != auth.CanonicalJWSProtectedHeader {
+		return payload, "", nil, fmt.Errorf("invalid snapshot schema certificate protected header: must be exact canonical %s", auth.CanonicalJWSProtectedHeader)
 	}
-	raw, err := DecodeCanonicalRawURL("snapshot schema certificate payload", parts[1])
+	raw, err := auth.DecodeCanonicalRawURL("snapshot schema certificate payload", parts[1])
 	if err != nil {
 		return payload, "", nil, err
 	}
@@ -97,7 +98,7 @@ func decodeSnapshotSchemaCertificateV1(token string) (SnapshotSchemaCertificateP
 	if !validSnapshotSchemaDigest(payload.ArtifactDigest) {
 		return SnapshotSchemaCertificatePayloadV1{}, "", nil, fmt.Errorf("invalid snapshot schema certificate artifact_digest")
 	}
-	signature, err := DecodeCanonicalRawURL("snapshot schema certificate signature", parts[2])
+	signature, err := auth.DecodeCanonicalRawURL("snapshot schema certificate signature", parts[2])
 	if err != nil {
 		return SnapshotSchemaCertificatePayloadV1{}, "", nil, err
 	}
@@ -125,7 +126,7 @@ func VerifySnapshotSchemaCertificateV1(token, artifactDigest string) (string, er
 	if payload.ArtifactDigest != artifactDigest {
 		return "", fmt.Errorf("snapshot schema certificate artifact_digest mismatch")
 	}
-	address, err := RecoverAddress(Keccak256([]byte(signingInput)), signature)
+	address, err := auth.RecoverAddress(auth.Keccak256([]byte(signingInput)), signature)
 	if err != nil {
 		return "", fmt.Errorf("recover snapshot schema certificate signer: %w", err)
 	}
