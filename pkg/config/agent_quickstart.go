@@ -137,5 +137,8 @@ func (q AgentQuickstart) validate() error {
 	if _, ok := q.Presets[q.Network]; ok {
 		return nil
 	}
+	if len(q.Presets) == 0 {
+		return fmt.Errorf("unknown -network %q: this program knows no network; set -state instead", q.Network)
+	}
 	return fmt.Errorf("unknown -network %q (known: %s)", q.Network, strings.Join(slices.Sorted(maps.Keys(q.Presets)), ", "))
 }

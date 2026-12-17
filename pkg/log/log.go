@@ -348,7 +348,7 @@ func GetLevel() slog.Level { return defaultLevel.Level() }
 
 // DefaultLevelVar exposes the *slog.LevelVar that backs SetLevel/GetLevel,
 // for callers that build their own handler and want to share level state
-// with the package default — e.g. the binary's console handler in cmd.
+// with the package default — e.g. the binary's console handler in pkg/cli.
 func DefaultLevelVar() *slog.LevelVar { return defaultLevel }
 
 // ParseLevel parses a level string (case-insensitive). Accepts the standard

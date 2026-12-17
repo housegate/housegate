@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"context"
@@ -10,20 +10,19 @@ import (
 )
 
 // fetchSubcommand dispatches "fetch-rewriter-lib". Mirrors
-// secretSubcommand's (handled, exit) contract so main can run it before
-// flag.Parse without touching proxy flags.
-func fetchSubcommand() (handled bool, exit int) {
-	if len(os.Args) < 2 || os.Args[1] != "fetch-rewriter-lib" {
+// secretSubcommand's parameters and its (handled, exit) contract.
+func fetchSubcommand(name string, args []string) (handled bool, exit int) {
+	if len(args) < 1 || args[0] != "fetch-rewriter-lib" {
 		return false, 0
 	}
-	return true, runFetchRewriterLib(os.Args[2:])
+	return true, runFetchRewriterLib(name, args[1:])
 }
 
 // runFetchRewriterLib downloads the FFI library for a release tag and
 // prints the resulting path on stdout (logs go to stderr), so shells can
 // do: POLYGLOT_SQL_FFI_PATH=$(housegate fetch-rewriter-lib). Without --tag
 // it fetches ffifetch.DefaultRelease, the release this binary is built for.
-func runFetchRewriterLib(args []string) int {
+func runFetchRewriterLib(name string, args []string) int {
 	fs := flag.NewFlagSet("fetch-rewriter-lib", flag.ContinueOnError)
 	tag := fs.String("tag", ffifetch.DefaultRelease, "rewriter-go release tag")
 	dest := fs.String("dest", "", "directory for libpolyglot_sql_ffi.<ext> (default: user cache, keyed by tag)")
@@ -34,7 +33,7 @@ func runFetchRewriterLib(args []string) int {
 		return 2
 	}
 	if *tag == "" {
-		fmt.Fprintln(os.Stderr, "usage: housegate fetch-rewriter-lib [--tag vX.Y.Z] [--dest dir] [--sha256 hex] [--require-checksum=true] [--base-url url]")
+		fmt.Fprintln(os.Stderr, "usage: "+name+" fetch-rewriter-lib [--tag vX.Y.Z] [--dest dir] [--sha256 hex] [--require-checksum=true] [--base-url url]")
 		return 2
 	}
 	path, err := ffifetch.Fetch(context.Background(), ffifetch.Options{

@@ -78,9 +78,9 @@ type Config struct {
 	// handler — this field only governs the default Logger.
 	LogLevel string `json:"log_level"                yaml:"log_level"`
 
-	// LogFile redirects cmd/housegate's own log output (housegate code +
-	// any transitive deps that honour the -log-file flag) to the
-	// given path. Empty = stderr. ANSI color is disabled when writing to
+	// LogFile redirects cmd/housegate's own log output to the given
+	// path, unless HOUSEGATE_LOG_FILE names another one.
+	// Empty = stderr. ANSI color is disabled when writing to
 	// a file. Operators should manage rotation externally (logrotate /
 	// copy-truncate); the file is opened O_APPEND|O_CREATE. Like
 	// LogLevel, this only governs the cmd binary's default Logger —

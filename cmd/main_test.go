@@ -3,34 +3,20 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
+	"flag"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/housegate/housegate/pkg/cli"
 	"github.com/housegate/housegate/pkg/config"
 	"github.com/housegate/housegate/pkg/siconfig"
 )
-
-func TestValidateStandaloneRuntimeConfigRejectsStorageIntegrityIngress(t *testing.T) {
-	cfg := config.Default()
-	siconfig.Update(&cfg, func(si *siconfig.StorageIntegrityConfig) { si.Ingress.Enabled = true })
-
-	err := validateStandaloneRuntimeConfig(&cfg)
-	if err == nil {
-		t.Fatal("validateStandaloneRuntimeConfig returned nil, want storage-integrity ingress rejection")
-	}
-	if !strings.Contains(err.Error(), "standalone") {
-		t.Fatalf("error = %q, want standalone context", err)
-	}
-	if !strings.Contains(err.Error(), "simodule.Options.AdmissionConsumer") {
-		t.Fatalf("error = %q, want consumer requirement", err)
-	}
-}
 
 // TestMain runs the program itself when a test started this binary for that.
 func TestMain(m *testing.M) {
@@ -92,63 +78,55 @@ func TestMain_BringsStorageIntegrity(t *testing.T) {
 	}
 }
 
-func TestValidateStandaloneRuntimeConfigAllowsDisabledStorageIntegrityIngress(t *testing.T) {
-	cfg := config.Default()
-	siconfig.Update(&cfg, func(si *siconfig.StorageIntegrityConfig) { si.Ingress.Enabled = false })
+// recorder is an extension that keeps the configuration and ends the program.
+type recorder struct{ cfg *config.Config }
 
-	if err := validateStandaloneRuntimeConfig(&cfg); err != nil {
-		t.Fatalf("validateStandaloneRuntimeConfig returned %v, want nil", err)
+var errRecorded = errors.New("the configuration is recorded")
+
+func (*recorder) RegisterFlags(*flag.FlagSet) {}
+func (*recorder) Quickstart(map[string]bool) config.QuickstartExtension {
+	return nil
+}
+func (r *recorder) ValidateStandalone(cfg *config.Config) error {
+	r.cfg = cfg
+	return errRecorded
+}
+
+// An agent that gets only a key joins the default network and signs.
+func TestDefaultApp_QuickstartUnchanged(t *testing.T) {
+	for _, entry := range os.Environ() {
+		if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "HOUSEGATE_") {
+			t.Setenv(name, "")
+		}
+	}
+	r := &recorder{}
+	app := app()
+	app.Extensions = append(app.Extensions, r)
+	key := strings.Repeat("a", 64)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := cli.Run(ctx, app, []string{"-agent-key", key}); !errors.Is(err, errRecorded) {
+		t.Fatalf("Run = %v, want the refusal of the recorder", err)
+	}
+
+	if state := r.cfg.NetworkState; state.Source != "https://devnet2-network.sentio.xyz" || !state.EndpointTLSEnabled() ||
+		state.EndpointVerify != "signer" || state.EndpointChainID != 7892301 {
+		t.Errorf("network_state = %+v", state)
+	}
+	if r.cfg.Listen != "127.0.0.1:9000" || r.cfg.Agent.PrivateKeyHex != key || r.cfg.Mode() != config.ModeAgent {
+		t.Errorf("listen %q, agent %+v", r.cfg.Listen, r.cfg.Agent)
+	}
+	if !siconfig.Of(r.cfg).Agent.Enabled {
+		t.Error("storage_integrity.agent.enabled = false")
 	}
 }
 
-// The agent-UX values resolve flag over env; an env var counts only when
-// set, and a config file read by config.LoadFile is passed through (spec
-// 2026-10-09 §6.4, plan decision P5).
-func TestAgentQuickstartInputs(t *testing.T) {
-	env := map[string]string{
-		"HOUSEGATE_NETWORK":          "devnet2",
-		"HOUSEGATE_SI":               "on",
-		"HOUSEGATE_SI_STATE_DIR":     "/env/state",
-		"HOUSEGATE_SI_LANES":         "off",
-		"HOUSEGATE_SI_READ_MODE":     "safe",
-		"HOUSEGATE_SI_INLINE_VALUES": "off",
-	}
-	getenv := func(k string) string { return env[k] }
-	flags := agentQuickstartFlags{
-		network: "flag-net", si: "auto", siStateDir: "/flag/state",
-		siLanes: "auto", siReadMode: "unsafe_latest", siInlineValues: "on",
-	}
-
-	// check adds the networks, which do not depend on the operator.
-	check := func(name string, got config.AgentQuickstart, gotSI siconfig.Quickstart, want config.AgentQuickstart, wantSI siconfig.Quickstart) {
-		t.Helper()
-		want.Presets, want.DefaultNetwork = siconfig.SentioNetworkPresets(), "devnet2"
-		if !reflect.DeepEqual(got, want) || gotSI != wantSI {
-			t.Fatalf("%s:\n got %+v %+v\nwant %+v %+v", name, got, gotSI, want, wantSI)
+// A package that registers flags on flag.CommandLine adds nothing to a program
+// of pkg/cli. This finds such a package among the dependencies of the program.
+func TestNoFlagsOutsideTheFlagSet(t *testing.T) {
+	flag.VisitAll(func(f *flag.Flag) {
+		if !strings.HasPrefix(f.Name, "test.") {
+			t.Errorf("a dependency registers -%s on flag.CommandLine, which cli.Main does not parse", f.Name)
 		}
-	}
-
-	fromEnv, siFromEnv := agentQuickstartInputs("agent.yaml", map[string]bool{}, flags, getenv)
-	check("env only", fromEnv, siFromEnv,
-		config.AgentQuickstart{ConfigFileLoaded: true, ConfigFile: "agent.yaml", Network: "devnet2"},
-		siconfig.Quickstart{SI: "on", SIStateDir: "/env/state", SILanes: "off", SIReadMode: "safe", SIInlineValues: "off"})
-
-	explicit := map[string]bool{
-		"network": true, "si": true, "si-state-dir": true,
-		"si-lanes": true, "si-read-mode": true, "si-inline-values": true,
-		"agent": true, "listen": true,
-	}
-	fromFlags, siFromFlags := agentQuickstartInputs("", explicit, flags, getenv)
-	check("flags win", fromFlags, siFromFlags,
-		config.AgentQuickstart{AgentModeSet: true, ListenSet: true, Network: "flag-net"},
-		siconfig.Quickstart{SI: "auto", SIStateDir: "/flag/state", SILanes: "auto", SIReadMode: "unsafe_latest", SIInlineValues: "on"})
-
-	none, siNone := agentQuickstartInputs("", map[string]bool{}, flags, func(string) string { return "" })
-	check("nothing given", none, siNone, config.AgentQuickstart{}, siconfig.Quickstart{})
-
-	env = map[string]string{"HOUSEGATE_AGENT": "false", "HOUSEGATE_LISTEN": ":9100"}
-	modeEnv, _ := agentQuickstartInputs("", map[string]bool{}, flags, getenv)
-	if !modeEnv.AgentModeSet || !modeEnv.ListenSet {
-		t.Fatalf("HOUSEGATE_AGENT / HOUSEGATE_LISTEN must count as given: %+v", modeEnv)
-	}
+	})
 }

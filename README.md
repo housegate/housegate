@@ -19,6 +19,7 @@ A lightweight ClickHouse native TCP protocol proxy. Sits transparently between c
     - [1.2 Agent Mode](#12-agent-mode)
     - [1.3 Router-Only Server](#13-router-only-server)
   - [2. Library Mode](#2-library-mode)
+  - [3. Your Own Distribution](#3-your-own-distribution)
 - **Part 3 — How Multi-Proxy Routing Works**
   - [Topology overview](#topology-overview)
   - [Two listeners per server (external / internal)](#two-listeners-per-server-external--internal)
@@ -110,7 +111,7 @@ HOUSEGATE_AGE_IDENTITY_FILE=~/.housegate.age \
 | `streaming_buf_size` | int | No | `131072` | Streaming protocol parser bufio size (bytes) |
 | `validate_checksum` | bool | No | `false` | Validate CityHash128 checksums on compressed Data blocks |
 | `log_level` | string | No | `info` | Default level for housegate's own log output. Accepts `debug`/`info`/`warn`/`error`/`fatal` (case-insensitive) and slog's offset syntax (`DEBUG+1`). CLI override: `-log-level`; env: `HOUSEGATE_LOG_LEVEL`. |
-| `log_file` | string | No | `` (stderr) | Redirect housegate's own log output to this file (`O_APPEND \| O_CREATE`, ANSI off). Rotation is external (`logrotate`). CLI override: `-log-file`; env: `HOUSEGATE_LOG_FILE`. |
+| `log_file` | string | No | `` (stderr) | Redirect housegate's own log output to this file (`O_APPEND \| O_CREATE`, ANSI off). Rotation is external (`logrotate`). Env: `HOUSEGATE_LOG_FILE`, which wins over this key. |
 
 ### `replication_proxy` — Optional Replication-Plane Forwarding
 
@@ -711,6 +712,63 @@ Use cases that benefit from library mode:
 - Hosts with a non-static indexer id (registered on-chain at runtime) — wire `GetIndexerId` to the registry.
 
 See the design spec at `2026-04-26-cmd-library-mode-design` (internal design doc) for lifecycle and ownership details.
+
+## 3. Your Own Distribution
+
+`pkg/cli` is the whole command line of the standalone binary: flags, environment variables, config file, subcommands, log output, metrics server and signals. A `main` package in your own repository can build a housegate with other modules, flags, agent networks and version text. `cmd/housegate` itself is only such a `main` package.
+
+```go
+package main
+
+import (
+	"errors"
+	"flag"
+	"os"
+
+	"github.com/housegate/housegate"
+	"github.com/housegate/housegate/pkg/cli"
+	"github.com/housegate/housegate/pkg/config"
+	"github.com/housegate/housegate/pkg/simodule"
+	"github.com/housegate/housegate/pkg/version"
+)
+
+func main() {
+	os.Exit(cli.Main(cli.App{
+		Name:       "my-housegate",
+		Modules:    []housegate.Module{simodule.New(simodule.Options{})},
+		Extensions: []cli.Extension{&simodule.CLI{}, &ownerFlag{}},
+		Presets: map[string]config.AgentNetworkPreset{
+			"mynet": {Source: "https://network.example.com", EndpointTLS: true},
+		},
+		DefaultNetwork: "mynet",
+		Version:        func() string { return "my-housegate 1.2.0 (" + version.Info() + ")" },
+	}))
+}
+
+// ownerFlag adds -require-owner.
+type ownerFlag struct{ required bool }
+
+func (f *ownerFlag) RegisterFlags(fs *flag.FlagSet) {
+	fs.BoolVar(&f.required, "require-owner", false, "refuse an agent without an owner")
+}
+
+func (f *ownerFlag) Quickstart(explicit map[string]bool) config.QuickstartExtension {
+	return nil // the flag changes no agent option
+}
+
+func (f *ownerFlag) ValidateStandalone(cfg *config.Config) error {
+	if f.required && cfg.Mode() == config.ModeAgent && cfg.Agent.Owner == "" {
+		return errors.New("-require-owner: agent.owner is not set")
+	}
+	return nil
+}
+```
+
+An `Extension` adds flags, can set options of an agent from them (`Quickstart`), and can refuse a configuration that the program cannot run (`ValidateStandalone`). `&simodule.CLI{}` is the one with the `-si` flags. Leave out the module together with its extension for a housegate without storage integrity. Flags that another package registers on the global `flag.CommandLine` are not parsed; an extension registers those that you want.
+
+`cli.Main` returns the exit code: 0 after a normal end, 2 for arguments that cannot be parsed, 1 for every other error. Tests can call `cli.Run(ctx, app, args)`, which returns the error instead. It reads the environment of the process and changes the default logger, so run one at a time. A module that needs the value of a flag shares a pointer with the extension: `App.Modules` is built before the flags are parsed, and the module's `BeginServer` or `BeginAgent` runs after that.
+
+**`cmd/housegate-core`** is housegate without storage integrity: no module, no `-si` flags and no `-network` preset. It refuses a config file that has a `storage_integrity` or `lthash` section, and a `HOUSEGATE_SI*` environment variable. It proves that the core packages build and run on their own; releases and images contain `cmd/housegate` only. Build it with `bazel build //cmd/housegate-core`.
 
 ---
 

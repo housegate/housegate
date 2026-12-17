@@ -19,6 +19,7 @@
     - [1.2 Agent 模式](#12-agent-模式)
     - [1.3 Router-Only Server（路由型 Server）](#13-router-only-server路由型-server)
   - [2. Library 模式](#2-library-模式)
+  - [3. 自己的发行版](#3-自己的发行版)
 - **Part 3 — 多 Proxy 路由原理**
   - [拓扑总览](#拓扑总览)
   - [Server 的双监听端口（external / internal）](#server-的双监听端口external--internal)
@@ -110,7 +111,7 @@ HOUSEGATE_AGE_IDENTITY_FILE=~/.housegate.age \
 | `streaming_buf_size` | int | 否 | `131072` | 流式协议解析器 bufio 大小（字节） |
 | `validate_checksum` | bool | 否 | `false` | 校验压缩 Data 块的 CityHash128 校验和 |
 | `log_level` | string | 否 | `info` | housegate 自身日志的默认 level。接受 `debug`/`info`/`warn`/`error`/`fatal`（大小写不敏感）以及 slog 的偏移语法（`DEBUG+1`）。CLI 覆盖：`-log-level`；环境变量：`HOUSEGATE_LOG_LEVEL`。 |
-| `log_file` | string | 否 | `` (stderr) | 将 housegate 自身日志重定向到该文件（`O_APPEND \| O_CREATE`，关闭 ANSI 颜色）。轮转交给外部工具（`logrotate`）。CLI 覆盖：`-log-file`；环境变量：`HOUSEGATE_LOG_FILE`。 |
+| `log_file` | string | 否 | `` (stderr) | 将 housegate 自身日志重定向到该文件（`O_APPEND \| O_CREATE`，关闭 ANSI 颜色）。轮转交给外部工具（`logrotate`）。环境变量：`HOUSEGATE_LOG_FILE`，优先于此配置项。 |
 
 ### 顶层 — 跨切面凭证
 
@@ -590,6 +591,63 @@ tables := siconfig.Of(&cfg).Tables
 - indexer id 不是静态的（运行时链上注册）— 把 `GetIndexerId` 接到 registry 上。
 
 生命周期与所有权细节见 `2026-04-26-cmd-library-mode-design` (internal design doc)。
+
+## 3. 自己的发行版
+
+`pkg/cli` 是 standalone 二进制的完整命令行：flag、环境变量、配置文件、子命令、日志输出、metrics server 和信号处理。你可以在自己的仓库里写一个 `main` 包，构建带有其他模块、flag、agent 网络和版本文本的 housegate。`cmd/housegate` 本身就是这样一个 `main` 包。
+
+```go
+package main
+
+import (
+	"errors"
+	"flag"
+	"os"
+
+	"github.com/housegate/housegate"
+	"github.com/housegate/housegate/pkg/cli"
+	"github.com/housegate/housegate/pkg/config"
+	"github.com/housegate/housegate/pkg/simodule"
+	"github.com/housegate/housegate/pkg/version"
+)
+
+func main() {
+	os.Exit(cli.Main(cli.App{
+		Name:       "my-housegate",
+		Modules:    []housegate.Module{simodule.New(simodule.Options{})},
+		Extensions: []cli.Extension{&simodule.CLI{}, &ownerFlag{}},
+		Presets: map[string]config.AgentNetworkPreset{
+			"mynet": {Source: "https://network.example.com", EndpointTLS: true},
+		},
+		DefaultNetwork: "mynet",
+		Version:        func() string { return "my-housegate 1.2.0 (" + version.Info() + ")" },
+	}))
+}
+
+// ownerFlag adds -require-owner.
+type ownerFlag struct{ required bool }
+
+func (f *ownerFlag) RegisterFlags(fs *flag.FlagSet) {
+	fs.BoolVar(&f.required, "require-owner", false, "refuse an agent without an owner")
+}
+
+func (f *ownerFlag) Quickstart(explicit map[string]bool) config.QuickstartExtension {
+	return nil // the flag changes no agent option
+}
+
+func (f *ownerFlag) ValidateStandalone(cfg *config.Config) error {
+	if f.required && cfg.Mode() == config.ModeAgent && cfg.Agent.Owner == "" {
+		return errors.New("-require-owner: agent.owner is not set")
+	}
+	return nil
+}
+```
+
+`Extension` 可以增加 flag，用它们设置 agent 的选项（`Quickstart`），并拒绝该程序无法运行的配置（`ValidateStandalone`）。`&simodule.CLI{}` 提供 `-si` 系列 flag。如果不需要 storage integrity，把模块和它的 extension 一起去掉。其他包注册在全局 `flag.CommandLine` 上的 flag 不会被解析；需要的 flag 由 extension 注册。
+
+`cli.Main` 返回退出码：正常结束为 0，参数无法解析为 2，其他错误为 1。测试可以调用 `cli.Run(ctx, app, args)`，它会返回 error。它读取进程的环境变量并修改默认 logger，所以一次只能运行一个。如果模块需要某个 flag 的值，让它和 extension 共用一个指针：`App.Modules` 在解析 flag 之前构造，而模块的 `BeginServer` 或 `BeginAgent` 在解析之后运行。
+
+**`cmd/housegate-core`** 是不带 storage integrity 的 housegate：没有模块，没有 `-si` 系列 flag，也没有 `-network` 预设。配置文件包含 `storage_integrity` 或 `lthash` 段，或设置了 `HOUSEGATE_SI*` 环境变量时，它拒绝启动。它用来证明 core 包可以独立构建和运行；release 和镜像只包含 `cmd/housegate`。构建命令：`bazel build //cmd/housegate-core`。
 
 ---
 

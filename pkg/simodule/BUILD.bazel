@@ -3,6 +3,7 @@ load("@rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "simodule",
     srcs = [
+        "cli.go",
         "module.go",
         "storage_integrity_backpressure.go",
         "storage_integrity_ingress.go",
@@ -52,6 +53,7 @@ go_test(
         "build_inline_values_test.go",
         "build_test.go",
         "chain_order_test.go",
+        "cli_test.go",
         "manifest_test.go",
         "metrics_names_test.go",
         "module_test.go",
@@ -74,6 +76,7 @@ go_test(
         "//pkg/auth",
         "//pkg/chproto",
         "//pkg/chsession",
+        "//pkg/cli",
         "//pkg/cluster",
         "//pkg/config",
         "//pkg/log",
