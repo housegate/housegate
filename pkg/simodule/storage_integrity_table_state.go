@@ -11,6 +11,7 @@ import (
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/schemaregistry"
+	"github.com/housegate/housegate/pkg/siconfig"
 	"github.com/housegate/housegate/pkg/sitable"
 )
 
@@ -26,8 +27,8 @@ func resolveStorageIntegrityTableState(cfg *config.Config, opts Options, reg reg
 	if opts.ReplicaReads != nil && injected == nil {
 		return nil, nil, errors.New("simodule.Options.ReplicaReads requires simodule.Options.TableState")
 	}
-	hasTables := len(cfg.StorageIntegrity.Tables) > 0
-	if !cfg.StorageIntegrity.IsEnabled() {
+	hasTables := len(siconfig.Of(cfg).Tables) > 0
+	if !siconfig.Of(cfg).IsEnabled() {
 		if injected != nil {
 			return nil, nil, errors.New("simodule.Options.TableState requires storage_integrity.enabled: true")
 		}
@@ -45,7 +46,7 @@ func resolveStorageIntegrityTableState(cfg *config.Config, opts Options, reg reg
 	if err != nil {
 		return nil, nil, err
 	}
-	static := sitable.NewStatic(cfg.StorageIntegrity.Tables, schemas, cfg.StorageIntegrity.Ingress.NetworkID)
+	static := sitable.NewStatic(siconfig.Of(cfg).Tables, schemas, siconfig.Of(cfg).Ingress.NetworkID)
 	return static, static, nil
 }
 
@@ -68,16 +69,16 @@ func staticStorageIntegritySchemas(cfg *config.Config, opts Options, reg registr
 		}
 		return out, nil
 	}
-	if !cfg.StorageIntegrity.Ingress.Enabled {
+	if !siconfig.Of(cfg).Ingress.Enabled {
 		return out, nil
 	}
 	source, err := resolveTableSchemas(opts.TableSchemas, reg, "storage_integrity.ingress")
 	if err != nil {
 		return nil, err
 	}
-	loader := schemaregistry.NewNetworkStateLoader(source, cfg.StorageIntegrity.Ingress.NetworkID)
-	for _, id := range cfg.StorageIntegrity.Tables {
-		db, table, _ := config.SplitStorageIntegrityTableID(id)
+	loader := schemaregistry.NewNetworkStateLoader(source, siconfig.Of(cfg).Ingress.NetworkID)
+	for _, id := range siconfig.Of(cfg).Tables {
+		db, table, _ := siconfig.SplitStorageIntegrityTableID(id)
 		ctx, cancel := context.WithTimeout(context.Background(), staticSchemaLoadTimeout)
 		schemas, err := loader.Load(ctx, []schemaregistry.TableRef{{
 			TableID: id, Database: db, Table: table, LogicalDatabase: db, LogicalTable: table,

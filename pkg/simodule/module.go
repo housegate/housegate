@@ -36,6 +36,7 @@ import (
 	"github.com/housegate/housegate/pkg/reservedns"
 	"github.com/housegate/housegate/pkg/rewriter"
 	"github.com/housegate/housegate/pkg/siauth"
+	"github.com/housegate/housegate/pkg/siconfig"
 	"github.com/housegate/housegate/pkg/sinetwork"
 	"github.com/housegate/housegate/pkg/sirewrite"
 	"github.com/housegate/housegate/pkg/sitable"
@@ -228,7 +229,7 @@ func (s *storageIntegrityServer) Contribute() (module.ServerContribution, error)
 				"physical_database", physical)
 		}
 	}
-	if cfg.LtHash.Enabled {
+	if siconfig.LtHashOf(cfg).Enabled {
 		out.Plugins = append(out.Plugins, plugin.Registration{
 			Name:   "lthash",
 			Plugin: lthashplugin.New(lthashplugin.DefaultRegistry),
@@ -254,7 +255,7 @@ func (s *storageIntegrityServer) Contribute() (module.ServerContribution, error)
 		out.Plugins = append(out.Plugins, plugin.Registration{Name: "sitablestate", Plugin: gate, Events: events})
 		log.Infow("storage-integrity table-state gate enabled", "table_state", storageIntegrityTableStateLabel(s.static))
 	}
-	if cfg.StorageIntegrity.Ingress.Enabled {
+	if siconfig.Of(cfg).Ingress.Enabled {
 		if err := s.contributeIngress(&out); err != nil {
 			// The caller gets no Teardown with an error.
 			s.runtime.Close()
@@ -278,18 +279,18 @@ func (s *storageIntegrityServer) contributeIngress(out *module.ServerContributio
 		return errors.New("storage_integrity.ingress requires a registry that implements WriterAccess (contract isDatabaseWriter)")
 	}
 	admissionConsumer := opts.AdmissionConsumer
-	if cfg.StorageIntegrity.Runtime.Enabled {
+	if siconfig.Of(cfg).Runtime.Enabled {
 		if admissionConsumer != nil {
 			return fmt.Errorf("storage_integrity.runtime.enabled cannot be combined with simodule.Options.AdmissionConsumer")
 		}
-		consumer, guard, err := buildStorageIntegrityRuntimeConsumer(cfg.StorageIntegrity.Runtime, s.state, s.static, opts.Runtime)
+		consumer, guard, err := buildStorageIntegrityRuntimeConsumer(siconfig.Of(cfg).Runtime, s.state, s.static, opts.Runtime)
 		if err != nil {
 			return err
 		}
 		if opts.WriteMeter != nil {
 			consumer.SetWriteMeter(opts.WriteMeter)
 		}
-		consumer.SetAccountBudgetRetryAfter(cfg.StorageIntegrity.Ingress.AccountBudgetRetryAfter.Duration)
+		consumer.SetAccountBudgetRetryAfter(siconfig.Of(cfg).Ingress.AccountBudgetRetryAfter.Duration)
 		admissionConsumer = consumer
 		s.runtime = consumer
 		out.Teardown = consumer.Close
@@ -304,7 +305,7 @@ func (s *storageIntegrityServer) contributeIngress(out *module.ServerContributio
 	if admissionConsumer == nil {
 		return fmt.Errorf("storage_integrity.ingress admission consumer is required when enabled")
 	}
-	ingressCfg := cfg.StorageIntegrity.Ingress
+	ingressCfg := siconfig.Of(cfg).Ingress
 	// With storage integrity enabled the ingress reads each query's
 	// snapshot; the declared-schema loader serves only the disabled case,
 	// where a rewriter marks the table SI on its own.
@@ -378,7 +379,7 @@ func (s *storageIntegrityServer) contributeIngress(out *module.ServerContributio
 		"max_token_age", ingressCfg.MaxTokenAge.Duration,
 		"request_timeout", ingressCfg.RequestTimeout.Duration,
 		"max_payload_bytes", ingressCfg.MaxPayloadBytes,
-		"runtime_enabled", cfg.StorageIntegrity.Runtime.Enabled,
+		"runtime_enabled", siconfig.Of(cfg).Runtime.Enabled,
 		"client_lanes_port", opts.ClientLanes != nil,
 		"account_quota_mode", accountQuota.Mode(),
 	)
@@ -403,7 +404,7 @@ func grantsReadOnlyDatabases(replicaCopies bool) []string {
 // agent directly gets the identical startup refusal.
 func (m *storageIntegrityModule) BeginAgent(env module.AgentEnv) (module.AgentModule, error) {
 	cfg := env.Config
-	if prereq := errors.Join(cfg.StorageIntegrity.Agent.InlineValuesPrerequisiteErrors(cfg.Materialize.Enabled)...); prereq != nil {
+	if prereq := errors.Join(siconfig.Of(cfg).Agent.InlineValuesPrerequisiteErrors(cfg.Materialize.Enabled)...); prereq != nil {
 		return nil, prereq
 	}
 	return &storageIntegrityAgent{cfg: cfg, opts: m.opts, newEvaluator: m.newEvaluator}, nil
@@ -434,7 +435,7 @@ func (a *storageIntegrityAgent) Contribute(env module.AgentChainEnv) (module.Age
 	}
 	// Read-mode injection is independent of the SI statement lane (F20): it
 	// only adds the owned setting to SELECT/WITH statements that lack one.
-	if mode := cfg.StorageIntegrity.Agent.ReadMode; mode != "" {
+	if mode := siconfig.Of(cfg).Agent.ReadMode; mode != "" {
 		out.Plugins = append(out.Plugins, plugin.Registration{
 			Name:   "si_read_mode",
 			Plugin: &sistatement.ReadModeInjector{Mode: mode},
@@ -442,7 +443,7 @@ func (a *storageIntegrityAgent) Contribute(env module.AgentChainEnv) (module.Age
 		})
 		log.Infow("agent read mode injected on SELECTs", "read_mode", mode)
 	}
-	if cfg.StorageIntegrity.Agent.Enabled {
+	if siconfig.Of(cfg).Agent.Enabled {
 		if err := a.contributeStatements(env, &out); err != nil {
 			return refuse(err)
 		}
@@ -493,7 +494,7 @@ func (a *storageIntegrityAgent) contributeStatements(env module.AgentChainEnv, o
 		// Until the plugin owns it.
 		seqClose = siOpts.Seq.Close
 	}
-	inlineCfg := cfg.StorageIntegrity.Agent.InlineValues
+	inlineCfg := siconfig.Of(cfg).Agent.InlineValues
 	inlineEnabled := inlineCfg.Enabled && !env.MaterializerDegraded
 	var evaluator sistatement.ValuesEvaluator
 	if inlineEnabled {
@@ -542,14 +543,14 @@ func (a *storageIntegrityAgent) contributeStatements(env module.AgentChainEnv, o
 		"agent": {plugin.EventQueryInputCompleteStrict},
 	}
 	log.Infow("storage_integrity agent statement plugin enabled",
-		"network_id", cfg.StorageIntegrity.Agent.NetworkID,
+		"network_id", siconfig.Of(cfg).Agent.NetworkID,
 		"discovery", siOpts.Discovery != nil,
 		"state_dir", stateLabel,
-		"lanes", agentLanesLabel(cfg.StorageIntegrity.Agent.Lanes),
+		"lanes", agentLanesLabel(siconfig.Of(cfg).Agent.Lanes),
 		"max_inflight_per_lane", siOpts.MaxInflightPerLane,
 		"writer_precheck", siOpts.WriterPrecheck,
 		"upstream_switch", siOpts.Hosting != nil && !siOpts.PinnedUpstream,
-		"max_payload_bytes", cfg.StorageIntegrity.Agent.MaxPayloadBytes)
+		"max_payload_bytes", siconfig.Of(cfg).Agent.MaxPayloadBytes)
 	return nil
 }
 
@@ -579,7 +580,7 @@ func newUpstreamValuesEvaluator(dial func(context.Context, string) (net.Conn, er
 // nil when the host injects the declared schemas; discovery and the switch
 // then stay off. The caller sets Signer, Evaluator and Observer.
 func agentStatementOptions(cfg *config.Config, opts Options, env module.AgentChainEnv, reg registry.Registry, signerAddress string) (sistatement.Options, string, error) {
-	agentCfg := cfg.StorageIntegrity.Agent
+	agentCfg := siconfig.Of(cfg).Agent
 	statuses, fromRegistry, err := resolveAgentTableStatuses(opts.TableSchemas, reg)
 	if err != nil {
 		return sistatement.Options{}, "", err
@@ -702,7 +703,7 @@ func agentSeqOpener(stateDir, signer string, lanes sistatement.LaneMode, default
 		if err := validNetworkDirName(networkID); err != nil {
 			return "", err
 		}
-		return config.AgentSIStateDir(base, networkID, signer), nil
+		return siconfig.AgentSIStateDir(base, networkID, signer), nil
 	}
 	return nil, func(networkID string) (*sistatement.SeqCounter, error) {
 		dir, err := siDir(networkID)
@@ -746,8 +747,8 @@ func storageIntegrityRewriterOptions(cfg *config.Config, rs sirewrite.ReadState,
 	return rewriter.StorageIntegrityOptions{
 		Enabled:           state != nil,
 		Args:              sirewrite.NewArgsSource(sirewrite.ArgsOptions{Enabled: state != nil, TableState: state, ReadState: rs}),
-		DefaultReadMode:   rewriter.ReadMode(cfg.StorageIntegrity.Read.DefaultMode),
-		InsertLaneEnabled: cfg.StorageIntegrity.Ingress.Enabled,
+		DefaultReadMode:   rewriter.ReadMode(siconfig.Of(cfg).Read.DefaultMode),
+		InsertLaneEnabled: siconfig.Of(cfg).Ingress.Enabled,
 	}
 }
 
@@ -763,7 +764,7 @@ func storageIntegrityRewriterOptions(cfg *config.Config, rs sirewrite.ReadState,
 // guard, so network isolation of the internal port remains the corresponding
 // control.
 func storageIntegrityInternalListenWarning(cfg *config.Config) string {
-	if !cfg.StorageIntegrity.IsEnabled() {
+	if !siconfig.Of(cfg).IsEnabled() {
 		return ""
 	}
 	var warnings []string

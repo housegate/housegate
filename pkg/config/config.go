@@ -5,7 +5,8 @@
 // file composes them into a single root Config and adds top-level
 // fields (proxy lifecycle, cross-cutting credentials, dispatch
 // switches). Adding a new plugin therefore costs one import and one
-// field here — the type itself stays next to the plugin code.
+// field here — the type itself stays next to the plugin code. The types
+// of storage_integrity and lthash belong to a module; see Section.
 //
 // Redis is per-plugin: any section that needs Redis has its own
 // RedisAddr field, and RedisDefaultAddr at the top level is the
@@ -147,8 +148,14 @@ type Config struct {
 	IndexingUsage       indexingusage.Config     `json:"indexing_usage"    yaml:"indexing_usage"`
 	ConcurrencyLimit    concurrency.Config       `json:"concurrency_limit" yaml:"concurrency_limit"`
 	State               sessionstate.Config      `json:"state"             yaml:"state"`
-	LtHash              LtHashConfig             `json:"lthash"            yaml:"lthash"`
-	StorageIntegrity    StorageIntegrityConfig   `json:"storage_integrity" yaml:"storage_integrity"`
+
+	// --- Sections whose types belong to the storage-integrity module ---
+	//
+	// pkg/siconfig reads and changes them. A binary that does not link it
+	// refuses a configuration that has one of them.
+
+	LtHash           Section[lthashKey]           `json:"lthash"            yaml:"lthash"`
+	StorageIntegrity Section[storageIntegrityKey] `json:"storage_integrity" yaml:"storage_integrity"`
 
 	// --- Plumbing sections owned by pkg/config ---
 
@@ -159,14 +166,6 @@ type Config struct {
 	// Observability owns the metrics Collector + pprof config. Read by
 	// buildServer to construct the pkg/metrics Collector; no plugin owns it.
 	Observability ObservabilityConfig `json:"observability" yaml:"observability"`
-}
-
-// LtHashConfig enables the MVP wire-side LtHash commitment pipeline (yaml
-// `lthash`). pkg/config owns the section so that it does not import the
-// plugin, which is a storage-integrity package; the storage-integrity module
-// reads Enabled and registers the plugin.
-type LtHashConfig struct {
-	Enabled bool `json:"enabled" yaml:"enabled"`
 }
 
 // LoggingConfig controls what the proxy writes to operator logs. Owned
@@ -389,6 +388,9 @@ func (c *Config) Validate() error {
 		if err := c.StorageIntegrity.validateAgent(c); err != nil {
 			errs = append(errs, err)
 		}
+		if err := c.LtHash.validateAgent(c); err != nil {
+			errs = append(errs, err)
+		}
 	case ModeServer:
 		// NetworkState is needed both for cross-shard rewriter routing
 		// (when shard/upstream is set) and for router-only fallback
@@ -451,7 +453,10 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("internal_listen: invalid host:port %q: %w", c.InternalListen, err))
 		}
 	}
-	if err := c.StorageIntegrity.validate(c.Mode()); err != nil {
+	if err := c.StorageIntegrity.validate(c); err != nil {
+		errs = append(errs, err)
+	}
+	if err := c.LtHash.validate(c); err != nil {
 		errs = append(errs, err)
 	}
 	if err := c.ReplicationProxy.validate(*c, c.Mode()); err != nil {
@@ -504,7 +509,7 @@ func (c *Config) Validate() error {
 
 	// Spec 2026-09-26 T8: storage integrity fails closed on every rewriter
 	// outage; the transport fail-open switch cannot weaken that.
-	if c.Rewriter.FailOpenOnUnavailable && c.StorageIntegrity.IsEnabled() {
+	if c.Rewriter.FailOpenOnUnavailable && c.StorageIntegrityEnabled() {
 		errs = append(errs, errors.New("rewriter.fail_open_on_unavailable cannot be combined with storage_integrity.enabled"))
 	}
 
@@ -542,7 +547,7 @@ func (c *Config) validateRewriterAuto() []error {
 		errs = append(errs, fmt.Errorf(`rewriter.engine "auto" requires rewriter.native_library_release %q (the release this binary's native binding is built against), got %q`,
 			ffifetch.DefaultRelease, rw.NativeLibraryRelease))
 	}
-	if c.StorageIntegrity.IsEnabled() {
+	if c.StorageIntegrityEnabled() {
 		errs = append(errs, errors.New(`rewriter.engine "auto" cannot be combined with storage_integrity.enabled until the grpc and native engines answer identically; pin rewriter.engine to "grpc" or "native"`))
 	}
 	return errs
@@ -630,7 +635,8 @@ func Default() Config {
 			Timeout:  Duration{Duration: 60 * time.Second},
 			FailOpen: true,
 		},
-		StorageIntegrity: defaultStorageIntegrityConfig(),
+		LtHash:           Section[lthashKey]{defaults: true},
+		StorageIntegrity: Section[storageIntegrityKey]{defaults: true},
 
 		// Plumbing sections
 		Logging: LoggingConfig{

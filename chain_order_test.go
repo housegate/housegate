@@ -265,12 +265,12 @@ func buildAgentChain(t *testing.T, change func(*config.Config)) *plugin.PluginCh
 	ignoreHostConfig(t)
 	cfg := minimalAgentConfig(t)
 	cfg.Materialize.Enabled = true
-	cfg.StorageIntegrity.Agent.ReadMode = "safe"
+	setReadMode(cfg, "safe")
 	if change != nil {
 		change(cfg)
 	}
 	m := &stubModule{name: "storage-integrity"}
-	if cfg.StorageIntegrity.Agent.ReadMode != "" {
+	if cfg.StorageIntegrity.Value().(siSection).ReadMode != "" {
 		m.agent.Plugins = stubPlugins("si_read_mode")
 	}
 	bs, err := buildAgentWithMaterializerBuilder(
@@ -309,14 +309,15 @@ func TestAgentChainOrder_StorageIntegrityOff(t *testing.T) {
 		{name: "materialization and read mode"},
 		{name: "read mode only, with the other mode",
 			change: func(c *config.Config) {
-				c.Materialize.Enabled, c.StorageIntegrity.Agent.ReadMode = false, "unsafe_latest"
+				c.Materialize.Enabled = false
+				setReadMode(c, "unsafe_latest")
 			},
 			absent: map[string][]string{"query": {"materialize"}}},
 		{name: "materialization only",
-			change: func(c *config.Config) { c.StorageIntegrity.Agent.ReadMode = "" },
+			change: func(c *config.Config) { setReadMode(c, "") },
 			absent: map[string][]string{"query": {"si_read_mode"}}},
 		{name: "signer only",
-			change: func(c *config.Config) { c.Materialize.Enabled, c.StorageIntegrity.Agent.ReadMode = false, "" },
+			change: func(c *config.Config) { c.Materialize.Enabled = false; setReadMode(c, "") },
 			absent: map[string][]string{"query": {"materialize", "si_read_mode"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

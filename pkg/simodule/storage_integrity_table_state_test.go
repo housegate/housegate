@@ -20,6 +20,7 @@ import (
 	"github.com/housegate/housegate/pkg/plugins/storageintegrity"
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/rewriter"
+	"github.com/housegate/housegate/pkg/siconfig"
 	"github.com/housegate/housegate/pkg/sinetwork"
 	"github.com/housegate/housegate/pkg/sitable"
 	"github.com/housegate/housegate/pkg/sitable/querysnapshot"
@@ -48,8 +49,10 @@ func TestResolveStorageIntegrityTableState(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := minimalServerCfg(t)
-			cfg.StorageIntegrity.Enabled = tc.enabled
-			cfg.StorageIntegrity.Tables = tc.tables
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+				si.Enabled = tc.enabled
+				si.Tables = tc.tables
+			})
 			state, static, err := resolveStorageIntegrityTableState(cfg, Options{TableState: tc.injected}, network.NewInMemoryNetworkState())
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
@@ -82,7 +85,7 @@ func TestResolveStorageIntegrityTableState(t *testing.T) {
 // runtime's authoritative startup schemas when the host supplies them.
 func TestStaticSchemasPreferTheRuntimeSet(t *testing.T) {
 	cfg := minimalServerCfg(t)
-	cfg.StorageIntegrity.Tables = []string{"net1.events"}
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Tables = []string{"net1.events"} })
 	opts := Options{Runtime: StorageIntegrityRuntimeOptions{TableSchemas: bpSchemas()}}
 	_, static, err := resolveStorageIntegrityTableState(cfg, opts, network.NewInMemoryNetworkState())
 	if err != nil {
@@ -99,7 +102,7 @@ func TestStaticSchemasPreferTheRuntimeSet(t *testing.T) {
 // fail-closed rewrite plugin over that state and the reserved-name guard.
 func TestBuildServer_InjectedTableStateEnablesTheSurface(t *testing.T) {
 	cfg := minimalServerCfg(t)
-	cfg.StorageIntegrity.Enabled = boolPtr(true)
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Enabled = boolPtr(true) })
 	fake := sitable.NewFake(sitable.Pending)
 	bs, err := build(housegate.Options{
 		Config:       cfg,
@@ -138,10 +141,12 @@ func TestBuildServer_InjectedTableStateEnablesTheSurface(t *testing.T) {
 // runs after rewrite and before the SI ingress and commitgate.
 func TestBuildServer_TableStateGateWiring(t *testing.T) {
 	cfg := minimalServerCfg(t)
-	cfg.StorageIntegrity.Enabled = boolPtr(true)
-	cfg.StorageIntegrity.Ingress.Enabled = true
-	cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
-	cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+		si.Enabled = boolPtr(true)
+		si.Ingress.Enabled = true
+		si.Ingress.NetworkID = "testnet-v2"
+		si.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
+	})
 	fake := sitable.NewFake(sitable.Pending)
 	bs, err := build(housegate.Options{
 		Config:       cfg,
@@ -215,10 +220,12 @@ func newWriterRegistryOnly() writerRegistryOnly {
 // disabled ingress still does.
 func TestBuildServer_EnabledIngressNeedsNoDeclaredSchemaSource(t *testing.T) {
 	cfg := minimalServerCfg(t)
-	cfg.StorageIntegrity.Enabled = boolPtr(true)
-	cfg.StorageIntegrity.Ingress.Enabled = true
-	cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
-	cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+		si.Enabled = boolPtr(true)
+		si.Ingress.Enabled = true
+		si.Ingress.NetworkID = "testnet-v2"
+		si.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
+	})
 	bs, err := build(housegate.Options{
 		Config:       cfg,
 		NetworkState: newWriterRegistryOnly(),
@@ -232,7 +239,7 @@ func TestBuildServer_EnabledIngressNeedsNoDeclaredSchemaSource(t *testing.T) {
 	}
 	bs.teardown()
 
-	cfg.StorageIntegrity.Enabled = nil
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Enabled = nil })
 	_, err = build(housegate.Options{
 		Config:       cfg,
 		NetworkState: newWriterRegistryOnly(),
@@ -248,10 +255,12 @@ func TestBuildServer_EnabledIngressNeedsNoDeclaredSchemaSource(t *testing.T) {
 // the NetworkState offers one, and requires every query's snapshot.
 func TestBuildServer_EnabledIngressRequiresSnapshotAndIgnoresDeclaredSchemas(t *testing.T) {
 	cfg := minimalServerCfg(t)
-	cfg.StorageIntegrity.Enabled = boolPtr(true)
-	cfg.StorageIntegrity.Ingress.Enabled = true
-	cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
-	cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+		si.Enabled = boolPtr(true)
+		si.Ingress.Enabled = true
+		si.Ingress.NetworkID = "testnet-v2"
+		si.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
+	})
 	ns := network.NewInMemoryNetworkState()
 	var _ sinetwork.TableSchemas = inMemorySchemas(ns) // the declared source is available
 	bs, err := build(housegate.Options{
@@ -289,9 +298,11 @@ func TestBuildServer_EnabledIngressRequiresSnapshotAndIgnoresDeclaredSchemas(t *
 // set; a single table missing its declaration only warns.
 func TestStaticIngressRequiresADeclaredSchemaSource(t *testing.T) {
 	cfg := minimalServerCfg(t)
-	cfg.StorageIntegrity.Tables = []string{"db1.t"}
-	cfg.StorageIntegrity.Ingress.Enabled = true
-	cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+		si.Tables = []string{"db1.t"}
+		si.Ingress.Enabled = true
+		si.Ingress.NetworkID = "testnet-v2"
+	})
 
 	_, _, err := resolveStorageIntegrityTableState(cfg, Options{}, registryOnly{network.NewInMemoryNetworkState()})
 	if err == nil || !strings.Contains(err.Error(), "implements sinetwork.TableSchemas") {
@@ -306,7 +317,7 @@ func TestStaticIngressRequiresADeclaredSchemaSource(t *testing.T) {
 		t.Fatalf("an undeclared table must stay schema-less, got %+v", table)
 	}
 
-	cfg.StorageIntegrity.Ingress.Enabled = false
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Ingress.Enabled = false })
 	if _, _, err := resolveStorageIntegrityTableState(cfg, Options{}, registryOnly{network.NewInMemoryNetworkState()}); err != nil {
 		t.Fatalf("without the ingress no declared-schema source is needed: %v", err)
 	}
@@ -317,10 +328,12 @@ func TestStaticIngressRequiresADeclaredSchemaSource(t *testing.T) {
 // INSERT later.
 func TestBuildServer_StaticIngressWithoutDeclaredSchemasFailsFast(t *testing.T) {
 	cfg := minimalServerCfg(t)
-	cfg.StorageIntegrity.Tables = []string{"db1.t"}
-	cfg.StorageIntegrity.Ingress.Enabled = true
-	cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
-	cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+		si.Tables = []string{"db1.t"}
+		si.Ingress.Enabled = true
+		si.Ingress.NetworkID = "testnet-v2"
+		si.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
+	})
 	bs, err := build(housegate.Options{
 		Config:       cfg,
 		NetworkState: registryOnly{network.NewInMemoryNetworkState()},
@@ -350,10 +363,12 @@ func TestBuildServer_ThreadsTheClientLanesPortToTheIngress(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := minimalServerCfg(t)
-			cfg.StorageIntegrity.Enabled = boolPtr(true)
-			cfg.StorageIntegrity.Ingress.Enabled = true
-			cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
-			cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+				si.Enabled = boolPtr(true)
+				si.Ingress.Enabled = true
+				si.Ingress.NetworkID = "testnet-v2"
+				si.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
+			})
 			bs, err := build(housegate.Options{
 				Config:       cfg,
 				NetworkState: network.NewInMemoryNetworkState(),
@@ -389,7 +404,7 @@ func TestBuildServer_ThreadsTheClientLanesPortToTheIngress(t *testing.T) {
 func TestBuildRefusesReplicaReadsWithoutATableState(t *testing.T) {
 	const want = "simodule.Options.ReplicaReads requires simodule.Options.TableState"
 	static := minimalServerCfg(t)
-	static.StorageIntegrity.Tables = []string{"db1.t"}
+	siconfig.Update(static, func(si *siconfig.StorageIntegrityConfig) { si.Tables = []string{"db1.t"} })
 	for name, cfg := range map[string]*config.Config{"static tables": static, "disabled": minimalServerCfg(t)} {
 		_, err := build(housegate.Options{
 			Config:       cfg,
@@ -420,7 +435,7 @@ func TestBuildWiresReplicaReadsIntoSitablestate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := minimalServerCfg(t)
-			cfg.StorageIntegrity.Enabled = boolPtr(true)
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Enabled = boolPtr(true) })
 			state := sitable.NewFake(sitable.Pending)
 			bs, err := build(housegate.Options{
 				Config:       cfg,

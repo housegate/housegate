@@ -34,6 +34,7 @@ import (
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/rewriter"
 	"github.com/housegate/housegate/pkg/siauth"
+	"github.com/housegate/housegate/pkg/siconfig"
 	"github.com/housegate/housegate/pkg/sitable"
 	"github.com/housegate/housegate/pkg/sqlmeta"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
@@ -132,11 +133,13 @@ func (r *buildRecordingReadState) PromotedUnsafeParts(tableID string) ([]string,
 
 func TestStorageIntegrityRewriterOptions_CarriesTheTableState(t *testing.T) {
 	cfg := minimalServerCfg(t)
-	cfg.StorageIntegrity.Tables = []string{"tenant.events", "db1.t"}
-	cfg.StorageIntegrity.Read.DefaultMode = "unsafe_latest"
-	cfg.StorageIntegrity.Ingress.Enabled = false
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+		si.Tables = []string{"tenant.events", "db1.t"}
+		si.Read.DefaultMode = "unsafe_latest"
+		si.Ingress.Enabled = false
+	})
 	rs := &buildRecordingReadState{}
-	state := sitable.NewStatic(cfg.StorageIntegrity.Tables, nil, "")
+	state := sitable.NewStatic(siconfig.Of(cfg).Tables, nil, "")
 
 	got := storageIntegrityRewriterOptions(cfg, rs, state)
 	if !got.Enabled || got.Args == nil {
@@ -172,7 +175,7 @@ func TestStorageIntegrityRewriterOptions_CarriesTheTableState(t *testing.T) {
 		t.Fatalf("disabled block = %v, %v; want none", block, err)
 	}
 
-	cfg.StorageIntegrity.Ingress.Enabled = true
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Ingress.Enabled = true })
 	if !storageIntegrityRewriterOptions(cfg, nil, state).InsertLaneEnabled {
 		t.Fatal("ingress enabled must enable the insert lane")
 	}
@@ -184,7 +187,7 @@ func TestStorageIntegrityInternalListenWarning(t *testing.T) {
 		t.Fatalf("no SI tables, no internal port: got %q, want no warning", got)
 	}
 
-	cfg.StorageIntegrity.Tables = []string{"tenant.events"}
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Tables = []string{"tenant.events"} })
 	if got := storageIntegrityInternalListenWarning(cfg); got != "" {
 		t.Fatalf("SI tables without an internal port: got %q, want no warning", got)
 	}
@@ -236,7 +239,7 @@ func TestBuildServer_StorageIntegrityReservedGuardWiring(t *testing.T) {
 	plain.teardown()
 
 	withSI := minimalServerCfg(t)
-	withSI.StorageIntegrity.Tables = []string{"tenant.events"}
+	siconfig.Update(withSI, func(si *siconfig.StorageIntegrityConfig) { si.Tables = []string{"tenant.events"} })
 	guarded, err := build(housegate.Options{
 		Config:       withSI,
 		NetworkState: network.NewInMemoryNetworkState(),
@@ -272,8 +275,10 @@ func TestBuildServer_StorageIntegrityReservedGuardWiring(t *testing.T) {
 
 func TestBuildServer_UnsafeLatestDefaultRequiresReadState(t *testing.T) {
 	cfg := minimalServerCfg(t)
-	cfg.StorageIntegrity.Tables = []string{"tenant.events"}
-	cfg.StorageIntegrity.Read.DefaultMode = "unsafe_latest"
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+		si.Tables = []string{"tenant.events"}
+		si.Read.DefaultMode = "unsafe_latest"
+	})
 
 	_, err := build(housegate.Options{
 		Config:       cfg,
@@ -312,8 +317,10 @@ func TestBuildServer_UnsafeLatestDefaultRequiresReadState(t *testing.T) {
 
 func TestBuildServer_UnsafeLatestDefaultRejectsTypedNilReadState(t *testing.T) {
 	cfg := minimalServerCfg(t)
-	cfg.StorageIntegrity.Tables = []string{"tenant.events"}
-	cfg.StorageIntegrity.Read.DefaultMode = "unsafe_latest"
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+		si.Tables = []string{"tenant.events"}
+		si.Read.DefaultMode = "unsafe_latest"
+	})
 	var typedNil *buildFakeReadState
 
 	bs, err := build(housegate.Options{
@@ -337,10 +344,12 @@ func agentSICfg(t *testing.T) *config.Config {
 	cfg.Agent.Mode = true
 	cfg.Agent.PrivateKeyHex = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	cfg.Agent.Upstream = "127.0.0.1:9000"
-	cfg.StorageIntegrity.Agent.Enabled = true
-	cfg.StorageIntegrity.Agent.NetworkID = "testnet-v2"
-	cfg.StorageIntegrity.Agent.StateDir = t.TempDir()
-	cfg.StorageIntegrity.Agent.RequireNetworkState = false
+	siconfig.Update(&cfg, func(si *siconfig.StorageIntegrityConfig) {
+		si.Agent.Enabled = true
+		si.Agent.NetworkID = "testnet-v2"
+		si.Agent.StateDir = t.TempDir()
+		si.Agent.RequireNetworkState = false
+	})
 	return &cfg
 }
 
@@ -444,12 +453,14 @@ func TestBuildServer_StorageIntegrityIngressEnabledWiresRuntimeHooks(t *testing.
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
 	cfg := minimalRouterOnlyCfg(t)
-	cfg.StorageIntegrity.Ingress.Enabled = true
-	cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
-	cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{signer.Address()}
-	cfg.StorageIntegrity.Ingress.MaxTokenAge.Duration = time.Minute
-	cfg.StorageIntegrity.Ingress.RequestTimeout.Duration = 50 * time.Millisecond
-	cfg.StorageIntegrity.Ingress.MaxPayloadBytes = 7
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+		si.Ingress.Enabled = true
+		si.Ingress.NetworkID = "testnet-v2"
+		si.Ingress.AllowedAddresses = []string{signer.Address()}
+		si.Ingress.MaxTokenAge.Duration = time.Minute
+		si.Ingress.RequestTimeout.Duration = 50 * time.Millisecond
+		si.Ingress.MaxPayloadBytes = 7
+	})
 	consumer := &recordingAdmissionConsumer{}
 	ns := buildTestStorageIntegrityNetworkState()
 
@@ -481,8 +492,8 @@ func TestBuildServer_StorageIntegrityIngressEnabledWiresRuntimeHooks(t *testing.
 		t.Fatal("storage-integrity ingress must suppress ordinary upstream payload rows when admission consumer is wired")
 	}
 	limit, enforce := chain.ClientDataReadLimit(qctx)
-	if !enforce || limit != cfg.StorageIntegrity.Ingress.MaxPayloadBytes {
-		t.Fatalf("ClientDataReadLimit = %d/%v, want %d/true", limit, enforce, cfg.StorageIntegrity.Ingress.MaxPayloadBytes)
+	if !enforce || limit != siconfig.Of(cfg).Ingress.MaxPayloadBytes {
+		t.Fatalf("ClientDataReadLimit = %d/%v, want %d/true", limit, enforce, siconfig.Of(cfg).Ingress.MaxPayloadBytes)
 	}
 	if err := chain.OnClientDataStrict(context.Background(), qctx, []byte{byte(chproto.ClientDataCode), 1}); err != nil {
 		t.Fatalf("OnClientDataStrict: %v", err)
@@ -519,12 +530,14 @@ func TestBuildServer_StorageIntegrityIngressAdmitsTheCoLocatedDriver(t *testing.
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
 	cfg := minimalRouterOnlyCfg(t)
-	cfg.StorageIntegrity.Ingress.Enabled = true
-	cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
-	cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{signer.Address()}
-	cfg.StorageIntegrity.Ingress.MaxTokenAge.Duration = time.Minute
-	cfg.StorageIntegrity.Ingress.RequestTimeout.Duration = 50 * time.Millisecond
-	cfg.StorageIntegrity.Ingress.MaxPayloadBytes = 7
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+		si.Ingress.Enabled = true
+		si.Ingress.NetworkID = "testnet-v2"
+		si.Ingress.AllowedAddresses = []string{signer.Address()}
+		si.Ingress.MaxTokenAge.Duration = time.Minute
+		si.Ingress.RequestTimeout.Duration = 50 * time.Millisecond
+		si.Ingress.MaxPayloadBytes = 7
+	})
 
 	bs, err := build(housegate.Options{
 		Config:       cfg,
@@ -560,12 +573,14 @@ func TestBuildServer_StorageIntegrityIngressRefusesTheDriverMarkerFromAnotherSig
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
 	cfg := minimalRouterOnlyCfg(t)
-	cfg.StorageIntegrity.Ingress.Enabled = true
-	cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
-	cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{indexer.Address(), other.Address()}
-	cfg.StorageIntegrity.Ingress.MaxTokenAge.Duration = time.Minute
-	cfg.StorageIntegrity.Ingress.RequestTimeout.Duration = 50 * time.Millisecond
-	cfg.StorageIntegrity.Ingress.MaxPayloadBytes = 7
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+		si.Ingress.Enabled = true
+		si.Ingress.NetworkID = "testnet-v2"
+		si.Ingress.AllowedAddresses = []string{indexer.Address(), other.Address()}
+		si.Ingress.MaxTokenAge.Duration = time.Minute
+		si.Ingress.RequestTimeout.Duration = 50 * time.Millisecond
+		si.Ingress.MaxPayloadBytes = 7
+	})
 
 	bs, err := build(housegate.Options{
 		Config:       cfg,
@@ -597,9 +612,11 @@ func TestBuildServer_StorageIntegrityIngressRequiresAdmissionConsumer(t *testing
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
 	cfg := minimalRouterOnlyCfg(t)
-	cfg.StorageIntegrity.Ingress.Enabled = true
-	cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
-	cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{signer.Address()}
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+		si.Ingress.Enabled = true
+		si.Ingress.NetworkID = "testnet-v2"
+		si.Ingress.AllowedAddresses = []string{signer.Address()}
+	})
 
 	_, err = build(housegate.Options{
 		Config:       cfg,
@@ -616,12 +633,14 @@ func TestBuildServer_StorageIntegrityIngressRequiresTableSchemas(t *testing.T) {
 		t.Fatalf("NewRelaySigner: %v", err)
 	}
 	cfg := minimalRouterOnlyCfg(t)
-	cfg.StorageIntegrity.Ingress.Enabled = true
-	cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
-	cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{signer.Address()}
-	cfg.StorageIntegrity.Ingress.MaxTokenAge.Duration = time.Minute
-	cfg.StorageIntegrity.Ingress.RequestTimeout.Duration = time.Second
-	cfg.StorageIntegrity.Ingress.MaxPayloadBytes = 1 << 20
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+		si.Ingress.Enabled = true
+		si.Ingress.NetworkID = "testnet-v2"
+		si.Ingress.AllowedAddresses = []string{signer.Address()}
+		si.Ingress.MaxTokenAge.Duration = time.Minute
+		si.Ingress.RequestTimeout.Duration = time.Second
+		si.Ingress.MaxPayloadBytes = 1 << 20
+	})
 
 	_, err = build(housegate.Options{
 		Config:       cfg,
@@ -649,7 +668,7 @@ func TestBuildStorageIntegrityRuntimeRequiresPorts(t *testing.T) {
 	cfg := minimalRouterOnlyCfg(t)
 	enableStorageIntegrityRuntimeTestConfig(t, cfg, signer)
 
-	_, _, err = buildStaticRuntimeConsumer(cfg.StorageIntegrity.Runtime, cfg.StorageIntegrity.Tables, StorageIntegrityRuntimeOptions{})
+	_, _, err = buildStaticRuntimeConsumer(siconfig.Of(cfg).Runtime, siconfig.Of(cfg).Tables, StorageIntegrityRuntimeOptions{})
 	if err == nil {
 		t.Fatal("runtime assembly succeeded without storage-integrity runtime ports")
 	}
@@ -673,19 +692,19 @@ func TestBuildStorageIntegrityRuntimeBackpressureRequiresConnAndUsesValidatedSch
 	}
 	cfg := minimalRouterOnlyCfg(t)
 	enableStorageIntegrityRuntimeTestConfig(t, cfg, signer)
-	cfg.StorageIntegrity.Runtime.Backpressure.Enabled = true
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Runtime.Backpressure.Enabled = true })
 	base := StorageIntegrityRuntimeOptions{
 		StatementSubmitter: &rootRecordingSubmitter{}, SourcePreparer: &rootRecordingPreparer{},
 		StatusQuerier: rootRecordingStatusQuerier{}, PayloadWriter: &rootRecordingPayloadWriter{},
 		MergeGuard:   &recordingBuildMergeGuard{},
 		TableSchemas: bpSchemas(),
 	}
-	if _, _, err := buildStaticRuntimeConsumer(cfg.StorageIntegrity.Runtime, cfg.StorageIntegrity.Tables, base); err == nil || !strings.Contains(err.Error(), "backpressure") {
+	if _, _, err := buildStaticRuntimeConsumer(siconfig.Of(cfg).Runtime, siconfig.Of(cfg).Tables, base); err == nil || !strings.Contains(err.Error(), "backpressure") {
 		t.Fatalf("enabled backpressure without merge_conn must fail: %v", err)
 	}
 	withPorts := base
 	withPorts.MergeConn = &recordingBuildMergeConn{}
-	ingress, _, err := buildStaticRuntimeConsumer(cfg.StorageIntegrity.Runtime, cfg.StorageIntegrity.Tables, withPorts)
+	ingress, _, err := buildStaticRuntimeConsumer(siconfig.Of(cfg).Runtime, siconfig.Of(cfg).Tables, withPorts)
 	if err != nil {
 		t.Fatalf("buildStorageIntegrityRuntimeConsumer: %v", err)
 	}
@@ -701,8 +720,8 @@ func TestBuildStorageIntegrityRuntimeInjectedPressureRequiresLifecycle(t *testin
 	}
 	cfg := minimalRouterOnlyCfg(t)
 	enableStorageIntegrityRuntimeTestConfig(t, cfg, signer)
-	cfg.StorageIntegrity.Runtime.Backpressure.Enabled = true
-	_, _, err = buildStaticRuntimeConsumer(cfg.StorageIntegrity.Runtime, cfg.StorageIntegrity.Tables, StorageIntegrityRuntimeOptions{
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Runtime.Backpressure.Enabled = true })
+	_, _, err = buildStaticRuntimeConsumer(siconfig.Of(cfg).Runtime, siconfig.Of(cfg).Tables, StorageIntegrityRuntimeOptions{
 		StatementSubmitter: &rootRecordingSubmitter{},
 		SourcePreparer:     &rootRecordingPreparer{},
 		StatusQuerier:      rootRecordingStatusQuerier{},
@@ -723,8 +742,8 @@ func TestBuildStorageIntegrityRuntimeRejectsPhysicalTableNameCollision(t *testin
 	}
 	cfg := minimalRouterOnlyCfg(t)
 	enableStorageIntegrityRuntimeTestConfig(t, cfg, signer)
-	cfg.StorageIntegrity.Runtime.Backpressure.Enabled = true
-	_, _, err = buildStaticRuntimeConsumer(cfg.StorageIntegrity.Runtime, cfg.StorageIntegrity.Tables, StorageIntegrityRuntimeOptions{
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Runtime.Backpressure.Enabled = true })
+	_, _, err = buildStaticRuntimeConsumer(siconfig.Of(cfg).Runtime, siconfig.Of(cfg).Tables, StorageIntegrityRuntimeOptions{
 		StatementSubmitter: &rootRecordingSubmitter{},
 		SourcePreparer:     &rootRecordingPreparer{},
 		StatusQuerier:      rootRecordingStatusQuerier{},
@@ -748,8 +767,8 @@ func TestBuildStorageIntegrityRuntimeRejectsPhysicalTableNameCollisionWhenBackpr
 	}
 	cfg := minimalRouterOnlyCfg(t)
 	enableStorageIntegrityRuntimeTestConfig(t, cfg, signer)
-	cfg.StorageIntegrity.Runtime.Backpressure.Enabled = false
-	_, _, err = buildStaticRuntimeConsumer(cfg.StorageIntegrity.Runtime, cfg.StorageIntegrity.Tables, StorageIntegrityRuntimeOptions{
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Runtime.Backpressure.Enabled = false })
+	_, _, err = buildStaticRuntimeConsumer(siconfig.Of(cfg).Runtime, siconfig.Of(cfg).Tables, StorageIntegrityRuntimeOptions{
 		StatementSubmitter: &rootRecordingSubmitter{},
 		SourcePreparer:     &rootRecordingPreparer{},
 		StatusQuerier:      rootRecordingStatusQuerier{},
@@ -772,8 +791,8 @@ func TestBuildStorageIntegrityRuntimeRejectsTableSchemaMembershipMismatch(t *tes
 	}
 	cfg := minimalRouterOnlyCfg(t)
 	enableStorageIntegrityRuntimeTestConfig(t, cfg, signer)
-	cfg.StorageIntegrity.Runtime.Backpressure.Enabled = false
-	_, _, err = buildStaticRuntimeConsumer(cfg.StorageIntegrity.Runtime, []string{"tenant.events"}, StorageIntegrityRuntimeOptions{
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Runtime.Backpressure.Enabled = false })
+	_, _, err = buildStaticRuntimeConsumer(siconfig.Of(cfg).Runtime, []string{"tenant.events"}, StorageIntegrityRuntimeOptions{
 		StatementSubmitter: &rootRecordingSubmitter{},
 		SourcePreparer:     &rootRecordingPreparer{},
 		StatusQuerier:      rootRecordingStatusQuerier{},
@@ -798,9 +817,9 @@ func TestBuildStorageIntegrityRuntimeBackpressureDisabledStillBindsTouchedPartit
 	}
 	cfg := minimalRouterOnlyCfg(t)
 	enableStorageIntegrityRuntimeTestConfig(t, cfg, signer)
-	cfg.StorageIntegrity.Runtime.Backpressure.Enabled = false
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Runtime.Backpressure.Enabled = false })
 	journal := &countingIntakeJournal{}
-	ingress, mergeGuard, err := buildStaticRuntimeConsumer(cfg.StorageIntegrity.Runtime, cfg.StorageIntegrity.Tables, StorageIntegrityRuntimeOptions{
+	ingress, mergeGuard, err := buildStaticRuntimeConsumer(siconfig.Of(cfg).Runtime, siconfig.Of(cfg).Tables, StorageIntegrityRuntimeOptions{
 		StatementSubmitter: &rootRecordingSubmitter{outcome: sicore.SubmitOutcome{Category: sicore.OutcomeAccepted}},
 		SourcePreparer: &rootRecordingPreparer{
 			source:     "snode-A",
@@ -855,9 +874,9 @@ func TestBuildStorageIntegrityRuntimeInjectedPressureRefreshesAndPolls(t *testin
 	}
 	cfg := minimalRouterOnlyCfg(t)
 	enableStorageIntegrityRuntimeTestConfig(t, cfg, signer)
-	cfg.StorageIntegrity.Runtime.Backpressure.Enabled = true
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Runtime.Backpressure.Enabled = true })
 	runner := newBlockingPressureLifecycle()
-	ingress, mergeGuard, err := buildStaticRuntimeConsumer(cfg.StorageIntegrity.Runtime, cfg.StorageIntegrity.Tables, StorageIntegrityRuntimeOptions{
+	ingress, mergeGuard, err := buildStaticRuntimeConsumer(siconfig.Of(cfg).Runtime, siconfig.Of(cfg).Tables, StorageIntegrityRuntimeOptions{
 		StatementSubmitter: &rootRecordingSubmitter{},
 		SourcePreparer:     &rootRecordingPreparer{},
 		StatusQuerier:      rootRecordingStatusQuerier{},
@@ -896,8 +915,8 @@ func TestBuildStorageIntegrityRuntimeRequiresPreparedLookup(t *testing.T) {
 	enableStorageIntegrityRuntimeTestConfig(t, cfg, signer)
 
 	_, _, err = buildStaticRuntimeConsumer(
-		cfg.StorageIntegrity.Runtime,
-		cfg.StorageIntegrity.Tables,
+		siconfig.Of(cfg).Runtime,
+		siconfig.Of(cfg).Tables,
 		StorageIntegrityRuntimeOptions{
 			StatementSubmitter: &rootRecordingSubmitter{},
 			SourcePreparer:     &rootPreparerWithoutLookup{},
@@ -920,8 +939,8 @@ func TestBuildStorageIntegrityRuntimeRequiresStatusQuerier(t *testing.T) {
 	enableStorageIntegrityRuntimeTestConfig(t, cfg, signer)
 
 	_, _, err = buildStaticRuntimeConsumer(
-		cfg.StorageIntegrity.Runtime,
-		cfg.StorageIntegrity.Tables,
+		siconfig.Of(cfg).Runtime,
+		siconfig.Of(cfg).Tables,
 		StorageIntegrityRuntimeOptions{
 			StatementSubmitter: &rootRecordingSubmitter{},
 			SourcePreparer:     &rootRecordingPreparer{},
@@ -992,7 +1011,7 @@ func TestBuildStorageIntegrityRuntimeBuildsConsumerAndRunsMergeGuard(t *testing.
 	}
 	cfg := minimalRouterOnlyCfg(t)
 	enableStorageIntegrityRuntimeTestConfig(t, cfg, signer)
-	cfg.StorageIntegrity.Runtime.ExpectedSource = "  snode-A  "
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Runtime.ExpectedSource = "  snode-A  " })
 
 	guard := &recordingBuildMergeGuard{}
 	writer := &rootRecordingPayloadWriter{
@@ -1014,8 +1033,8 @@ func TestBuildStorageIntegrityRuntimeBuildsConsumerAndRunsMergeGuard(t *testing.
 	}
 
 	ingress, mergeGuard, err := buildStaticRuntimeConsumer(
-		cfg.StorageIntegrity.Runtime,
-		cfg.StorageIntegrity.Tables,
+		siconfig.Of(cfg).Runtime,
+		siconfig.Of(cfg).Tables,
 		StorageIntegrityRuntimeOptions{
 			StatementSubmitter: submitter,
 			SourcePreparer:     preparer,
@@ -1079,8 +1098,8 @@ func TestBuildStorageIntegrityRuntimeBuildsConsumerAndRunsMergeGuard(t *testing.
 	if submitter.env.PayloadRef != writer.result.PayloadRef || preparer.env.PayloadRef != writer.result.PayloadRef {
 		t.Fatalf("payload_ref submit/prepare = %q/%q, want %q", submitter.env.PayloadRef, preparer.env.PayloadRef, writer.result.PayloadRef)
 	}
-	requireDirHasFiles(t, cfg.StorageIntegrity.Runtime.PayloadSpoolDir, "payload spool", 2)
-	requireDirHasFiles(t, cfg.StorageIntegrity.Runtime.JournalDir, "intake journal", 1)
+	requireDirHasFiles(t, siconfig.Of(cfg).Runtime.PayloadSpoolDir, "payload spool", 2)
+	requireDirHasFiles(t, siconfig.Of(cfg).Runtime.JournalDir, "intake journal", 1)
 }
 
 func TestBuildStorageIntegrityRuntimePinsNativeMaterializer(t *testing.T) {
@@ -1091,8 +1110,8 @@ func TestBuildStorageIntegrityRuntimePinsNativeMaterializer(t *testing.T) {
 	cfg := minimalRouterOnlyCfg(t)
 	enableStorageIntegrityRuntimeTestConfig(t, cfg, signer)
 	ingress, _, err := buildStaticRuntimeConsumer(
-		cfg.StorageIntegrity.Runtime,
-		cfg.StorageIntegrity.Tables,
+		siconfig.Of(cfg).Runtime,
+		siconfig.Of(cfg).Tables,
 		StorageIntegrityRuntimeOptions{
 			StatementSubmitter: &rootRecordingSubmitter{},
 			SourcePreparer:     &rootRecordingPreparer{},
@@ -1121,8 +1140,8 @@ func TestBuildStorageIntegrityRuntimeBuildsMergeGuardFromConnAndConfig(t *testin
 
 	mergeConn := &recordingBuildMergeConn{}
 	ingress, guard, err := buildStaticRuntimeConsumer(
-		cfg.StorageIntegrity.Runtime,
-		cfg.StorageIntegrity.Tables,
+		siconfig.Of(cfg).Runtime,
+		siconfig.Of(cfg).Tables,
 		StorageIntegrityRuntimeOptions{
 			StatementSubmitter: &rootRecordingSubmitter{outcome: sicore.SubmitOutcome{Category: sicore.OutcomeAccepted}},
 			SourcePreparer:     &rootRecordingPreparer{source: "snode-A", claim: sicore.ClaimOutcome{Category: sicore.OutcomeAccepted, BoundSource: "snode-A"}},
@@ -1169,8 +1188,8 @@ func TestBuildStorageIntegrityRuntimeWrapsMergeSupervisor(t *testing.T) {
 	rawGuard := &recordingBuildMergeGuard{}
 
 	ingress, guard, err := buildStaticRuntimeConsumer(
-		cfg.StorageIntegrity.Runtime,
-		cfg.StorageIntegrity.Tables,
+		siconfig.Of(cfg).Runtime,
+		siconfig.Of(cfg).Tables,
 		StorageIntegrityRuntimeOptions{
 			StatementSubmitter: &rootRecordingSubmitter{outcome: sicore.SubmitOutcome{Category: sicore.OutcomeAccepted}},
 			SourcePreparer: &rootRecordingPreparer{
@@ -1209,8 +1228,8 @@ func TestStartStorageIntegrityRuntimeFailsClosedOnMergeGuardError(t *testing.T) 
 
 	guard := &recordingBuildMergeGuard{err: errors.New("native merge still active")}
 	ingress, mergeGuard, err := buildStaticRuntimeConsumer(
-		cfg.StorageIntegrity.Runtime,
-		cfg.StorageIntegrity.Tables,
+		siconfig.Of(cfg).Runtime,
+		siconfig.Of(cfg).Tables,
 		StorageIntegrityRuntimeOptions{
 			StatementSubmitter: &rootRecordingSubmitter{outcome: sicore.SubmitOutcome{Category: sicore.OutcomeAccepted}},
 			SourcePreparer:     &rootRecordingPreparer{source: "snode-A", claim: sicore.ClaimOutcome{Category: sicore.OutcomeAccepted, BoundSource: "snode-A"}},
@@ -1238,11 +1257,11 @@ func TestStartStorageIntegrityRuntimeFailsClosedOnInitialPartsSnapshot(t *testin
 	}
 	cfg := minimalRouterOnlyCfg(t)
 	enableStorageIntegrityRuntimeTestConfig(t, cfg, signer)
-	cfg.StorageIntegrity.Runtime.Backpressure.Enabled = true
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Runtime.Backpressure.Enabled = true })
 	partsErr := errors.New("system.parts unavailable")
 	ingress, mergeGuard, err := buildStaticRuntimeConsumer(
-		cfg.StorageIntegrity.Runtime,
-		cfg.StorageIntegrity.Tables,
+		siconfig.Of(cfg).Runtime,
+		siconfig.Of(cfg).Tables,
 		StorageIntegrityRuntimeOptions{
 			StatementSubmitter: &rootRecordingSubmitter{outcome: sicore.SubmitOutcome{Category: sicore.OutcomeAccepted}},
 			SourcePreparer:     &rootRecordingPreparer{source: "snode-A", claim: sicore.ClaimOutcome{Category: sicore.OutcomeAccepted, BoundSource: "snode-A"}},
@@ -1341,9 +1360,9 @@ func TestStartStorageIntegrityRuntimeRecoversAfterInitialMergeAssert(t *testing.
 	}
 	cfg := minimalRouterOnlyCfg(t)
 	enableStorageIntegrityRuntimeTestConfig(t, cfg, signer)
-	cfg.StorageIntegrity.Runtime.Backpressure.Enabled = true
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Runtime.Backpressure.Enabled = true })
 
-	journal, err := sicore.NewFileIntakeJournal(cfg.StorageIntegrity.Runtime.JournalDir)
+	journal, err := sicore.NewFileIntakeJournal(siconfig.Of(cfg).Runtime.JournalDir)
 	if err != nil {
 		t.Fatalf("NewFileIntakeJournal: %v", err)
 	}
@@ -1408,8 +1427,8 @@ func TestStartStorageIntegrityRuntimeRecoversAfterInitialMergeAssert(t *testing.
 		},
 	}
 	ingress, mergeGuard, err := buildStaticRuntimeConsumer(
-		cfg.StorageIntegrity.Runtime,
-		cfg.StorageIntegrity.Tables,
+		siconfig.Of(cfg).Runtime,
+		siconfig.Of(cfg).Tables,
 		StorageIntegrityRuntimeOptions{
 			StatementSubmitter: &orderedBuildSubmitter{order: order},
 			SourcePreparer: &rootRecordingPreparer{
@@ -1615,11 +1634,13 @@ type registryWithoutWriters struct{ registry.Registry }
 
 func TestBuildServer_StorageIntegrityIngressRequiresWriterAccess(t *testing.T) {
 	cfg := minimalRouterOnlyCfg(t)
-	cfg.StorageIntegrity.Ingress.Enabled = true
-	cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
-	cfg.StorageIntegrity.Ingress.MaxTokenAge.Duration = time.Minute
-	cfg.StorageIntegrity.Ingress.RequestTimeout.Duration = 50 * time.Millisecond
-	cfg.StorageIntegrity.Ingress.MaxPayloadBytes = 7
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+		si.Ingress.Enabled = true
+		si.Ingress.NetworkID = "testnet-v2"
+		si.Ingress.MaxTokenAge.Duration = time.Minute
+		si.Ingress.RequestTimeout.Duration = 50 * time.Millisecond
+		si.Ingress.MaxPayloadBytes = 7
+	})
 	_, err := build(housegate.Options{
 		Config:       cfg,
 		NetworkState: registryWithoutWriters{Registry: buildTestStorageIntegrityNetworkState()},
@@ -1697,19 +1718,23 @@ func (c *rootArbiterIngressClient) GetStatementStatus(context.Context, *pb.GetSt
 
 func enableStorageIntegrityRuntimeTestConfig(t *testing.T, cfg *config.Config, signer *auth.RelaySigner) {
 	t.Helper()
-	cfg.StorageIntegrity.Ingress.Enabled = true
-	cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
-	cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{signer.Address()}
-	cfg.StorageIntegrity.Ingress.MaxTokenAge.Duration = time.Minute
-	cfg.StorageIntegrity.Ingress.RequestTimeout.Duration = 50 * time.Millisecond
-	cfg.StorageIntegrity.Ingress.MaxPayloadBytes = 64
-	cfg.StorageIntegrity.Runtime.Enabled = true
-	cfg.StorageIntegrity.Runtime.Backpressure.Enabled = false
-	cfg.StorageIntegrity.Runtime.ExpectedSource = "snode-A"
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+		si.Ingress.Enabled = true
+		si.Ingress.NetworkID = "testnet-v2"
+		si.Ingress.AllowedAddresses = []string{signer.Address()}
+		si.Ingress.MaxTokenAge.Duration = time.Minute
+		si.Ingress.RequestTimeout.Duration = 50 * time.Millisecond
+		si.Ingress.MaxPayloadBytes = 64
+		si.Runtime.Enabled = true
+		si.Runtime.Backpressure.Enabled = false
+		si.Runtime.ExpectedSource = "snode-A"
+	})
 	runtimeDir := t.TempDir()
-	cfg.StorageIntegrity.Runtime.JournalDir = filepath.Join(runtimeDir, "journal")
-	cfg.StorageIntegrity.Runtime.PayloadSpoolDir = filepath.Join(runtimeDir, "payload-spool")
-	cfg.StorageIntegrity.Tables = []string{"net1.events"}
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+		si.Runtime.JournalDir = filepath.Join(runtimeDir, "journal")
+		si.Runtime.PayloadSpoolDir = filepath.Join(runtimeDir, "payload-spool")
+		si.Tables = []string{"net1.events"}
+	})
 }
 
 type recordingBuildMergeGuard struct {
@@ -1728,7 +1753,7 @@ func (g *recordingBuildMergeGuard) AssertTables(_ context.Context, ids []string)
 
 // buildStaticRuntimeConsumer builds the runtime over the configured table set,
 // the way buildServer does for storage_integrity.tables.
-func buildStaticRuntimeConsumer(runtimeCfg config.StorageIntegrityRuntimeConfig, tables []string, opts StorageIntegrityRuntimeOptions) (*StorageIntegrityIngress, *StorageIntegrityMergeSupervisor, error) {
+func buildStaticRuntimeConsumer(runtimeCfg siconfig.StorageIntegrityRuntimeConfig, tables []string, opts StorageIntegrityRuntimeOptions) (*StorageIntegrityIngress, *StorageIntegrityMergeSupervisor, error) {
 	schemas := map[string]payloadexec.TableSchema{}
 	for _, schema := range opts.TableSchemas {
 		schemas[schema.TableID] = schema
@@ -1807,7 +1832,7 @@ func TestBuildServer_StorageIntegrityPeerGuardWiring(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := minimalServerCfg(t)
-			cfg.StorageIntegrity.Tables = tc.tables
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Tables = tc.tables })
 			cfg.Rewriter.PhysicalDatabase = tc.physical
 			var factory rewriter.Factory = stubRewriterFactory{}
 			if len(tc.tables) > 0 {
@@ -1857,7 +1882,7 @@ func TestBuildServer_ForwardTableStateFollowsStorageIntegrity(t *testing.T) {
 
 	cfg := minimalServerCfg(t)
 	enabled := true
-	cfg.StorageIntegrity.Enabled = &enabled
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Enabled = &enabled })
 	state := sitable.NewFake(sitable.Ordinary, sitable.Table{ID: "rrdb.a", Status: sitable.Replica, CopyTable: "rrdb__a__i3", ReplicaOf: 2})
 	withSI, err := build(housegate.Options{Config: cfg, NetworkState: network.NewInMemoryNetworkState(), Rewriter: siProbeStubRewriterFactory{}}, Options{TableState: state})
 	if err != nil {

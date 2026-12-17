@@ -10,9 +10,9 @@ import (
 
 	pb "github.com/sentioxyz/arbiter-proto/gen/pb"
 
-	"github.com/housegate/housegate/pkg/config"
 	"github.com/housegate/housegate/pkg/log"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/siconfig"
 	"github.com/housegate/housegate/pkg/sitable"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
@@ -73,7 +73,7 @@ type StorageIntegrityRuntimeOptions struct {
 // storage_integrity.tables, and only then are the startup schema set, the
 // physical-name injectivity and the config-to-schema bijection checked
 // (dynamic hosts rely on the arbiter's physical_name_collision admission rule).
-func buildStorageIntegrityRuntimeConsumer(runtimeCfg config.StorageIntegrityRuntimeConfig, state sitable.TableState, static *sitable.Static, opts StorageIntegrityRuntimeOptions) (*StorageIntegrityIngress, *StorageIntegrityMergeSupervisor, error) {
+func buildStorageIntegrityRuntimeConsumer(runtimeCfg siconfig.StorageIntegrityRuntimeConfig, state sitable.TableState, static *sitable.Static, opts StorageIntegrityRuntimeOptions) (*StorageIntegrityIngress, *StorageIntegrityMergeSupervisor, error) {
 	expectedSource := strings.TrimSpace(runtimeCfg.ExpectedSource)
 
 	submitter := opts.StatementSubmitter

@@ -169,7 +169,7 @@ func TestBuildServer_RewriteFailOpenOnUnavailableWiring(t *testing.T) {
 			var factory rewriter.Factory = stubRewriterFactory{}
 			var mods []Module
 			if tc.si {
-				cfg.StorageIntegrity.Tables = []string{"tenant.events"}
+				enableSI(cfg)
 				factory, mods = siProbeStubRewriterFactory{}, []Module{storageIntegrityStub()}
 			}
 			bs, err := buildServer(Options{Config: cfg, NetworkState: network.NewInMemoryNetworkState(), Rewriter: factory, Modules: mods}, nil)
@@ -190,7 +190,7 @@ func TestBuildServer_RewriteFailOpenOnUnavailableWiring(t *testing.T) {
 
 func TestBuildServer_ConfiguredSISurfaceRejectsUnawareInjectedFactory(t *testing.T) {
 	cfg := minimalServerCfg(t)
-	cfg.StorageIntegrity.Tables = []string{"tenant.events"}
+	enableSI(cfg)
 
 	_, err := buildServer(Options{
 		Config:       cfg,
@@ -211,7 +211,7 @@ func TestBuildServer_ConfiguredSISurfaceRejectsUnawareInjectedFactory(t *testing
 // contract must be refused exactly like a factory unaware of the marker.
 func TestBuildServer_ConfiguredSISurfaceRejectsV1OnlyFactory(t *testing.T) {
 	cfg := minimalServerCfg(t)
-	cfg.StorageIntegrity.Tables = []string{"tenant.events"}
+	enableSI(cfg)
 
 	_, err := buildServer(Options{
 		Config:       cfg,
@@ -226,7 +226,7 @@ func TestBuildServer_ConfiguredSISurfaceRejectsV1OnlyFactory(t *testing.T) {
 
 func TestBuildServer_ConfiguredSISurfaceRejectsUnprobedCapableInjectedFactory(t *testing.T) {
 	cfg := minimalServerCfg(t)
-	cfg.StorageIntegrity.Tables = []string{"tenant.events"}
+	enableSI(cfg)
 
 	bs, err := buildServer(Options{
 		Config:       cfg,
@@ -244,7 +244,7 @@ func TestBuildServer_ConfiguredSISurfaceRejectsUnprobedCapableInjectedFactory(t 
 
 func TestBuildServer_RefusesStartupOnStorageIntegrityProbeMismatch(t *testing.T) {
 	cfg := minimalServerCfg(t)
-	cfg.StorageIntegrity.Tables = []string{"tenant.events"}
+	enableSI(cfg)
 
 	_, err := buildServer(Options{
 		Config:       cfg,
@@ -276,7 +276,7 @@ func TestBuildServer_RefusesStartupOnStorageIntegrityProbeMismatch(t *testing.T)
 
 func TestBuildServer_ConfiguredSISurfaceRejectsTypedNilInjectedFactory(t *testing.T) {
 	cfg := minimalServerCfg(t)
-	cfg.StorageIntegrity.Tables = []string{"tenant.events"}
+	enableSI(cfg)
 	// A typed-nil injection builds the configured rewriter instead; an empty
 	// address makes that build fail fast.
 	cfg.Rewriter.ServiceAddr = ""
@@ -295,7 +295,7 @@ func TestBuildServer_ConfiguredSISurfaceRejectsTypedNilInjectedFactory(t *testin
 
 func TestBuildServer_ConfiguredSISurfaceRequiresAvailableRewriter(t *testing.T) {
 	cfg := minimalServerCfg(t)
-	cfg.StorageIntegrity.Tables = []string{"tenant.events"}
+	enableSI(cfg)
 	cfg.Shard = nil
 	cfg.Upstream = ""
 
@@ -625,7 +625,7 @@ func TestBuildServer_TableRefGuardWiring(t *testing.T) {
 		var factory rewriter.Factory = stubRewriterFactory{}
 		var mods []Module
 		if si {
-			cfg.StorageIntegrity.Tables = []string{"tenant.events"}
+			enableSI(cfg)
 			factory, mods = siProbeStubRewriterFactory{}, []Module{storageIntegrityStub()}
 		}
 		bs, err := buildServer(Options{Config: cfg, NetworkState: network.NewInMemoryNetworkState(), Rewriter: factory, Modules: mods}, nil)
@@ -803,7 +803,7 @@ func TestBuildServer_QuerySettingsWiring(t *testing.T) {
 		var factory rewriter.Factory = stubRewriterFactory{}
 		var mods []Module
 		if si {
-			cfg.StorageIntegrity.Tables = []string{"tenant.events"}
+			enableSI(cfg)
 			factory, mods = siProbeStubRewriterFactory{}, []Module{storageIntegrityStub()}
 		}
 		bs, err := buildServer(Options{Config: cfg, NetworkState: network.NewInMemoryNetworkState(), Rewriter: factory, Modules: mods}, nil)
@@ -874,7 +874,7 @@ func TestBuildServer_TableReferenceProbeRunsForEveryRewriter(t *testing.T) {
 			cfg := minimalServerCfg(t)
 			var mods []Module
 			if si {
-				cfg.StorageIntegrity.Tables = []string{"tenant.events"}
+				enableSI(cfg)
 				mods = []Module{storageIntegrityStub()}
 			}
 			_, err := buildServer(Options{Config: cfg, NetworkState: network.NewInMemoryNetworkState(), Modules: mods,

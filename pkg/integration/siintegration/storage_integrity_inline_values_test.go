@@ -29,6 +29,7 @@ import (
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/rewriter"
 	"github.com/housegate/housegate/pkg/siauth"
+	"github.com/housegate/housegate/pkg/siconfig"
 	"github.com/housegate/housegate/pkg/simodule"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 	pb "github.com/housegate/rewriter-proto/gen/pb"
@@ -137,19 +138,23 @@ func startInlineValuesPair(t *testing.T, networkID string, columns []lthash.Colu
 		testenv.WithDatabasePermission(signer.Address(), siTenantDB, registry.DbAuthWrite), declared,
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			cfg.Rewriter.PhysicalDatabase = chEnv.Database
-			cfg.StorageIntegrity.Ingress.Enabled = true
-			cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{signer.Address()}
-			cfg.StorageIntegrity.Ingress.NetworkID = networkID
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+				si.Ingress.Enabled = true
+				si.Ingress.AllowedAddresses = []string{signer.Address()}
+				si.Ingress.NetworkID = networkID
+			})
 		}),
 		withStorageIntegrity(simodule.Options{AdmissionConsumer: consumer}),
 	)
 	agent := testenv.StartAgentProxy(t, testenv.AuthTestKey1, server.Addr, declared, withStorageIntegrity(simodule.Options{}),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
-			cfg.StorageIntegrity.Agent.Enabled = true
-			cfg.StorageIntegrity.Agent.NetworkID = networkID
-			cfg.StorageIntegrity.Agent.StateDir = t.TempDir()
-			cfg.StorageIntegrity.Agent.RequireNetworkState = false
-			cfg.StorageIntegrity.Agent.InlineValues.Enabled = true
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+				si.Agent.Enabled = true
+				si.Agent.NetworkID = networkID
+				si.Agent.StateDir = t.TempDir()
+				si.Agent.RequireNetworkState = false
+				si.Agent.InlineValues.Enabled = true
+			})
 			cfg.Materialize.Enabled = true
 			cfg.Materialize.Engine = rewriter.EngineNative
 			cfg.Materialize.NativeLibraryPath = ffi

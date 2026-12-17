@@ -2,8 +2,11 @@ package config
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"log/slog"
-	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,57 +19,21 @@ func quickstartBase() *Config {
 	return &c
 }
 
-func TestApplyAgentQuickstart_KeyOnly(t *testing.T) {
-	cfg := quickstartBase()
-	if err := ApplyAgentQuickstart(cfg, AgentQuickstart{}); err != nil {
-		t.Fatal(err)
+// applyQuickstart is ApplyAgentQuickstart in a program that knows one network and
+// joins it by default.
+func applyQuickstart(cfg *Config, q AgentQuickstart, exts ...QuickstartExtension) error {
+	q.DefaultNetwork = "devnet2"
+	q.Presets = map[string]AgentNetworkPreset{
+		"devnet2": {Source: "https://boot.example.com", EndpointTLS: true, EndpointVerify: EndpointVerifySigner, EndpointChainID: 7892301},
 	}
-	if !cfg.Agent.Mode || cfg.NetworkState.Source != "https://devnet2-network.sentio.xyz" || cfg.Listen != "127.0.0.1:9000" {
-		t.Fatalf("mode=%v source=%q listen=%q", cfg.Agent.Mode, cfg.NetworkState.Source, cfg.Listen)
-	}
-	if !cfg.NetworkState.EndpointSignerMode() || cfg.NetworkState.EndpointChainID != 7892301 {
-		t.Fatalf("devnet2 verifies indexer endpoints by signer: tls=%v verify=%q chain=%d",
-			cfg.NetworkState.EndpointTLSEnabled(), cfg.NetworkState.EndpointVerify, cfg.NetworkState.EndpointChainID)
-	}
-	if !cfg.StorageIntegrity.Agent.Enabled || cfg.StorageIntegrity.Agent.StateDir != "" || cfg.StorageIntegrity.Agent.NetworkID != "" {
-		t.Fatalf("SI agent = %+v; want enabled with a discovered network and the default state dir", cfg.StorageIntegrity.Agent)
-	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("an -agent-key-only config must validate: %v", err)
-	}
-}
-
-func TestApplyAgentQuickstart_ExplicitAgentFalseWins(t *testing.T) {
-	cfg := quickstartBase()
-	if err := ApplyAgentQuickstart(cfg, AgentQuickstart{AgentModeSet: true}); err != nil || cfg.Agent.Mode {
-		t.Fatalf("-agent=false must keep server mode: mode=%v err=%v", cfg.Agent.Mode, err)
-	}
-	if cfg.Listen != Default().Listen || cfg.NetworkState.Source != "" || cfg.StorageIntegrity.Agent.Enabled {
-		t.Fatalf("a server-mode config must not receive agent defaults: %+v", cfg)
-	}
+	return ApplyAgentQuickstart(cfg, q, exts...)
 }
 
 func TestApplyAgentQuickstart_ExplicitListenWins(t *testing.T) {
 	cfg := quickstartBase()
 	cfg.Listen = ":19000"
-	if err := ApplyAgentQuickstart(cfg, AgentQuickstart{ListenSet: true}); err != nil || cfg.Listen != ":19000" {
+	if err := applyQuickstart(cfg, AgentQuickstart{ListenSet: true}); err != nil || cfg.Listen != ":19000" {
 		t.Fatalf("an explicit -listen must win over the agent default: %q %v", cfg.Listen, err)
-	}
-}
-
-func TestApplyAgentQuickstart_ConfigFileKeepsItsValues(t *testing.T) {
-	cfg := quickstartBase()
-	cfg.Agent.Mode = true
-	cfg.Agent.Upstream = "10.0.0.8:9001"
-	cfg.Listen = ":9001"
-	if err := ApplyAgentQuickstart(cfg, AgentQuickstart{ConfigFileLoaded: true, SILanes: "off"}); err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Listen != ":9001" || cfg.NetworkState.Source != "" || cfg.StorageIntegrity.Agent.Enabled {
-		t.Fatalf("a config file must not receive quickstart defaults: %+v", cfg)
-	}
-	if cfg.StorageIntegrity.Agent.Lanes != "off" {
-		t.Fatalf("an explicitly set HOUSEGATE_SI_LANES must still apply: %q", cfg.StorageIntegrity.Agent.Lanes)
 	}
 }
 
@@ -74,104 +41,8 @@ func TestApplyAgentQuickstart_ConfigFileKeepsItsValues(t *testing.T) {
 // decides (plan decision P5).
 func TestApplyAgentQuickstart_ConfigFileDecidesTheMode(t *testing.T) {
 	cfg := quickstartBase()
-	if err := ApplyAgentQuickstart(cfg, AgentQuickstart{ConfigFileLoaded: true}); err != nil || cfg.Agent.Mode {
+	if err := applyQuickstart(cfg, AgentQuickstart{ConfigFileLoaded: true}); err != nil || cfg.Agent.Mode {
 		t.Fatalf("a config file without agent.mode must stay in server mode: mode=%v err=%v", cfg.Agent.Mode, err)
-	}
-}
-
-func TestApplyAgentQuickstart_SourceAndUpstreamOverridesWin(t *testing.T) {
-	cfg := quickstartBase()
-	cfg.NetworkState.Source = "http://node:10003"
-	if err := ApplyAgentQuickstart(cfg, AgentQuickstart{}); err != nil || cfg.NetworkState.Source != "http://node:10003" {
-		t.Fatalf("-state must win over the preset: %q %v", cfg.NetworkState.Source, err)
-	}
-	pinned := quickstartBase()
-	pinned.Agent.Upstream = "10.0.0.8:9001"
-	if err := ApplyAgentQuickstart(pinned, AgentQuickstart{}); err != nil {
-		t.Fatal(err)
-	}
-	// A pinned upstream fixes routing only: the preset's RPC still supplies
-	// table status and network-id discovery, so -si auto signs.
-	if pinned.NetworkState.Source != AgentNetworkPresets["devnet2"].Source || !pinned.StorageIntegrity.Agent.Enabled || pinned.Agent.Upstream != "10.0.0.8:9001" {
-		t.Fatalf("a pinned quickstart agent keeps its upstream and derives the preset RPC: source=%q upstream=%q si=%+v",
-			pinned.NetworkState.Source, pinned.Agent.Upstream, pinned.StorageIntegrity.Agent)
-	}
-	if err := pinned.Validate(); err != nil {
-		t.Fatalf("a pinned quickstart agent with the preset RPC must validate: %v", err)
-	}
-	named := quickstartBase()
-	named.Agent.Upstream = "10.0.0.8:9001"
-	if err := ApplyAgentQuickstart(named, AgentQuickstart{Network: "devnet2"}); err != nil || named.NetworkState.Source != AgentNetworkPresets["devnet2"].Source || !named.StorageIntegrity.Agent.Enabled {
-		t.Fatalf("an explicit -network with a pinned upstream also derives the preset: source=%q err=%v", named.NetworkState.Source, err)
-	}
-}
-
-// -si auto enables the SI plugin only on an RPC network state, where the
-// agent can discover the network id (plan decision P6); on enables it on any
-// source.
-func TestApplyAgentQuickstart_SIAutoNeedsAnRPCSource(t *testing.T) {
-	yaml := quickstartBase()
-	yaml.NetworkState.Source = "network_state.yaml"
-	if err := ApplyAgentQuickstart(yaml, AgentQuickstart{}); err != nil || yaml.StorageIntegrity.Agent.Enabled {
-		t.Fatalf("-si auto on a YAML source: enabled=%v err=%v", yaml.StorageIntegrity.Agent.Enabled, err)
-	}
-	on := quickstartBase()
-	on.NetworkState.Source = "network_state.yaml"
-	if err := ApplyAgentQuickstart(on, AgentQuickstart{SI: "on"}); err != nil || !on.StorageIntegrity.Agent.Enabled {
-		t.Fatalf("-si on on a YAML source: enabled=%v err=%v", on.StorageIntegrity.Agent.Enabled, err)
-	}
-	fileAuto := quickstartBase()
-	fileAuto.Agent.Mode = true
-	fileAuto.NetworkState.Source = "http://node:10003"
-	if err := ApplyAgentQuickstart(fileAuto, AgentQuickstart{ConfigFileLoaded: true, SI: "auto"}); err != nil || !fileAuto.StorageIntegrity.Agent.Enabled {
-		t.Fatalf("an explicit -si auto with a config file and an RPC source: enabled=%v err=%v", fileAuto.StorageIntegrity.Agent.Enabled, err)
-	}
-}
-
-func TestApplyAgentQuickstart_Values(t *testing.T) {
-	for name, tc := range map[string]struct {
-		q       AgentQuickstart
-		wantErr string
-		check   func(*Config) bool
-	}{
-		"si off":          {q: AgentQuickstart{SI: "off"}, check: func(c *Config) bool { return !c.StorageIntegrity.Agent.Enabled }},
-		"si on":           {q: AgentQuickstart{SI: "on"}, check: func(c *Config) bool { return c.StorageIntegrity.Agent.Enabled }},
-		"network devnet2": {q: AgentQuickstart{Network: "devnet2"}, check: func(c *Config) bool { return c.NetworkState.Source == AgentNetworkPresets["devnet2"].Source }},
-		"state dir":       {q: AgentQuickstart{SIStateDir: "/var/lib/hg"}, check: func(c *Config) bool { return c.StorageIntegrity.Agent.StateDir == "/var/lib/hg" }},
-		"lanes auto":      {q: AgentQuickstart{SILanes: "auto"}, check: func(c *Config) bool { return c.StorageIntegrity.Agent.Lanes == "auto" }},
-		"read mode":       {q: AgentQuickstart{SIReadMode: "safe"}, check: func(c *Config) bool { return c.StorageIntegrity.Agent.ReadMode == "safe" }},
-		"read mode latest": {q: AgentQuickstart{SIReadMode: "unsafe_latest"}, check: func(c *Config) bool {
-			return c.StorageIntegrity.Agent.ReadMode == "unsafe_latest"
-		}},
-		"inline off":      {q: AgentQuickstart{SIInlineValues: "off"}, check: func(c *Config) bool { return !c.StorageIntegrity.Agent.InlineValues.Enabled }},
-		"unknown network": {q: AgentQuickstart{Network: "mainnet-9"}, wantErr: `unknown -network "mainnet-9"`},
-		"bad si":          {q: AgentQuickstart{SI: "yes"}, wantErr: "-si"},
-		"bad lanes":       {q: AgentQuickstart{SILanes: "on"}, wantErr: "-si-lanes"},
-		"bad read mode":   {q: AgentQuickstart{SIReadMode: "fast"}, wantErr: "-si-read-mode"},
-		"bad inline":      {q: AgentQuickstart{SIInlineValues: "maybe"}, wantErr: "-si-inline-values"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			cfg := quickstartBase()
-			err := ApplyAgentQuickstart(cfg, tc.q)
-			if tc.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("err = %v, want %q", err, tc.wantErr)
-				}
-				return
-			}
-			if err != nil || !tc.check(cfg) {
-				t.Fatalf("err=%v cfg=%+v", err, cfg.StorageIntegrity.Agent)
-			}
-		})
-	}
-}
-
-// An invalid value is refused even where the quickstart applies nothing (a
-// server-mode config), so a mistyped flag never passes silently (F20).
-func TestApplyAgentQuickstart_ValuesAreCheckedInServerMode(t *testing.T) {
-	cfg := Default()
-	if err := ApplyAgentQuickstart(&cfg, AgentQuickstart{SIReadMode: "fast"}); err == nil || !strings.Contains(err.Error(), "-si-read-mode") {
-		t.Fatalf("err = %v, want the -si-read-mode refusal", err)
 	}
 }
 
@@ -195,50 +66,6 @@ func TestDefaultAgentStateBase(t *testing.T) {
 			t.Errorf("%s xdg=%q home=%q = %q,%v; want %q,%v", tc.goos, tc.xdg, tc.home, got, ok, tc.want, tc.ok)
 		}
 	}
-	if got := AgentSIStateDir("/b", "devnet2", "0xAB"); got != filepath.Join("/b", "si", "devnet2", "0xab") {
-		t.Fatalf("AgentSIStateDir = %q", got)
-	}
-}
-
-func TestApplyAgentQuickstart_InlineValuesAuto(t *testing.T) {
-	supported := quickstartBase()
-	if err := ApplyAgentQuickstart(supported, AgentQuickstart{GOOS: "linux", GOARCH: "amd64"}); err != nil {
-		t.Fatal(err)
-	}
-	m := supported.Materialize
-	if !supported.StorageIntegrity.Agent.InlineValues.Enabled || !m.Enabled || m.Engine != "native" || m.NativeLibraryRelease != "v0.25.0" || !m.Optional || !m.Implicit {
-		t.Fatalf("inline=%v materialize=%+v; want the optional native default", supported.StorageIntegrity.Agent.InlineValues.Enabled, m)
-	}
-	if err := supported.Validate(); err != nil {
-		t.Fatalf("auto inline values must validate: %v", err)
-	}
-
-	unsupported := quickstartBase()
-	if err := ApplyAgentQuickstart(unsupported, AgentQuickstart{GOOS: "linux", GOARCH: "arm64"}); err != nil {
-		t.Fatal(err)
-	}
-	if unsupported.StorageIntegrity.Agent.InlineValues.Enabled || unsupported.Materialize.Enabled {
-		t.Fatal("without a prebuilt engine inline values stay off")
-	}
-
-	explicit := quickstartBase()
-	explicit.Materialize.Enabled = true
-	explicit.Materialize.Engine = "grpc"
-	explicit.Materialize.ServiceAddr = "127.0.0.1:50051"
-	if err := ApplyAgentQuickstart(explicit, AgentQuickstart{GOOS: "linux", GOARCH: "amd64"}); err != nil {
-		t.Fatal(err)
-	}
-	if explicit.Materialize.Engine != "grpc" || explicit.Materialize.Optional || explicit.Materialize.Implicit {
-		t.Fatalf("an explicit materializer must be kept and stay fail-fast: %+v", explicit.Materialize)
-	}
-
-	forced := quickstartBase()
-	if err := ApplyAgentQuickstart(forced, AgentQuickstart{GOOS: "linux", GOARCH: "arm64", SIInlineValues: "on"}); err != nil {
-		t.Fatal(err)
-	}
-	if !forced.StorageIntegrity.Agent.InlineValues.Enabled || !forced.Materialize.Enabled || forced.Materialize.Optional || !forced.Materialize.Implicit {
-		t.Fatalf("-si-inline-values on must enable a fail-fast materializer: %+v", forced.Materialize)
-	}
 }
 
 // captureQuickstartLogs swaps the package-default logger for one writing
@@ -252,58 +79,6 @@ func captureQuickstartLogs(t *testing.T) *bytes.Buffer {
 	return &buf
 }
 
-// -si auto turns signing on only with an RPC network state. When it resolves
-// to off, one warning says so and names the way to sign anyway (final review
-// M6): an unsigned INSERT into an Active table is refused by the server as a
-// retryable stale-state error the user would otherwise retry forever.
-func TestApplyAgentQuickstart_SIAutoOffWarns(t *testing.T) {
-	logs := captureQuickstartLogs(t)
-	// A pinned agent with an explicit non-RPC source cannot discover.
-	pinned := quickstartBase()
-	pinned.Agent.Upstream = "10.0.0.8:9001"
-	pinned.NetworkState.Source = "network_state.yaml"
-	if err := ApplyAgentQuickstart(pinned, AgentQuickstart{}); err != nil {
-		t.Fatal(err)
-	}
-	if pinned.StorageIntegrity.Agent.Enabled {
-		t.Fatal("-si auto without an RPC network state must stay off")
-	}
-	out := logs.String()
-	if strings.Count(out, "level=WARN") != 1 || !strings.Contains(out, "storage-integrity signing is off") || !strings.Contains(out, "non-RPC network_state.source") ||
-		!strings.Contains(out, "-state") || !strings.Contains(out, "-si on") || !strings.Contains(out, "network_id") {
-		t.Fatalf("want one warning naming why SI is off and the -state / -si on + network_id remedies, got:\n%s", out)
-	}
-
-	// With a config file the preset is not derived unless -network is given;
-	// the warning then names -network as the remedy.
-	logs.Reset()
-	file := quickstartBase()
-	file.Agent.Mode = true
-	file.Agent.Upstream = "10.0.0.8:9001"
-	if err := ApplyAgentQuickstart(file, AgentQuickstart{ConfigFileLoaded: true, SI: "auto"}); err != nil {
-		t.Fatal(err)
-	}
-	out = logs.String()
-	if file.StorageIntegrity.Agent.Enabled || !strings.Contains(out, "no network state source") || !strings.Contains(out, "-network <name>") {
-		t.Fatalf("want SI off with a warning naming -network, got enabled=%v:\n%s", file.StorageIntegrity.Agent.Enabled, out)
-	}
-
-	logs.Reset()
-	rpc := quickstartBase()
-	if err := ApplyAgentQuickstart(rpc, AgentQuickstart{}); err != nil || !rpc.StorageIntegrity.Agent.Enabled {
-		t.Fatalf("an RPC network state enables SI: enabled=%v err=%v", rpc.StorageIntegrity.Agent.Enabled, err)
-	}
-	off := quickstartBase()
-	off.Agent.Upstream = "10.0.0.8:9001"
-	off.NetworkState.Source = "network_state.yaml"
-	if err := ApplyAgentQuickstart(off, AgentQuickstart{SI: "off"}); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(logs.String(), "storage-integrity signing is off") {
-		t.Fatalf("no warning when SI is on, or off on purpose:\n%s", logs.String())
-	}
-}
-
 // An explicitly given -network (or HOUSEGATE_NETWORK) that a configured
 // network_state.source or agent.upstream overrides is reported, not silently
 // dropped (final review M7).
@@ -314,13 +89,13 @@ func TestApplyAgentQuickstart_OverriddenNetworkWarns(t *testing.T) {
 		want   string
 	}{
 		"config source": {func(c *Config) { c.Agent.Mode = true; c.NetworkState.Source = "http://node:10003" }, AgentQuickstart{ConfigFileLoaded: true, Network: "devnet2"}, "network_state.source"},
-		"flag source":   {func(c *Config) { c.Agent.Upstream = "10.0.0.8:9001"; c.NetworkState.Source = "network_state.yaml" }, AgentQuickstart{Network: "devnet2", SI: "off"}, "network_state.source"},
+		"flag source":   {func(c *Config) { c.Agent.Upstream = "10.0.0.8:9001"; c.NetworkState.Source = "network_state.yaml" }, AgentQuickstart{Network: "devnet2"}, "network_state.source"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			logs := captureQuickstartLogs(t)
 			cfg := quickstartBase()
 			tc.mutate(cfg)
-			if err := ApplyAgentQuickstart(cfg, tc.q); err != nil {
+			if err := applyQuickstart(cfg, tc.q); err != nil {
 				t.Fatal(err)
 			}
 			out := logs.String()
@@ -334,7 +109,7 @@ func TestApplyAgentQuickstart_OverriddenNetworkWarns(t *testing.T) {
 	cfg := quickstartBase()
 	cfg.Agent.Mode = true
 	cfg.NetworkState.Source = "http://node:10003"
-	if err := ApplyAgentQuickstart(cfg, AgentQuickstart{ConfigFileLoaded: true}); err != nil {
+	if err := applyQuickstart(cfg, AgentQuickstart{ConfigFileLoaded: true}); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(logs.String(), "is ignored") {
@@ -347,7 +122,7 @@ func TestApplyAgentQuickstart_OverriddenNetworkWarns(t *testing.T) {
 func TestApplyAgentQuickstart_LogsTheConfigFileThatDisablesIt(t *testing.T) {
 	logs := captureQuickstartLogs(t)
 	cfg := quickstartBase()
-	if err := ApplyAgentQuickstart(cfg, AgentQuickstart{ConfigFileLoaded: true, ConfigFile: "config.json"}); err != nil {
+	if err := applyQuickstart(cfg, AgentQuickstart{ConfigFileLoaded: true, ConfigFile: "config.json"}); err != nil {
 		t.Fatal(err)
 	}
 	out := logs.String()
@@ -356,7 +131,7 @@ func TestApplyAgentQuickstart_LogsTheConfigFileThatDisablesIt(t *testing.T) {
 	}
 
 	logs.Reset()
-	if err := ApplyAgentQuickstart(quickstartBase(), AgentQuickstart{}); err != nil {
+	if err := applyQuickstart(quickstartBase(), AgentQuickstart{}); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(logs.String(), "agent quickstart defaults are off") {
@@ -371,7 +146,7 @@ func TestApplyAgentQuickstart_PresetEndpointVerifyYields(t *testing.T) {
 	off := quickstartBase()
 	plain := false
 	off.NetworkState.EndpointTLS = &plain
-	if err := ApplyAgentQuickstart(off, AgentQuickstart{}); err != nil {
+	if err := applyQuickstart(off, AgentQuickstart{}); err != nil {
 		t.Fatal(err)
 	}
 	if off.NetworkState.EndpointTLSEnabled() || off.NetworkState.EndpointVerify != "" || off.NetworkState.EndpointChainID != 0 {
@@ -383,10 +158,90 @@ func TestApplyAgentQuickstart_PresetEndpointVerifyYields(t *testing.T) {
 
 	hostname := quickstartBase()
 	hostname.NetworkState.EndpointVerify = EndpointVerifyHostname
-	if err := ApplyAgentQuickstart(hostname, AgentQuickstart{}); err != nil {
+	if err := applyQuickstart(hostname, AgentQuickstart{}); err != nil {
 		t.Fatal(err)
 	}
 	if hostname.NetworkState.EndpointVerify != EndpointVerifyHostname || hostname.NetworkState.EndpointChainID != 0 || !hostname.NetworkState.EndpointTLSEnabled() {
 		t.Fatalf("an explicit endpoint_verify must win: %+v", hostname.NetworkState)
+	}
+}
+
+func TestApplyAgentQuickstart_NoDefaultNetworkSkipsPreset(t *testing.T) {
+	cfg := quickstartBase()
+	if err := ApplyAgentQuickstart(cfg, AgentQuickstart{}); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Agent.Mode || cfg.Listen != DefaultAgentListen {
+		t.Errorf("mode = %v, listen = %q; want the other defaults applied", cfg.Agent.Mode, cfg.Listen)
+	}
+	if ns := cfg.NetworkState; ns.Source != "" || ns.EndpointTLS != nil || ns.EndpointVerify != "" || ns.EndpointChainID != 0 {
+		t.Errorf("network state = %+v, want it untouched", ns)
+	}
+	if err := ApplyAgentQuickstart(cfg, AgentQuickstart{Network: "devnet2"}); err == nil || !strings.Contains(err.Error(), `unknown -network "devnet2"`) {
+		t.Errorf("a network that the program does not know: %v", err)
+	}
+	before := *cfg
+	if err := ApplyAgentQuickstart(cfg, AgentQuickstart{DefaultNetwork: "devnet2"}); err == nil || !strings.Contains(err.Error(), `the default network "devnet2" is not one of the presets`) || !reflect.DeepEqual(*cfg, before) {
+		t.Errorf("a default network without a preset: %v, network state %+v", err, cfg.NetworkState)
+	}
+}
+
+// recordingExtension adds what it sees to calls.
+type recordingExtension struct {
+	name  string
+	err   error
+	calls *[]string
+}
+
+func (e recordingExtension) Validate() error {
+	*e.calls = append(*e.calls, e.name+" validate")
+	return e.err
+}
+
+func (e recordingExtension) Apply(cfg *Config, quick bool) {
+	*e.calls = append(*e.calls, fmt.Sprintf("%s apply quick=%v agent=%v source=%s listen=%s", e.name, quick, cfg.Agent.Mode, cfg.NetworkState.Source, cfg.Listen))
+}
+
+// TestApplyAgentQuickstart_ExtensionOrder: every value is checked before anything
+// is applied, also for a server, and the extensions see the core defaults.
+func TestApplyAgentQuickstart_ExtensionOrder(t *testing.T) {
+	var calls []string
+	a, b := recordingExtension{name: "a", calls: &calls}, recordingExtension{name: "b", calls: &calls}
+	requireCalls := func(want ...string) {
+		t.Helper()
+		if !slices.Equal(calls, want) {
+			t.Errorf("calls = %q, want %q", calls, want)
+		}
+		calls = nil
+	}
+
+	if err := applyQuickstart(quickstartBase(), AgentQuickstart{}, a, b); err != nil {
+		t.Fatal(err)
+	}
+	requireCalls("a validate", "b validate",
+		"a apply quick=true agent=true source=https://boot.example.com listen=127.0.0.1:9000",
+		"b apply quick=true agent=true source=https://boot.example.com listen=127.0.0.1:9000")
+
+	file := quickstartBase()
+	file.Agent.Mode, file.Listen = true, ":1"
+	if err := applyQuickstart(file, AgentQuickstart{ConfigFileLoaded: true}, a); err != nil {
+		t.Fatal(err)
+	}
+	requireCalls("a validate", "a apply quick=false agent=true source= listen=:1")
+
+	server := Default()
+	if err := applyQuickstart(&server, AgentQuickstart{}, a); err != nil {
+		t.Fatal(err)
+	}
+	requireCalls("a validate")
+
+	a.err, b.err = errors.New("bad a"), errors.New("bad b")
+	untouched := quickstartBase()
+	if err := applyQuickstart(untouched, AgentQuickstart{Network: "other"}, a, b); err == nil || err.Error() != "unknown -network \"other\" (known: devnet2)\nbad a\nbad b" {
+		t.Errorf("err = %v, want all refusals in order", err)
+	}
+	requireCalls("a validate", "b validate")
+	if untouched.Agent.Mode {
+		t.Error("a refused quickstart changed the configuration")
 	}
 }

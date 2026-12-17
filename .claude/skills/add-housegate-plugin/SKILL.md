@@ -27,6 +27,7 @@ manifest.go (root)         Order of the plugin names in every event (serverManif
 build.go (root)            Builds the core plugins and registers them (buildServer / buildAgent)
 pkg/module/                Interface of the optional parts
 pkg/simodule/              The storage-integrity module; registers the storage-integrity plugins
+pkg/siconfig/              The config sections of that module (storage_integrity, lthash)
 ```
 
 **Plugins MUST NOT import `pkg/proxy`.** That's the architectural invariant — plugins depend on small leaf packages, not on the god package. If you find yourself wanting to import `pkg/proxy`, the type you need probably belongs in a leaf package; extract it.
@@ -176,6 +177,8 @@ if c.YourPlugin.Enabled && c.ResolveRedisAddr(c.YourPlugin.RedisAddr) == "" {
 ```
 
 Add the dep to `pkg/config/BUILD.bazel` (`deps` of both `config` library and `config_test` test).
+
+The config of a storage-integrity plugin is not a field of the root config: add it to `StorageIntegrityConfig` in `pkg/siconfig/config.go`, with its default in `Default` and its checks in `validate` or `validateAgent`. When a setting does nothing without the plugin, add both to `pluginNeeds` in `pkg/siconfig/section.go`.
 
 ### Step 4 — Wire into the lib
 

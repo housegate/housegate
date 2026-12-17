@@ -1,4 +1,4 @@
-package config
+package siconfig
 
 import (
 	"os"
@@ -6,45 +6,48 @@ import (
 	"testing"
 	"time"
 
+	"github.com/housegate/housegate/pkg/config"
 	"github.com/housegate/housegate/pkg/plugins/agent"
 )
 
 func TestStorageIntegrityDisabledIsNoOp(t *testing.T) {
-	cfg := Default()
-	if cfg.StorageIntegrity.Ingress.Enabled {
+	cfg := config.Default()
+	if Of(&cfg).Ingress.Enabled {
 		t.Fatal("storage_integrity.ingress.enabled defaulted true, want false")
 	}
-	if cfg.StorageIntegrity.Ingress.RequestTimeout.Duration <= 0 {
-		t.Fatalf("storage_integrity.ingress.request_timeout = %s, want non-zero default", cfg.StorageIntegrity.Ingress.RequestTimeout)
+	if Of(&cfg).Ingress.RequestTimeout.Duration <= 0 {
+		t.Fatalf("storage_integrity.ingress.request_timeout = %s, want non-zero default", Of(&cfg).Ingress.RequestTimeout)
 	}
-	if cfg.StorageIntegrity.Ingress.MaxTokenAge.Duration != time.Minute {
-		t.Fatalf("storage_integrity.ingress.max_token_age = %s, want 1m", cfg.StorageIntegrity.Ingress.MaxTokenAge)
+	if Of(&cfg).Ingress.MaxTokenAge.Duration != time.Minute {
+		t.Fatalf("storage_integrity.ingress.max_token_age = %s, want 1m", Of(&cfg).Ingress.MaxTokenAge)
 	}
-	if cfg.StorageIntegrity.Ingress.MaxPayloadBytes <= 0 {
-		t.Fatalf("storage_integrity.ingress.max_payload_bytes = %d, want positive default", cfg.StorageIntegrity.Ingress.MaxPayloadBytes)
+	if Of(&cfg).Ingress.MaxPayloadBytes <= 0 {
+		t.Fatalf("storage_integrity.ingress.max_payload_bytes = %d, want positive default", Of(&cfg).Ingress.MaxPayloadBytes)
 	}
-	if cfg.StorageIntegrity.Runtime.Enabled {
+	if Of(&cfg).Runtime.Enabled {
 		t.Fatal("storage_integrity.runtime.enabled defaulted true, want false")
 	}
 }
 
 func TestStorageIntegrityIngressConfig_RequiresNetworkID(t *testing.T) {
-	c := Default()
+	c := config.Default()
 	c.Listen = "127.0.0.1:0"
 	c.NetworkState.Source = "ns.yaml"
-	c.StorageIntegrity.Ingress.Enabled = true
-	c.StorageIntegrity.Ingress.AllowedAddresses = []string{"0x0000000000000000000000000000000000000001"}
+	Update(&c, func(si *StorageIntegrityConfig) {
+		si.Ingress.Enabled = true
+		si.Ingress.AllowedAddresses = []string{"0x0000000000000000000000000000000000000001"}
+	})
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "network_id") {
 		t.Fatalf("ingress without network_id must be rejected: %v", err)
 	}
-	c.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
+	Update(&c, func(si *StorageIntegrityConfig) { si.Ingress.NetworkID = "testnet-v2" })
 	if err := c.Validate(); err != nil {
 		t.Fatalf("valid ingress config rejected: %v", err)
 	}
 }
 
 func TestStorageIntegrityBackpressureDefaults(t *testing.T) {
-	bp := Default().StorageIntegrity.Runtime.Backpressure
+	bp := Default().Runtime.Backpressure
 	if !bp.Enabled || bp.UnsafeDatabase != "hg_unsafe" || bp.SafeDatabase != "hg_safe" {
 		t.Fatalf("defaults = %+v", bp)
 	}
@@ -54,21 +57,25 @@ func TestStorageIntegrityBackpressureDefaults(t *testing.T) {
 }
 
 func TestStorageIntegrity_DatabaseNamesArePinnedWithoutRuntime(t *testing.T) {
-	cfg := Default()
-	cfg.StorageIntegrity.Tables = []string{"db.t"}
-	cfg.StorageIntegrity.Runtime.Enabled = false
-	cfg.StorageIntegrity.Runtime.Backpressure.Enabled = true
-	cfg.StorageIntegrity.Runtime.Backpressure.UnsafeDatabase = "hg_unsafe_typo"
-	err := cfg.StorageIntegrity.validate(ModeServer)
+	cfg := config.Default()
+	Update(&cfg, func(si *StorageIntegrityConfig) {
+		si.Tables = []string{"db.t"}
+		si.Runtime.Enabled = false
+		si.Runtime.Backpressure.Enabled = true
+		si.Runtime.Backpressure.UnsafeDatabase = "hg_unsafe_typo"
+	})
+	err := Of(&cfg).validate(config.ModeServer)
 	if err == nil || !strings.Contains(err.Error(), "unsafe_database") {
 		t.Fatalf("validate = %v, want a pinned-name rejection", err)
 	}
 
-	cfg = Default()
-	cfg.StorageIntegrity.Tables = []string{"db.t"}
-	cfg.StorageIntegrity.Runtime.Backpressure.Enabled = false
-	cfg.StorageIntegrity.Runtime.Backpressure.SafeDatabase = "hg_safe_typo"
-	if err := cfg.StorageIntegrity.validate(ModeServer); err == nil ||
+	cfg = config.Default()
+	Update(&cfg, func(si *StorageIntegrityConfig) {
+		si.Tables = []string{"db.t"}
+		si.Runtime.Backpressure.Enabled = false
+		si.Runtime.Backpressure.SafeDatabase = "hg_safe_typo"
+	})
+	if err := Of(&cfg).validate(config.ModeServer); err == nil ||
 		!strings.Contains(err.Error(), "safe_database") {
 		t.Fatalf("validate = %v, want a pinned-name rejection even with backpressure disabled", err)
 	}
@@ -81,73 +88,89 @@ func TestStorageIntegrityPromoteDatabaseIsPinned(t *testing.T) {
 }
 
 func TestStorageIntegrityBackpressure_RefreshTimeoutAndSnapshotTTL(t *testing.T) {
-	base := func() Config {
-		cfg := Default()
-		cfg.StorageIntegrity.Tables = []string{"db.t"}
-		cfg.StorageIntegrity.Ingress.Enabled = true
-		cfg.StorageIntegrity.Ingress.NetworkID = "net"
-		cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{"0x1"}
-		cfg.StorageIntegrity.Runtime.Enabled = true
-		cfg.StorageIntegrity.Runtime.ExpectedSource = "node-1"
-		cfg.StorageIntegrity.Runtime.JournalDir = "/tmp/j"
-		cfg.StorageIntegrity.Runtime.PayloadSpoolDir = "/tmp/p"
+	base := func() config.Config {
+		cfg := config.Default()
+		Update(&cfg, func(si *StorageIntegrityConfig) {
+			si.Tables = []string{"db.t"}
+			si.Ingress.Enabled = true
+			si.Ingress.NetworkID = "net"
+			si.Ingress.AllowedAddresses = []string{"0x1"}
+			si.Runtime.Enabled = true
+			si.Runtime.ExpectedSource = "node-1"
+			si.Runtime.JournalDir = "/tmp/j"
+			si.Runtime.PayloadSpoolDir = "/tmp/p"
+		})
 		return cfg
 	}
-	if got := Default().StorageIntegrity.Runtime.Backpressure.RefreshTimeout.Duration; got != 2*time.Second {
+	if got := Default().Runtime.Backpressure.RefreshTimeout.Duration; got != 2*time.Second {
 		t.Fatalf("default refresh_timeout = %s, want 2s", got)
 	}
-	if got := Default().StorageIntegrity.Runtime.Backpressure.SnapshotTTL.Duration; got != 6*time.Second {
+	if got := Default().Runtime.Backpressure.SnapshotTTL.Duration; got != 6*time.Second {
 		t.Fatalf("default snapshot_ttl = %s, want 6s", got)
 	}
 	cfg := base()
-	cfg.StorageIntegrity.Runtime.Backpressure.RefreshTimeout = Duration{}
-	if err := cfg.StorageIntegrity.validate(ModeServer); err == nil ||
+	Update(&cfg, func(si *StorageIntegrityConfig) { si.Runtime.Backpressure.RefreshTimeout = config.Duration{} })
+	if err := Of(&cfg).validate(config.ModeServer); err == nil ||
 		!strings.Contains(err.Error(), "refresh_timeout") {
 		t.Fatalf("zero refresh_timeout error = %v", err)
 	}
 	cfg = base()
-	cfg.StorageIntegrity.Runtime.Backpressure.SnapshotTTL = Duration{Duration: time.Second}
-	if err := cfg.StorageIntegrity.validate(ModeServer); err == nil ||
+	Update(&cfg, func(si *StorageIntegrityConfig) {
+		si.Runtime.Backpressure.SnapshotTTL = config.Duration{Duration: time.Second}
+	})
+	if err := Of(&cfg).validate(config.ModeServer); err == nil ||
 		!strings.Contains(err.Error(), "snapshot_ttl") {
 		t.Fatalf("snapshot_ttl below refresh_timeout error = %v", err)
 	}
 }
 
 func TestConfigValidateStorageIntegrityBackpressure(t *testing.T) {
-	valid := func(t *testing.T) *Config {
+	valid := func(t *testing.T) *config.Config {
 		cfg := storageIntegrityRuntimeConfigFixture(t)
-		cfg.StorageIntegrity.Runtime.Backpressure = StorageIntegrityRuntimeBackpressureConfig{
-			Enabled: true, UnsafeDatabase: "hg_unsafe", SafeDatabase: "hg_safe",
-			PollInterval: Duration{Duration: 2 * time.Second}, RefreshTimeout: Duration{Duration: 2 * time.Second},
-			SnapshotTTL: Duration{Duration: 6 * time.Second}, SoftPartsPerPartition: 2400, HardPartsPerPartition: 2950,
-		}
+		Update(&cfg, func(si *StorageIntegrityConfig) {
+			si.Runtime.Backpressure = StorageIntegrityRuntimeBackpressureConfig{
+				Enabled: true, UnsafeDatabase: "hg_unsafe", SafeDatabase: "hg_safe",
+				PollInterval: config.Duration{Duration: 2 * time.Second}, RefreshTimeout: config.Duration{Duration: 2 * time.Second},
+				SnapshotTTL: config.Duration{Duration: 6 * time.Second}, SoftPartsPerPartition: 2400, HardPartsPerPartition: 2950,
+			}
+		})
 		return &cfg
 	}
 	if err := valid(t).Validate(); err != nil {
 		t.Fatalf("valid runtime config: %v", err)
 	}
 	cases := map[string]struct {
-		mutate func(*Config)
+		mutate func(*config.Config)
 		want   string
 	}{
-		"soft must be positive":   {func(c *Config) { c.StorageIntegrity.Runtime.Backpressure.SoftPartsPerPartition = 0 }, "backpressure.soft_parts_per_partition"},
-		"hard must exceed soft":   {func(c *Config) { c.StorageIntegrity.Runtime.Backpressure.HardPartsPerPartition = 2400 }, "backpressure.hard_parts_per_partition"},
-		"hard below pinned throw": {func(c *Config) { c.StorageIntegrity.Runtime.Backpressure.HardPartsPerPartition = 3000 }, "backpressure.hard_parts_per_partition"},
-		"poll interval positive":  {func(c *Config) { c.StorageIntegrity.Runtime.Backpressure.PollInterval.Duration = 0 }, "backpressure.poll_interval"},
-		"unsafe database required": {func(c *Config) {
-			c.StorageIntegrity.Runtime.Backpressure.UnsafeDatabase = " "
+		"soft must be positive": {func(c *config.Config) {
+			Update(c, func(si *StorageIntegrityConfig) { si.Runtime.Backpressure.SoftPartsPerPartition = 0 })
+		}, "backpressure.soft_parts_per_partition"},
+		"hard must exceed soft": {func(c *config.Config) {
+			Update(c, func(si *StorageIntegrityConfig) { si.Runtime.Backpressure.HardPartsPerPartition = 2400 })
+		}, "backpressure.hard_parts_per_partition"},
+		"hard below pinned throw": {func(c *config.Config) {
+			Update(c, func(si *StorageIntegrityConfig) { si.Runtime.Backpressure.HardPartsPerPartition = 3000 })
+		}, "backpressure.hard_parts_per_partition"},
+		"poll interval positive": {func(c *config.Config) {
+			Update(c, func(si *StorageIntegrityConfig) { si.Runtime.Backpressure.PollInterval.Duration = 0 })
+		}, "backpressure.poll_interval"},
+		"unsafe database required": {func(c *config.Config) {
+			Update(c, func(si *StorageIntegrityConfig) { si.Runtime.Backpressure.UnsafeDatabase = " " })
 		}, "backpressure.unsafe_database"},
-		"unsafe database is protocol owned": {func(c *Config) {
-			c.StorageIntegrity.Runtime.Backpressure.UnsafeDatabase = "shadow_unsafe"
+		"unsafe database is protocol owned": {func(c *config.Config) {
+			Update(c, func(si *StorageIntegrityConfig) { si.Runtime.Backpressure.UnsafeDatabase = "shadow_unsafe" })
 		}, `backpressure.unsafe_database must be "hg_unsafe"`},
-		"safe database required": {func(c *Config) {
-			c.StorageIntegrity.Runtime.Backpressure.SafeDatabase = " "
+		"safe database required": {func(c *config.Config) {
+			Update(c, func(si *StorageIntegrityConfig) { si.Runtime.Backpressure.SafeDatabase = " " })
 		}, "backpressure.safe_database"},
-		"safe database is protocol owned": {func(c *Config) {
-			c.StorageIntegrity.Runtime.Backpressure.SafeDatabase = "shadow_safe"
+		"safe database is protocol owned": {func(c *config.Config) {
+			Update(c, func(si *StorageIntegrityConfig) { si.Runtime.Backpressure.SafeDatabase = "shadow_safe" })
 		}, `backpressure.safe_database must be "hg_safe"`},
-		"safe and unsafe databases differ": {func(c *Config) {
-			c.StorageIntegrity.Runtime.Backpressure.SafeDatabase = c.StorageIntegrity.Runtime.Backpressure.UnsafeDatabase
+		"safe and unsafe databases differ": {func(c *config.Config) {
+			Update(c, func(si *StorageIntegrityConfig) {
+				si.Runtime.Backpressure.SafeDatabase = si.Runtime.Backpressure.UnsafeDatabase
+			})
 		}, "backpressure.safe_database must differ"},
 	}
 	for name, tc := range cases {
@@ -162,37 +185,53 @@ func TestConfigValidateStorageIntegrityBackpressure(t *testing.T) {
 	}
 	t.Run("disabled skips limit validation", func(t *testing.T) {
 		cfg := valid(t)
-		cfg.StorageIntegrity.Runtime.Backpressure.Enabled = false
-		cfg.StorageIntegrity.Runtime.Backpressure.SoftPartsPerPartition = 0
+		Update(cfg, func(si *StorageIntegrityConfig) {
+			si.Runtime.Backpressure.Enabled = false
+			si.Runtime.Backpressure.SoftPartsPerPartition = 0
+		})
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("disabled backpressure must not validate limits: %v", err)
 		}
 	})
 }
 
+func minimalServerConfig(t *testing.T) config.Config {
+	t.Helper()
+	return config.Config{
+		Listen:               ":9001",
+		Upstream:             "ch:9000",
+		RedisDefaultAddr:     "localhost:6379",
+		CkhManagerConfigPath: "/etc/ckh.json",
+	}
+}
+
 func TestConfigValidateStorageIntegrityIngress(t *testing.T) {
 	base := minimalServerConfig(t)
-	base.StorageIntegrity.Ingress.Enabled = true
-	base.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
-	base.StorageIntegrity.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
-	base.StorageIntegrity.Ingress.MaxTokenAge.Duration = time.Minute
-	base.StorageIntegrity.Ingress.RequestTimeout.Duration = 5 * time.Second
-	base.StorageIntegrity.Ingress.MaxPayloadBytes = defaultStorageIntegrityMaxPayloadBytes
+	Update(&base, func(si *StorageIntegrityConfig) {
+		si.Ingress.Enabled = true
+		si.Ingress.NetworkID = "testnet-v2"
+		si.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
+		si.Ingress.MaxTokenAge.Duration = time.Minute
+		si.Ingress.RequestTimeout.Duration = 5 * time.Second
+		si.Ingress.MaxPayloadBytes = defaultStorageIntegrityMaxPayloadBytes
+	})
 	if err := base.Validate(); err != nil {
 		t.Fatalf("storage integrity ingress server config should validate: %v", err)
 	}
 
 	t.Run("agent mode rejected", func(t *testing.T) {
-		cfg := Config{
+		cfg := config.Config{
 			Listen: ":9001",
 			Agent:  agentConfigForStorageIntegrityTest(),
 		}
-		cfg.StorageIntegrity.Ingress.Enabled = true
-		cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
-		cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
-		cfg.StorageIntegrity.Ingress.MaxTokenAge.Duration = time.Minute
-		cfg.StorageIntegrity.Ingress.RequestTimeout.Duration = 5 * time.Second
-		cfg.StorageIntegrity.Ingress.MaxPayloadBytes = defaultStorageIntegrityMaxPayloadBytes
+		Update(&cfg, func(si *StorageIntegrityConfig) {
+			si.Ingress.Enabled = true
+			si.Ingress.NetworkID = "testnet-v2"
+			si.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
+			si.Ingress.MaxTokenAge.Duration = time.Minute
+			si.Ingress.RequestTimeout.Duration = 5 * time.Second
+			si.Ingress.MaxPayloadBytes = defaultStorageIntegrityMaxPayloadBytes
+		})
 		err := cfg.Validate()
 		if err == nil || !strings.Contains(err.Error(), "storage_integrity.ingress is server mode only") {
 			t.Fatalf("Validate err = %v, want server-mode rejection", err)
@@ -201,7 +240,7 @@ func TestConfigValidateStorageIntegrityIngress(t *testing.T) {
 
 	t.Run("empty allowlist is open (spec 2026-10-09 D1)", func(t *testing.T) {
 		cfg := base
-		cfg.StorageIntegrity.Ingress.AllowedAddresses = nil
+		Update(&cfg, func(si *StorageIntegrityConfig) { si.Ingress.AllowedAddresses = nil })
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("an empty allowed_addresses must validate: %v", err)
 		}
@@ -209,7 +248,7 @@ func TestConfigValidateStorageIntegrityIngress(t *testing.T) {
 
 	t.Run("network_id still required", func(t *testing.T) {
 		cfg := base
-		cfg.StorageIntegrity.Ingress.NetworkID = ""
+		Update(&cfg, func(si *StorageIntegrityConfig) { si.Ingress.NetworkID = "" })
 		err := cfg.Validate()
 		if err == nil || !strings.Contains(err.Error(), "storage_integrity.ingress.network_id is required") {
 			t.Fatalf("Validate err = %v, want network_id rejection", err)
@@ -228,8 +267,10 @@ func TestConfigValidateStorageIntegrityIngress(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				cfg := base
-				cfg.StorageIntegrity.Ingress.AllowedAddresses = nil
-				cfg.StorageIntegrity.Ingress.DeniedAddresses = tc.denied
+				Update(&cfg, func(si *StorageIntegrityConfig) {
+					si.Ingress.AllowedAddresses = nil
+					si.Ingress.DeniedAddresses = tc.denied
+				})
 				err := cfg.Validate()
 				if err == nil || !strings.Contains(err.Error(), "storage_integrity.ingress.denied_addresses") || !strings.Contains(err.Error(), tc.want) {
 					t.Fatalf("Validate err = %v, want a denied_addresses %q rejection", err, tc.want)
@@ -237,8 +278,10 @@ func TestConfigValidateStorageIntegrityIngress(t *testing.T) {
 			})
 		}
 		cfg := base
-		cfg.StorageIntegrity.Ingress.AllowedAddresses = nil
-		cfg.StorageIntegrity.Ingress.DeniedAddresses = []string{"0x1111111111111111111111111111111111111111"}
+		Update(&cfg, func(si *StorageIntegrityConfig) {
+			si.Ingress.AllowedAddresses = nil
+			si.Ingress.DeniedAddresses = []string{"0x1111111111111111111111111111111111111111"}
+		})
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("a valid denylist must validate: %v", err)
 		}
@@ -246,12 +289,14 @@ func TestConfigValidateStorageIntegrityIngress(t *testing.T) {
 
 	t.Run("positive timeout required", func(t *testing.T) {
 		cfg := minimalServerConfig(t)
-		cfg.StorageIntegrity.Ingress.Enabled = true
-		cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
-		cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
-		cfg.StorageIntegrity.Ingress.MaxTokenAge.Duration = time.Minute
-		cfg.StorageIntegrity.Ingress.RequestTimeout.Duration = 0
-		cfg.StorageIntegrity.Ingress.MaxPayloadBytes = defaultStorageIntegrityMaxPayloadBytes
+		Update(&cfg, func(si *StorageIntegrityConfig) {
+			si.Ingress.Enabled = true
+			si.Ingress.NetworkID = "testnet-v2"
+			si.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
+			si.Ingress.MaxTokenAge.Duration = time.Minute
+			si.Ingress.RequestTimeout.Duration = 0
+			si.Ingress.MaxPayloadBytes = defaultStorageIntegrityMaxPayloadBytes
+		})
 		err := cfg.Validate()
 		if err == nil || !strings.Contains(err.Error(), "request_timeout") {
 			t.Fatalf("Validate err = %v, want timeout rejection", err)
@@ -260,12 +305,14 @@ func TestConfigValidateStorageIntegrityIngress(t *testing.T) {
 
 	t.Run("positive max payload required", func(t *testing.T) {
 		cfg := minimalServerConfig(t)
-		cfg.StorageIntegrity.Ingress.Enabled = true
-		cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
-		cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
-		cfg.StorageIntegrity.Ingress.MaxTokenAge.Duration = time.Minute
-		cfg.StorageIntegrity.Ingress.RequestTimeout.Duration = 5 * time.Second
-		cfg.StorageIntegrity.Ingress.MaxPayloadBytes = 0
+		Update(&cfg, func(si *StorageIntegrityConfig) {
+			si.Ingress.Enabled = true
+			si.Ingress.NetworkID = "testnet-v2"
+			si.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
+			si.Ingress.MaxTokenAge.Duration = time.Minute
+			si.Ingress.RequestTimeout.Duration = 5 * time.Second
+			si.Ingress.MaxPayloadBytes = 0
+		})
 		err := cfg.Validate()
 		if err == nil || !strings.Contains(err.Error(), "max_payload_bytes") {
 			t.Fatalf("Validate err = %v, want max payload rejection", err)
@@ -274,8 +321,10 @@ func TestConfigValidateStorageIntegrityIngress(t *testing.T) {
 
 	t.Run("runtime enabled requires ingress", func(t *testing.T) {
 		cfg := minimalServerConfig(t)
-		cfg.StorageIntegrity.Runtime.Enabled = true
-		cfg.StorageIntegrity.Runtime.ExpectedSource = "snode-A"
+		Update(&cfg, func(si *StorageIntegrityConfig) {
+			si.Runtime.Enabled = true
+			si.Runtime.ExpectedSource = "snode-A"
+		})
 		err := cfg.Validate()
 		if err == nil || !strings.Contains(err.Error(), "storage_integrity.runtime.enabled requires storage_integrity.ingress.enabled") {
 			t.Fatalf("Validate err = %v, want runtime ingress dependency rejection", err)
@@ -284,13 +333,15 @@ func TestConfigValidateStorageIntegrityIngress(t *testing.T) {
 
 	t.Run("runtime enabled requires expected source", func(t *testing.T) {
 		cfg := minimalServerConfig(t)
-		cfg.StorageIntegrity.Ingress.Enabled = true
-		cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
-		cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
-		cfg.StorageIntegrity.Ingress.MaxTokenAge.Duration = time.Minute
-		cfg.StorageIntegrity.Ingress.RequestTimeout.Duration = 5 * time.Second
-		cfg.StorageIntegrity.Ingress.MaxPayloadBytes = defaultStorageIntegrityMaxPayloadBytes
-		cfg.StorageIntegrity.Runtime.Enabled = true
+		Update(&cfg, func(si *StorageIntegrityConfig) {
+			si.Ingress.Enabled = true
+			si.Ingress.NetworkID = "testnet-v2"
+			si.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
+			si.Ingress.MaxTokenAge.Duration = time.Minute
+			si.Ingress.RequestTimeout.Duration = 5 * time.Second
+			si.Ingress.MaxPayloadBytes = defaultStorageIntegrityMaxPayloadBytes
+			si.Runtime.Enabled = true
+		})
 		err := cfg.Validate()
 		if err == nil || !strings.Contains(err.Error(), "storage_integrity.runtime.expected_source") {
 			t.Fatalf("Validate err = %v, want expected source rejection", err)
@@ -299,14 +350,16 @@ func TestConfigValidateStorageIntegrityIngress(t *testing.T) {
 
 	t.Run("runtime enabled requires durable runtime config", func(t *testing.T) {
 		cfg := minimalServerConfig(t)
-		cfg.StorageIntegrity.Ingress.Enabled = true
-		cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
-		cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
-		cfg.StorageIntegrity.Ingress.MaxTokenAge.Duration = time.Minute
-		cfg.StorageIntegrity.Ingress.RequestTimeout.Duration = 5 * time.Second
-		cfg.StorageIntegrity.Ingress.MaxPayloadBytes = defaultStorageIntegrityMaxPayloadBytes
-		cfg.StorageIntegrity.Runtime.Enabled = true
-		cfg.StorageIntegrity.Runtime.ExpectedSource = "snode-A"
+		Update(&cfg, func(si *StorageIntegrityConfig) {
+			si.Ingress.Enabled = true
+			si.Ingress.NetworkID = "testnet-v2"
+			si.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
+			si.Ingress.MaxTokenAge.Duration = time.Minute
+			si.Ingress.RequestTimeout.Duration = 5 * time.Second
+			si.Ingress.MaxPayloadBytes = defaultStorageIntegrityMaxPayloadBytes
+			si.Runtime.Enabled = true
+			si.Runtime.ExpectedSource = "snode-A"
+		})
 		err := cfg.Validate()
 		if err == nil {
 			t.Fatal("Validate succeeded without durable runtime config")
@@ -324,7 +377,7 @@ func TestConfigValidateStorageIntegrityIngress(t *testing.T) {
 
 	t.Run("runtime enabled requires storage_integrity.enabled", func(t *testing.T) {
 		cfg := storageIntegrityRuntimeConfigFixture(t)
-		cfg.StorageIntegrity.Tables = nil
+		Update(&cfg, func(si *StorageIntegrityConfig) { si.Tables = nil })
 		err := cfg.Validate()
 		if err == nil || !strings.Contains(err.Error(), "storage_integrity.enabled is required when storage_integrity.runtime.enabled") {
 			t.Fatalf("Validate err = %v", err)
@@ -333,7 +386,9 @@ func TestConfigValidateStorageIntegrityIngress(t *testing.T) {
 
 	t.Run("legacy merge_guard.tables key is a pointed error", func(t *testing.T) {
 		cfg := storageIntegrityRuntimeConfigFixture(t)
-		cfg.StorageIntegrity.Runtime.MergeGuard.LegacyTables = []StorageIntegrityRuntimeMergeTableConfig{{Database: "hg_unsafe", Table: "events"}}
+		Update(&cfg, func(si *StorageIntegrityConfig) {
+			si.Runtime.MergeGuard.LegacyTables = []StorageIntegrityRuntimeMergeTableConfig{{Database: "hg_unsafe", Table: "events"}}
+		})
 		err := cfg.Validate()
 		if err == nil || !strings.Contains(err.Error(), "storage_integrity.runtime.merge_guard.tables was renamed to storage_integrity.tables") {
 			t.Fatalf("Validate err = %v", err)
@@ -342,15 +397,17 @@ func TestConfigValidateStorageIntegrityIngress(t *testing.T) {
 
 	t.Run("tables entries must be logical db.table ids, unique, server-mode only", func(t *testing.T) {
 		cfg := storageIntegrityRuntimeConfigFixture(t)
-		cfg.StorageIntegrity.Tables = []string{
-			"tenant.events",
-			"noDot",
-			"a.b.c",
-			"tenant.events",
-			"1tenant.events",
-			"tenant.event-name",
-			"tenant .events",
-		}
+		Update(&cfg, func(si *StorageIntegrityConfig) {
+			si.Tables = []string{
+				"tenant.events",
+				"noDot",
+				"a.b.c",
+				"tenant.events",
+				"1tenant.events",
+				"tenant.event-name",
+				"tenant .events",
+			}
+		})
 		err := cfg.Validate()
 		if err == nil {
 			t.Fatal("Validate succeeded with malformed table ids")
@@ -371,7 +428,7 @@ func TestConfigValidateStorageIntegrityIngress(t *testing.T) {
 
 	t.Run("tables reject non-injective physical names without runtime", func(t *testing.T) {
 		cfg := minimalServerConfig(t)
-		cfg.StorageIntegrity.Tables = []string{"a.b__c", "a__b.c"}
+		Update(&cfg, func(si *StorageIntegrityConfig) { si.Tables = []string{"a.b__c", "a__b.c"} })
 		err := cfg.Validate()
 		if err == nil {
 			t.Fatal("Validate succeeded with colliding storage-integrity physical table names")
@@ -385,19 +442,21 @@ func TestConfigValidateStorageIntegrityIngress(t *testing.T) {
 
 	t.Run("read.default_mode validation", func(t *testing.T) {
 		cfg := minimalServerConfig(t)
-		cfg.StorageIntegrity.Tables = []string{"tenant.events"}
+		Update(&cfg, func(si *StorageIntegrityConfig) { si.Tables = []string{"tenant.events"} })
 		for _, ok := range []string{"", "safe", "unsafe_latest"} {
-			cfg.StorageIntegrity.Read.DefaultMode = ok
+			Update(&cfg, func(si *StorageIntegrityConfig) { si.Read.DefaultMode = ok })
 			if err := cfg.Validate(); err != nil {
 				t.Fatalf("default_mode %q: %v", ok, err)
 			}
 		}
-		cfg.StorageIntegrity.Read.DefaultMode = "latest"
+		Update(&cfg, func(si *StorageIntegrityConfig) { si.Read.DefaultMode = "latest" })
 		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), `storage_integrity.read.default_mode "latest" must be safe or unsafe_latest`) {
 			t.Fatalf("Validate err = %v", err)
 		}
-		cfg.StorageIntegrity.Read.DefaultMode = "safe"
-		cfg.StorageIntegrity.Tables = nil
+		Update(&cfg, func(si *StorageIntegrityConfig) {
+			si.Read.DefaultMode = "safe"
+			si.Tables = nil
+		})
 		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "storage_integrity.read.default_mode requires storage_integrity.enabled") {
 			t.Fatalf("Validate err = %v", err)
 		}
@@ -405,10 +464,12 @@ func TestConfigValidateStorageIntegrityIngress(t *testing.T) {
 
 	t.Run("agent mode error does not suppress table and read diagnostics", func(t *testing.T) {
 		cfg := minimalServerConfig(t)
-		cfg.StorageIntegrity.Agent.Enabled = true
-		cfg.StorageIntegrity.Tables = []string{"noDot", "noDot"}
-		cfg.StorageIntegrity.Read.DefaultMode = "latest"
-		cfg.StorageIntegrity.Runtime.MergeGuard.LegacyTables = []StorageIntegrityRuntimeMergeTableConfig{{Database: "hg_unsafe", Table: "events"}}
+		Update(&cfg, func(si *StorageIntegrityConfig) {
+			si.Agent.Enabled = true
+			si.Tables = []string{"noDot", "noDot"}
+			si.Read.DefaultMode = "latest"
+			si.Runtime.MergeGuard.LegacyTables = []StorageIntegrityRuntimeMergeTableConfig{{Database: "hg_unsafe", Table: "events"}}
+		})
 		err := cfg.Validate()
 		if err == nil {
 			t.Fatal("Validate succeeded with invalid combined storage-integrity config")
@@ -428,7 +489,7 @@ func TestConfigValidateStorageIntegrityIngress(t *testing.T) {
 
 	t.Run("runtime merge guard requires positive reassert interval", func(t *testing.T) {
 		cfg := storageIntegrityRuntimeConfigFixture(t)
-		cfg.StorageIntegrity.Runtime.MergeGuard.ReassertInterval.Duration = 0
+		Update(&cfg, func(si *StorageIntegrityConfig) { si.Runtime.MergeGuard.ReassertInterval.Duration = 0 })
 		err := cfg.Validate()
 		if err == nil || !strings.Contains(err.Error(), "storage_integrity.runtime.merge_guard.reassert_interval") {
 			t.Fatalf("Validate err = %v, want reassert interval rejection", err)
@@ -437,8 +498,10 @@ func TestConfigValidateStorageIntegrityIngress(t *testing.T) {
 
 	t.Run("runtime payload lease requires positive refresh policy", func(t *testing.T) {
 		cfg := storageIntegrityRuntimeConfigFixture(t)
-		cfg.StorageIntegrity.Runtime.PayloadLease.RefreshInterval.Duration = 0
-		cfg.StorageIntegrity.Runtime.PayloadLease.RefreshBefore.Duration = 0
+		Update(&cfg, func(si *StorageIntegrityConfig) {
+			si.Runtime.PayloadLease.RefreshInterval.Duration = 0
+			si.Runtime.PayloadLease.RefreshBefore.Duration = 0
+		})
 		err := cfg.Validate()
 		if err == nil {
 			t.Fatal("Validate succeeded with zero payload lease refresh policy")
@@ -461,23 +524,25 @@ func TestConfigValidateStorageIntegrityIngress(t *testing.T) {
 	})
 }
 
-func storageIntegrityRuntimeConfigFixture(t *testing.T) Config {
+func storageIntegrityRuntimeConfigFixture(t *testing.T) config.Config {
 	t.Helper()
 	cfg := minimalServerConfig(t)
-	cfg.StorageIntegrity.Ingress.Enabled = true
-	cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
-	cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
-	cfg.StorageIntegrity.Ingress.MaxTokenAge.Duration = time.Minute
-	cfg.StorageIntegrity.Ingress.RequestTimeout.Duration = 5 * time.Second
-	cfg.StorageIntegrity.Ingress.MaxPayloadBytes = defaultStorageIntegrityMaxPayloadBytes
-	cfg.StorageIntegrity.Runtime.Enabled = true
-	cfg.StorageIntegrity.Runtime.ExpectedSource = "snode-A"
-	cfg.StorageIntegrity.Runtime.JournalDir = "/var/lib/housegate/storage-integrity/journal"
-	cfg.StorageIntegrity.Runtime.PayloadSpoolDir = "/var/lib/housegate/storage-integrity/payload-spool"
-	cfg.StorageIntegrity.Runtime.PayloadLease.RefreshInterval.Duration = time.Second
-	cfg.StorageIntegrity.Runtime.PayloadLease.RefreshBefore.Duration = 30 * time.Second
-	cfg.StorageIntegrity.Runtime.MergeGuard.ReassertInterval.Duration = 30 * time.Second
-	cfg.StorageIntegrity.Tables = []string{"tenant.events"}
+	Update(&cfg, func(si *StorageIntegrityConfig) {
+		si.Ingress.Enabled = true
+		si.Ingress.NetworkID = "testnet-v2"
+		si.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
+		si.Ingress.MaxTokenAge.Duration = time.Minute
+		si.Ingress.RequestTimeout.Duration = 5 * time.Second
+		si.Ingress.MaxPayloadBytes = defaultStorageIntegrityMaxPayloadBytes
+		si.Runtime.Enabled = true
+		si.Runtime.ExpectedSource = "snode-A"
+		si.Runtime.JournalDir = "/var/lib/housegate/storage-integrity/journal"
+		si.Runtime.PayloadSpoolDir = "/var/lib/housegate/storage-integrity/payload-spool"
+		si.Runtime.PayloadLease.RefreshInterval.Duration = time.Second
+		si.Runtime.PayloadLease.RefreshBefore.Duration = 30 * time.Second
+		si.Runtime.MergeGuard.ReassertInterval.Duration = 30 * time.Second
+		si.Tables = []string{"tenant.events"}
+	})
 	return cfg
 }
 
@@ -503,21 +568,23 @@ func TestStorageIntegrityPhysicalNaming(t *testing.T) {
 
 func TestConfigStorageIntegritySafeMerges(t *testing.T) {
 	t.Run("defaults off", func(t *testing.T) {
-		cfg := Default()
-		if cfg.StorageIntegrity.SafeMerges.AllowNativeBackgroundMerges {
+		cfg := config.Default()
+		if Of(&cfg).SafeMerges.AllowNativeBackgroundMerges {
 			t.Fatal("safe_merges.allow_native_background_merges defaulted true, want false")
 		}
 	})
 
 	t.Run("enabling native merges rejected", func(t *testing.T) {
 		cfg := minimalServerConfig(t)
-		cfg.StorageIntegrity.Ingress.Enabled = true
-		cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
-		cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
-		cfg.StorageIntegrity.Ingress.MaxTokenAge.Duration = time.Minute
-		cfg.StorageIntegrity.Ingress.RequestTimeout.Duration = 5 * time.Second
-		cfg.StorageIntegrity.Ingress.MaxPayloadBytes = defaultStorageIntegrityMaxPayloadBytes
-		cfg.StorageIntegrity.SafeMerges.AllowNativeBackgroundMerges = true
+		Update(&cfg, func(si *StorageIntegrityConfig) {
+			si.Ingress.Enabled = true
+			si.Ingress.NetworkID = "testnet-v2"
+			si.Ingress.AllowedAddresses = []string{"0x1111111111111111111111111111111111111111"}
+			si.Ingress.MaxTokenAge.Duration = time.Minute
+			si.Ingress.RequestTimeout.Duration = 5 * time.Second
+			si.Ingress.MaxPayloadBytes = defaultStorageIntegrityMaxPayloadBytes
+			si.SafeMerges.AllowNativeBackgroundMerges = true
+		})
 		err := cfg.Validate()
 		if err == nil || !strings.Contains(err.Error(), "allow_native_background_merges") {
 			t.Fatalf("Validate err = %v, want native-merges rejection", err)
@@ -534,7 +601,7 @@ func agentConfigForStorageIntegrityTest() agent.Config {
 }
 
 func TestStorageIntegrityAccountQuotaDefaults(t *testing.T) {
-	q := Default().StorageIntegrity.Ingress.AccountQuota
+	q := Default().Ingress.AccountQuota
 	if q.Mode != "off" || q.StatementsPerSecond != 20 || q.StatementBurst != 200 ||
 		q.BytesPerSecond != 8<<20 || q.ByteBurst != 256<<20 {
 		t.Fatalf("account_quota defaults = %+v", q)
@@ -542,32 +609,44 @@ func TestStorageIntegrityAccountQuotaDefaults(t *testing.T) {
 }
 
 func TestStorageIntegrityAccountQuotaValidate(t *testing.T) {
-	valid := func() Config {
-		c := Default()
+	valid := func() config.Config {
+		c := config.Default()
 		c.Listen = "127.0.0.1:0"
 		c.NetworkState.Source = "ns.yaml"
-		c.StorageIntegrity.Ingress.Enabled = true
-		c.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
-		c.StorageIntegrity.Ingress.AccountQuota.Mode = "enforce"
+		Update(&c, func(si *StorageIntegrityConfig) {
+			si.Ingress.Enabled = true
+			si.Ingress.NetworkID = "testnet-v2"
+			si.Ingress.AccountQuota.Mode = "enforce"
+		})
 		return c
 	}
 	for _, mode := range []string{"", "off", "dry_run", "enforce"} {
 		c := valid()
-		c.StorageIntegrity.Ingress.AccountQuota.Mode = mode
+		Update(&c, func(si *StorageIntegrityConfig) { si.Ingress.AccountQuota.Mode = mode })
 		if err := c.Validate(); err != nil {
 			t.Fatalf("mode %q rejected: %v", mode, err)
 		}
 	}
 	for name, tc := range map[string]struct {
-		mutate func(*Config)
+		mutate func(*config.Config)
 		want   string
 	}{
-		"unknown mode":         {func(c *Config) { c.StorageIntegrity.Ingress.AccountQuota.Mode = "strict" }, "must be off, dry_run or enforce"},
-		"ingress disabled":     {func(c *Config) { c.StorageIntegrity.Ingress.Enabled = false }, "account_quota.mode requires storage_integrity.ingress.enabled"},
-		"zero statement rate":  {func(c *Config) { c.StorageIntegrity.Ingress.AccountQuota.StatementsPerSecond = 0 }, "statements_per_second"},
-		"zero statement burst": {func(c *Config) { c.StorageIntegrity.Ingress.AccountQuota.StatementBurst = 0 }, "statement_burst"},
-		"zero byte rate":       {func(c *Config) { c.StorageIntegrity.Ingress.AccountQuota.BytesPerSecond = 0 }, "bytes_per_second"},
-		"burst below payload":  {func(c *Config) { c.StorageIntegrity.Ingress.AccountQuota.ByteBurst = 1 << 20 }, "byte_burst"},
+		"unknown mode": {func(c *config.Config) {
+			Update(c, func(si *StorageIntegrityConfig) { si.Ingress.AccountQuota.Mode = "strict" })
+		}, "must be off, dry_run or enforce"},
+		"ingress disabled": {func(c *config.Config) { Update(c, func(si *StorageIntegrityConfig) { si.Ingress.Enabled = false }) }, "account_quota.mode requires storage_integrity.ingress.enabled"},
+		"zero statement rate": {func(c *config.Config) {
+			Update(c, func(si *StorageIntegrityConfig) { si.Ingress.AccountQuota.StatementsPerSecond = 0 })
+		}, "statements_per_second"},
+		"zero statement burst": {func(c *config.Config) {
+			Update(c, func(si *StorageIntegrityConfig) { si.Ingress.AccountQuota.StatementBurst = 0 })
+		}, "statement_burst"},
+		"zero byte rate": {func(c *config.Config) {
+			Update(c, func(si *StorageIntegrityConfig) { si.Ingress.AccountQuota.BytesPerSecond = 0 })
+		}, "bytes_per_second"},
+		"burst below payload": {func(c *config.Config) {
+			Update(c, func(si *StorageIntegrityConfig) { si.Ingress.AccountQuota.ByteBurst = 1 << 20 })
+		}, "byte_burst"},
 	} {
 		c := valid()
 		tc.mutate(&c)
@@ -577,7 +656,9 @@ func TestStorageIntegrityAccountQuotaValidate(t *testing.T) {
 	}
 	// Off ignores the bucket settings entirely.
 	c := valid()
-	c.StorageIntegrity.Ingress.AccountQuota = StorageIntegrityAccountQuotaConfig{Mode: "off"}
+	Update(&c, func(si *StorageIntegrityConfig) {
+		si.Ingress.AccountQuota = StorageIntegrityAccountQuotaConfig{Mode: "off"}
+	})
 	if err := c.Validate(); err != nil {
 		t.Fatalf("off with zero buckets rejected: %v", err)
 	}
@@ -592,37 +673,38 @@ func TestStorageIntegrityAccountQuotaModeDecodesBareYAMLWords(t *testing.T) {
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		cfg, _, err := LoadFile(path)
+		cfg, _, err := config.LoadFile(path)
 		if err != nil {
 			t.Fatalf("LoadFile(%s): %v", mode, err)
 		}
-		if got := cfg.StorageIntegrity.Ingress.AccountQuota.Mode; got != mode {
+		if got := Of(&cfg).Ingress.AccountQuota.Mode; got != mode {
 			t.Fatalf("mode %s decoded as %q", mode, got)
 		}
-		if cfg.StorageIntegrity.Ingress.AccountQuota.StatementBurst != 200 {
-			t.Fatalf("mode %s dropped the bucket defaults: %+v", mode, cfg.StorageIntegrity.Ingress.AccountQuota)
+		if Of(&cfg).Ingress.AccountQuota.StatementBurst != 200 {
+			t.Fatalf("mode %s dropped the bucket defaults: %+v", mode, Of(&cfg).Ingress.AccountQuota)
 		}
 	}
 }
 
-// TestStorageIntegrityAccountBudgetRetryAfter (sentioxyz/arbiter#143 layer
-// C): the retry hint of the arbiter's write-budget refusal defaults to 60s,
+// TestStorageIntegrityAccountBudgetRetryAfter: the retry hint of the arbiter's write-budget refusal defaults to 60s,
 // may be overridden, and is never negative.
 func TestStorageIntegrityAccountBudgetRetryAfter(t *testing.T) {
-	c := Default()
-	if got := c.StorageIntegrity.Ingress.AccountBudgetRetryAfter.Duration; got != time.Minute {
+	c := config.Default()
+	if got := Of(&c).Ingress.AccountBudgetRetryAfter.Duration; got != time.Minute {
 		t.Fatalf("account_budget_retry_after = %s, want 1m", got)
 	}
 	c.Listen = "127.0.0.1:0"
 	c.NetworkState.Source = "ns.yaml"
-	c.StorageIntegrity.Ingress.Enabled = true
-	c.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
-	c.StorageIntegrity.Ingress.AllowedAddresses = []string{"0x0000000000000000000000000000000000000001"}
-	c.StorageIntegrity.Ingress.AccountBudgetRetryAfter.Duration = 15 * time.Second
+	Update(&c, func(si *StorageIntegrityConfig) {
+		si.Ingress.Enabled = true
+		si.Ingress.NetworkID = "testnet-v2"
+		si.Ingress.AllowedAddresses = []string{"0x0000000000000000000000000000000000000001"}
+		si.Ingress.AccountBudgetRetryAfter.Duration = 15 * time.Second
+	})
 	if err := c.Validate(); err != nil {
 		t.Fatalf("a 15s hint was rejected: %v", err)
 	}
-	c.StorageIntegrity.Ingress.AccountBudgetRetryAfter.Duration = -time.Second
+	Update(&c, func(si *StorageIntegrityConfig) { si.Ingress.AccountBudgetRetryAfter.Duration = -time.Second })
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "account_budget_retry_after must not be negative") {
 		t.Fatalf("a negative hint = %v", err)
 	}

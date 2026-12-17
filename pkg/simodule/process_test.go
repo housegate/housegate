@@ -20,6 +20,7 @@ import (
 	"github.com/housegate/housegate/pkg/module"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/rewriter"
+	"github.com/housegate/housegate/pkg/siconfig"
 )
 
 // process is a server or an agent that housegate.New built with the module.
@@ -135,7 +136,7 @@ func (s refusingServer) Contribute() (module.ServerContribution, error) {
 func agentEnv(t *testing.T, host housegate.Options) module.AgentChainEnv {
 	t.Helper()
 	cfg := *host.Config
-	cfg.StorageIntegrity.Agent = config.StorageIntegrityAgentConfig{}
+	siconfig.Update(&cfg, func(si *siconfig.StorageIntegrityConfig) { si.Agent = siconfig.StorageIntegrityAgentConfig{} })
 	cfg.Materialize.Enabled = false
 	host.Config = &cfg
 	m := &refusingModule{err: errors.New("only the environment is wanted")}

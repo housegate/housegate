@@ -15,6 +15,7 @@ import (
 	"github.com/housegate/housegate/pkg/integration/testenv"
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/registry"
+	"github.com/housegate/housegate/pkg/siconfig"
 	"github.com/housegate/housegate/pkg/simodule"
 	"github.com/housegate/housegate/pkg/sitable"
 )
@@ -112,10 +113,12 @@ func startReplicaReadsHost(t *testing.T, state sitable.TableState, extra ...test
 			cfg.Rewriter.NativeLibraryPath = lib
 			cfg.Rewriter.PhysicalDatabase = replicaReadsPhys
 			cfg.Rewriter.FailOpenOnUnavailable = false
-			cfg.StorageIntegrity.Enabled = &enabled
-			cfg.StorageIntegrity.Ingress.Enabled = true
-			cfg.StorageIntegrity.Ingress.NetworkID = "itest-replica-reads"
-			cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{signer.Address()}
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+				si.Enabled = &enabled
+				si.Ingress.Enabled = true
+				si.Ingress.NetworkID = "itest-replica-reads"
+				si.Ingress.AllowedAddresses = []string{signer.Address()}
+			})
 		}),
 		func(_ *config.Config, opts *housegate.Options) {
 			ns := opts.NetworkState.(*network.InMemoryNetworkState)
@@ -304,10 +307,12 @@ func startQuarantinedOwnerHost(t *testing.T) *testenv.TestProxy {
 			cfg.Rewriter.NativeLibraryPath = lib
 			cfg.Rewriter.PhysicalDatabase = replicaReadsPhys
 			cfg.Rewriter.FailOpenOnUnavailable = false
-			cfg.StorageIntegrity.Enabled = &enabled
-			cfg.StorageIntegrity.Ingress.Enabled = true
-			cfg.StorageIntegrity.Ingress.NetworkID = "itest-replica-reads-owner"
-			cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{signer.Address()}
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+				si.Enabled = &enabled
+				si.Ingress.Enabled = true
+				si.Ingress.NetworkID = "itest-replica-reads-owner"
+				si.Ingress.AllowedAddresses = []string{signer.Address()}
+			})
 		}),
 	)
 }

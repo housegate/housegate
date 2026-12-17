@@ -4,6 +4,7 @@ pkg/sitable
 pkg/schemaregistry
 pkg/storageintegrity
 pkg/siauth
+pkg/siconfig
 pkg/simodule
 pkg/sinetwork
 pkg/sirewrite

@@ -104,12 +104,14 @@ func beginServerModules(mods []Module, env module.ServerEnv) ([]namedModule[modu
 			}
 		}
 	}
-	if env.Config.StorageIntegrity.IsEnabled() && !options.Enabled {
+	if env.Config.StorageIntegrityEnabled() && !options.Enabled {
 		return nil, options, missingModule("storage_integrity.enabled")
 	}
-	if env.Config.StorageIntegrity.Ingress.Enabled && !options.InsertLaneEnabled {
-		// The rewriter would refuse every INSERT that the ingress admits.
-		return nil, options, missingModule("storage_integrity.ingress.enabled")
+	for _, need := range env.Config.PluginNeeds() {
+		if need.Plugin == "si_ingress" && !options.InsertLaneEnabled {
+			// The rewriter would refuse every INSERT that the ingress admits.
+			return nil, options, missingModule(need.Setting)
+		}
 	}
 	return started, options, nil
 }
@@ -120,50 +122,37 @@ func missingModule(setting string) error {
 	return fmt.Errorf(`%s is set, but no module in Options.Modules provides it: it needs the module "storage-integrity" of pkg/simodule`, setting)
 }
 
-// requirePlugins refuses a process in which a setting is on and the plugin it
-// needs is missing from what the modules registered. wanted has pairs of a
-// plugin and the setting, which is empty when it is off.
-func requirePlugins(regs []plugin.Registration, wanted ...[2]string) error {
-	for _, want := range wanted {
-		name, setting := want[0], want[1]
-		if setting != "" && !slices.ContainsFunc(regs, func(reg plugin.Registration) bool { return reg.Name == name }) {
-			return fmt.Errorf("%w, with the plugin %q", missingModule(setting), name)
+// requirePlugins refuses a process that needs a plugin which is missing from what
+// the modules registered.
+func requirePlugins(regs []plugin.Registration, needs []config.PluginNeed) error {
+	for _, need := range needs {
+		if !slices.ContainsFunc(regs, func(reg plugin.Registration) bool { return reg.Name == need.Plugin }) {
+			return fmt.Errorf("%w, with the plugin %q", missingModule(need.Setting), need.Plugin)
 		}
 	}
 	return nil
 }
 
-// when returns setting if on is true, else "".
-func when(on bool, setting string) string {
-	if on {
-		return setting
-	}
-	return ""
-}
-
 // requireServerPlugins checks what the modules of a server registered against
 // the configuration and against the rewriter options that one of them returned.
 func requireServerPlugins(cfg *config.Config, options rewriter.StorageIntegrityOptions, regs []plugin.Registration) error {
-	return requirePlugins(regs,
-		[2]string{"sireserved", when(options.Enabled, "storage_integrity.enabled")},
-		// The only guard that keeps a peer from reading the ordinary physical table
-		// of a storage-integrity table. Without a physical database there is none.
-		[2]string{"sipeerguard", when(options.Enabled && cfg.Rewriter.PhysicalDatabase != "", "storage_integrity.enabled")},
-		[2]string{"sitablestate", when(options.Enabled, "storage_integrity.enabled")},
-		[2]string{"si_ingress", when(cfg.StorageIntegrity.Ingress.Enabled, "storage_integrity.ingress.enabled")},
+	var needs []config.PluginNeed
+	if options.Enabled {
+		needs = append(needs, config.PluginNeed{Plugin: "sireserved", Setting: "storage_integrity.enabled"})
+		if cfg.Rewriter.PhysicalDatabase != "" {
+			// The only guard that keeps a peer from reading the ordinary physical table
+			// of a storage-integrity table. Without a physical database there is none.
+			needs = append(needs, config.PluginNeed{Plugin: "sipeerguard", Setting: "storage_integrity.enabled"})
+		}
+		needs = append(needs, config.PluginNeed{Plugin: "sitablestate", Setting: "storage_integrity.enabled"})
+	}
+	needs = append(needs, cfg.PluginNeeds()...)
+	if options.InsertLaneEnabled {
 		// Without the ingress nothing would decide on the INSERTs that the
 		// rewriter then lets pass.
-		[2]string{"si_ingress", when(options.InsertLaneEnabled, "RewriterOptions.InsertLaneEnabled")},
-		[2]string{"lthash", when(cfg.LtHash.Enabled, "lthash.enabled")},
-	)
-}
-
-// requireAgentPlugins is requireServerPlugins for an agent.
-func requireAgentPlugins(cfg *config.Config, regs []plugin.Registration) error {
-	return requirePlugins(regs,
-		[2]string{"sistatement", when(cfg.StorageIntegrity.Agent.Enabled, "storage_integrity.agent.enabled")},
-		[2]string{"si_read_mode", when(cfg.StorageIntegrity.Agent.ReadMode != "", "storage_integrity.agent.read_mode")},
-	)
+		needs = append(needs, config.PluginNeed{Plugin: "si_ingress", Setting: "RewriterOptions.InsertLaneEnabled"})
+	}
+	return requirePlugins(regs, needs)
 }
 
 // beginAgentModules starts every module for an agent.

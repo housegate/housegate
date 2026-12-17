@@ -85,11 +85,10 @@ func TestValidateTLSSettings(t *testing.T) {
 
 func TestQuickstartPresetSetsEndpointTLS(t *testing.T) {
 	const name = "tls-test-net"
-	AgentNetworkPresets[name] = AgentNetworkPreset{Source: "https://boot.example.com", EndpointTLS: true}
-	t.Cleanup(func() { delete(AgentNetworkPresets, name) })
+	q := AgentQuickstart{Network: name, Presets: map[string]AgentNetworkPreset{name: {Source: "https://boot.example.com", EndpointTLS: true}}}
 
 	c := quickstartBase()
-	if err := ApplyAgentQuickstart(c, AgentQuickstart{Network: name}); err != nil {
+	if err := ApplyAgentQuickstart(c, q); err != nil {
 		t.Fatal(err)
 	}
 	if c.NetworkState.Source != "https://boot.example.com" || !c.NetworkState.EndpointTLSEnabled() {
@@ -99,7 +98,7 @@ func TestQuickstartPresetSetsEndpointTLS(t *testing.T) {
 	// An explicit endpoint_tls (flag, env or file) wins over the preset.
 	c = quickstartBase()
 	c.NetworkState.EndpointTLS = boolPtr(false)
-	if err := ApplyAgentQuickstart(c, AgentQuickstart{Network: name}); err != nil {
+	if err := ApplyAgentQuickstart(c, q); err != nil {
 		t.Fatal(err)
 	}
 	if c.NetworkState.EndpointTLSEnabled() {
@@ -109,28 +108,11 @@ func TestQuickstartPresetSetsEndpointTLS(t *testing.T) {
 	// A -state that wins over the preset leaves endpoint_tls as configured.
 	c = quickstartBase()
 	c.NetworkState.Source = "http://node:10003"
-	if err := ApplyAgentQuickstart(c, AgentQuickstart{Network: name}); err != nil {
+	if err := ApplyAgentQuickstart(c, q); err != nil {
 		t.Fatal(err)
 	}
 	if c.NetworkState.EndpointTLS != nil {
 		t.Fatalf("a losing preset changed endpoint_tls: %v", *c.NetworkState.EndpointTLS)
-	}
-}
-
-// The devnet2 indexers serve signer-bound TLS on their advertised ports, so
-// the preset bootstraps from an https host and verifies every advertised
-// endpoint by its registered signer.
-func TestDevnet2PresetVerifiesBySigner(t *testing.T) {
-	c := quickstartBase()
-	if err := ApplyAgentQuickstart(c, AgentQuickstart{}); err != nil {
-		t.Fatal(err)
-	}
-	ns := c.NetworkState
-	if ns.Source != "https://devnet2-network.sentio.xyz" || !ns.EndpointSignerMode() || ns.EndpointChainID != 7892301 || ns.IndexerRPCScheme() != "https" {
-		t.Fatalf("devnet2 preset: %+v", ns)
-	}
-	if err := c.Validate(); err != nil {
-		t.Fatalf("the devnet2 preset must validate: %v", err)
 	}
 }
 
@@ -184,3 +166,5 @@ func TestEndpointVerifyEnv(t *testing.T) {
 		t.Fatalf("env not applied: %+v", d.NetworkState)
 	}
 }
+
+func boolPtr(v bool) *bool { return &v }

@@ -33,6 +33,7 @@ import (
 	"github.com/housegate/housegate/pkg/plugins/sistatement"
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/siconfig"
 	"github.com/housegate/housegate/pkg/sinetwork"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
@@ -116,9 +117,11 @@ func agentSIConfig(t *testing.T) *config.Config {
 	cfg.Agent.Mode = true
 	cfg.Agent.PrivateKeyHex = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	cfg.Agent.Upstream = "127.0.0.1:1"
-	cfg.StorageIntegrity.Agent.Enabled = true
-	cfg.StorageIntegrity.Agent.RequireNetworkState = false
-	cfg.StorageIntegrity.Agent.StateDir = t.TempDir()
+	siconfig.Update(&cfg, func(si *siconfig.StorageIntegrityConfig) {
+		si.Agent.Enabled = true
+		si.Agent.RequireNetworkState = false
+		si.Agent.StateDir = t.TempDir()
+	})
 	return &cfg
 }
 
@@ -274,7 +277,7 @@ func TestBuildAgent_DefaultSeqStoreIsPerDiscoveredNetwork(t *testing.T) {
 		t.Skipf("no default state directory on %s", runtime.GOOS)
 	}
 	cfg := agentSIConfig(t)
-	cfg.StorageIntegrity.Agent.StateDir = ""
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Agent.StateDir = "" })
 	ns := newDiscoveringState("itest-net")
 	declareOrders(t, ns.InMemoryNetworkState, "itest-net")
 	bs, err := build(housegate.Options{Config: cfg, NetworkState: ns}, Options{})
@@ -286,7 +289,7 @@ func TestBuildAgent_DefaultSeqStoreIsPerDiscoveredNetwork(t *testing.T) {
 	}
 	requireSeq(t, runSIInsert(t, bs), 1)
 	signer := agentSignerAddress(t, cfg)
-	requireCounterHeldThenReleased(t, bs, config.AgentSIStateDir(base, "itest-net", signer), signer, 1)
+	requireCounterHeldThenReleased(t, bs, siconfig.AgentSIStateDir(base, "itest-net", signer), signer, 1)
 }
 
 // A built agent reports its signed INSERTs: one between reservation and
@@ -330,17 +333,17 @@ func TestBuildAgentReleasesSeqCounterOnBuildFailureAndTeardown(t *testing.T) {
 	}
 	newCfg := func(t *testing.T) *config.Config {
 		cfg := agentSIConfig(t)
-		cfg.StorageIntegrity.Agent.NetworkID = "testnet-v2"
+		siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Agent.NetworkID = "testnet-v2" })
 		return cfg
 	}
 
 	t.Run("build failure", func(t *testing.T) {
 		cfg := newCfg(t)
-		cfg.StorageIntegrity.Agent.Lanes = "off" // the module opens the counter before it fails
+		siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Agent.Lanes = "off" }) // the module opens the counter before it fails
 		// sistatement.New refuses the shard. housegate.New would refuse it earlier,
 		// so the module is called directly.
 		env := agentEnv(t, housegate.Options{Config: cfg, NetworkState: newState(t)})
-		cfg.StorageIntegrity.Agent.KeeperShardID = 1
+		siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Agent.KeeperShardID = 1 })
 		am, err := New(Options{}).BeginAgent(module.AgentEnv{Config: cfg})
 		if err != nil {
 			t.Fatal(err)
@@ -348,7 +351,7 @@ func TestBuildAgentReleasesSeqCounterOnBuildFailureAndTeardown(t *testing.T) {
 		if _, err := am.Contribute(env); err == nil || !strings.Contains(err.Error(), "sistatement: keeper_shard_id") {
 			t.Fatalf("expected a sistatement.New failure, got %v", err)
 		}
-		seq, err := sistatement.OpenSeqCounter(cfg.StorageIntegrity.Agent.StateDir, agentSignerAddress(t, cfg))
+		seq, err := sistatement.OpenSeqCounter(siconfig.Of(cfg).Agent.StateDir, agentSignerAddress(t, cfg))
 		if err != nil {
 			t.Fatalf("seq counter still locked: %v", err)
 		}
@@ -362,7 +365,7 @@ func TestBuildAgentReleasesSeqCounterOnBuildFailureAndTeardown(t *testing.T) {
 			t.Fatalf("buildAgent: %v", err)
 		}
 		requireSeq(t, runSIInsert(t, bs), 1)
-		requireCounterHeldThenReleased(t, bs, cfg.StorageIntegrity.Agent.StateDir, agentSignerAddress(t, cfg), 1)
+		requireCounterHeldThenReleased(t, bs, siconfig.Of(cfg).Agent.StateDir, agentSignerAddress(t, cfg), 1)
 		// The same process can build the agent again and continues the
 		// counter.
 		again, err := build(housegate.Options{Config: cfg, NetworkState: newState(t)}, Options{})
@@ -389,14 +392,16 @@ func TestBuildAgent_ExplicitStateDirOpensTheCounterAtBuild(t *testing.T) {
 	}
 	newCfg := func(t *testing.T) *config.Config {
 		cfg := agentSIConfig(t)
-		cfg.StorageIntegrity.Agent.NetworkID = "testnet-v2"
-		cfg.StorageIntegrity.Agent.Lanes = "off"
+		siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+			si.Agent.NetworkID = "testnet-v2"
+			si.Agent.Lanes = "off"
+		})
 		return cfg
 	}
 
 	t.Run("held by another process", func(t *testing.T) {
 		cfg := newCfg(t)
-		held, err := sistatement.OpenSeqCounter(cfg.StorageIntegrity.Agent.StateDir, agentSignerAddress(t, cfg))
+		held, err := sistatement.OpenSeqCounter(siconfig.Of(cfg).Agent.StateDir, agentSignerAddress(t, cfg))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -413,8 +418,8 @@ func TestBuildAgent_ExplicitStateDirOpensTheCounterAtBuild(t *testing.T) {
 
 	t.Run("lanes auto does not lock the legacy counter at build", func(t *testing.T) {
 		cfg := newCfg(t)
-		cfg.StorageIntegrity.Agent.Lanes = "auto"
-		held, err := sistatement.OpenSeqCounter(cfg.StorageIntegrity.Agent.StateDir, agentSignerAddress(t, cfg))
+		siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Agent.Lanes = "auto" })
+		held, err := sistatement.OpenSeqCounter(siconfig.Of(cfg).Agent.StateDir, agentSignerAddress(t, cfg))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -429,12 +434,12 @@ func TestBuildAgent_ExplicitStateDirOpensTheCounterAtBuild(t *testing.T) {
 	for _, lanes := range []string{"off", "auto"} {
 		t.Run("uncreatable directory with lanes "+lanes, func(t *testing.T) {
 			cfg := newCfg(t)
-			cfg.StorageIntegrity.Agent.Lanes = lanes
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Agent.Lanes = lanes })
 			blocker := filepath.Join(t.TempDir(), "file")
 			if err := os.WriteFile(blocker, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			cfg.StorageIntegrity.Agent.StateDir = filepath.Join(blocker, "state")
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Agent.StateDir = filepath.Join(blocker, "state") })
 			bs, err := build(housegate.Options{Config: cfg, NetworkState: newState(t)}, Options{})
 			if err == nil {
 				bs.teardown()
@@ -452,13 +457,13 @@ func TestBuildAgent_ExplicitStateDirOpensTheCounterAtBuild(t *testing.T) {
 				t.Skip("root bypasses directory permissions")
 			}
 			cfg := newCfg(t)
-			cfg.StorageIntegrity.Agent.Lanes = lanes
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Agent.Lanes = lanes })
 			dir := filepath.Join(t.TempDir(), "readonly")
 			if err := os.Mkdir(dir, 0o500); err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-			cfg.StorageIntegrity.Agent.StateDir = dir
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Agent.StateDir = dir })
 			bs, err := build(housegate.Options{Config: cfg, NetworkState: newState(t)}, Options{})
 			if err == nil {
 				bs.teardown()
@@ -477,7 +482,7 @@ func TestBuildAgent_ExplicitStateDirOpensTheCounterAtBuild(t *testing.T) {
 			t.Fatalf("buildAgent: %v", err)
 		}
 		// No INSERT ran: the build itself holds the counter's lock.
-		dir, signer := cfg.StorageIntegrity.Agent.StateDir, agentSignerAddress(t, cfg)
+		dir, signer := siconfig.Of(cfg).Agent.StateDir, agentSignerAddress(t, cfg)
 		if _, err := sistatement.OpenSeqCounter(dir, signer); !errors.Is(err, sistatement.ErrSeqLocked) {
 			bs.teardown()
 			t.Fatalf("open after build: err = %v, want ErrSeqLocked", err)
@@ -523,7 +528,7 @@ func TestAgentStatementOptions_Wiring(t *testing.T) {
 		if opts.Discovery == nil || opts.Hosting == nil || opts.OpenSeq == nil || opts.Seq != nil || opts.Dial == nil || opts.LaneDir == nil {
 			t.Fatalf("discovery=%v hosting=%v openSeq=%v seq=%v dial=%v laneDir=%v", opts.Discovery != nil, opts.Hosting != nil, opts.OpenSeq != nil, opts.Seq != nil, opts.Dial != nil, opts.LaneDir != nil)
 		}
-		if dir, err := opts.LaneDir("itest-net"); err != nil || dir != filepath.Join(cfg.StorageIntegrity.Agent.StateDir, "itest-net", signer) {
+		if dir, err := opts.LaneDir("itest-net"); err != nil || dir != filepath.Join(siconfig.Of(cfg).Agent.StateDir, "itest-net", signer) {
 			t.Fatalf("lane dir = %q, %v", dir, err)
 		}
 		if opts.Lanes != sistatement.LaneModeAuto || opts.MaxInflightPerLane != 16 || opts.ClientLanesEnabled != nil {
@@ -545,9 +550,11 @@ func TestAgentStatementOptions_Wiring(t *testing.T) {
 
 	t.Run("lanes, in-flight cap and the host client-lanes port", func(t *testing.T) {
 		cfg := agentSIConfig(t)
-		cfg.StorageIntegrity.Agent.NetworkID = "testnet-v2"
-		cfg.StorageIntegrity.Agent.Lanes = "off"
-		cfg.StorageIntegrity.Agent.MaxInflightPerLane = 3
+		siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+			si.Agent.NetworkID = "testnet-v2"
+			si.Agent.Lanes = "off"
+			si.Agent.MaxInflightPerLane = 3
+		})
 		host, reg := Options{ClientLanes: func() bool { return true }}, network.NewInMemoryNetworkState()
 		opts, _, err := agentStatementOptions(cfg, host, agentEnv(t, housegate.Options{Config: cfg, NetworkState: reg}), reg, signer)
 		if err != nil {
@@ -567,7 +574,7 @@ func TestAgentStatementOptions_Wiring(t *testing.T) {
 
 	t.Run("statuses without discovery are not cached", func(t *testing.T) {
 		cfg := agentSIConfig(t)
-		cfg.StorageIntegrity.Agent.NetworkID = "testnet-v2"
+		siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Agent.NetworkID = "testnet-v2" })
 		ns := &statusOnlyState{InMemoryNetworkState: network.NewInMemoryNetworkState()}
 		opts, _, err := wiringOptions(t, cfg, ns, signer)
 		if err != nil {
@@ -599,7 +606,7 @@ func TestAgentStatementOptions_Wiring(t *testing.T) {
 	t.Run("a registry without hosting disables the switch with a warning", func(t *testing.T) {
 		cfg := agentSIConfig(t)
 		cfg.Agent.Upstream = ""
-		cfg.StorageIntegrity.Agent.NetworkID = "testnet-v2"
+		siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Agent.NetworkID = "testnet-v2" })
 		logs := captureAgentBuildLogs(t)
 		opts, _, err := wiringOptions(t, cfg, registryWithoutHosting{network.NewInMemoryNetworkState()}, signer)
 		if err != nil {
@@ -741,7 +748,7 @@ func TestAgentSeqOpener(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer a.Close()
-		if a.Path() != filepath.Join(config.AgentSIStateDir(base, "net-a", signer), lower+".seq") {
+		if a.Path() != filepath.Join(siconfig.AgentSIStateDir(base, "net-a", signer), lower+".seq") {
 			t.Fatalf("path = %s", a.Path())
 		}
 		b, err := open("net-b")
@@ -752,7 +759,7 @@ func TestAgentSeqOpener(t *testing.T) {
 		if a == b || b.Path() != filepath.Join(base, "si", "net-b", lower, lower+".seq") {
 			t.Fatalf("second network path = %s", b.Path())
 		}
-		if got, err := laneDir("net-a"); err != nil || got != config.AgentSIStateDir(base, "net-a", signer) {
+		if got, err := laneDir("net-a"); err != nil || got != siconfig.AgentSIStateDir(base, "net-a", signer) {
 			t.Fatalf("lane dir = %q, %v", got, err)
 		}
 		// A discovered network id is a single path element.
@@ -895,22 +902,19 @@ func TestBuildAgent_PinnedQuickstartSignsThroughPresetRPC(t *testing.T) {
 		}
 	}()
 
-	const preset = "devnet2"
-	prev := config.AgentNetworkPresets[preset]
-	config.AgentNetworkPresets[preset] = config.AgentNetworkPreset{Source: rpc.URL}
-	t.Cleanup(func() { config.AgentNetworkPresets[preset] = prev })
-
 	cfg := config.Default()
 	cfg.Agent.PrivateKeyHex = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	cfg.Agent.Upstream = pinnedLn.Addr().String()
-	if err := config.ApplyAgentQuickstart(&cfg, config.AgentQuickstart{SIInlineValues: "off"}); err != nil {
+	if err := config.ApplyAgentQuickstart(&cfg, config.AgentQuickstart{
+		Presets: map[string]config.AgentNetworkPreset{siconfig.DefaultNetwork: {Source: rpc.URL}}, DefaultNetwork: siconfig.DefaultNetwork,
+	}, siconfig.Quickstart{SIInlineValues: "off"}); err != nil {
 		t.Fatal(err)
 	}
 	cfg.Listen = "127.0.0.1:0"
 	cfg.MetricsListen = ""
-	cfg.StorageIntegrity.Agent.StateDir = t.TempDir()
-	if !cfg.StorageIntegrity.Agent.Enabled || cfg.NetworkState.Source != rpc.URL || cfg.Agent.Upstream != pinnedLn.Addr().String() {
-		t.Fatalf("quickstart: si=%v source=%q upstream=%q", cfg.StorageIntegrity.Agent.Enabled, cfg.NetworkState.Source, cfg.Agent.Upstream)
+	siconfig.Update(&cfg, func(si *siconfig.StorageIntegrityConfig) { si.Agent.StateDir = t.TempDir() })
+	if !siconfig.Of(&cfg).Agent.Enabled || cfg.NetworkState.Source != rpc.URL || cfg.Agent.Upstream != pinnedLn.Addr().String() {
+		t.Fatalf("quickstart: si=%v source=%q upstream=%q", siconfig.Of(&cfg).Agent.Enabled, cfg.NetworkState.Source, cfg.Agent.Upstream)
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
@@ -1000,10 +1004,10 @@ func TestBuildAgent_PinnedWithoutRPCStaysUnsigned(t *testing.T) {
 	cfg.Agent.Upstream = "127.0.0.1:1"
 	cfg.NetworkState.Source = filepath.Join(t.TempDir(), "network_state.yaml")
 	logs := captureAgentBuildLogs(t)
-	if err := config.ApplyAgentQuickstart(&cfg, config.AgentQuickstart{SIInlineValues: "off"}); err != nil {
+	if err := config.ApplyAgentQuickstart(&cfg, config.AgentQuickstart{Presets: siconfig.SentioNetworkPresets(), DefaultNetwork: siconfig.DefaultNetwork}, siconfig.Quickstart{SIInlineValues: "off"}); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.StorageIntegrity.Agent.Enabled {
+	if siconfig.Of(&cfg).Agent.Enabled {
 		t.Fatal("-si auto must stay off without an RPC network state")
 	}
 	if out := logs.String(); !strings.Contains(out, "non-RPC network_state.source") || !strings.Contains(out, "-state") || !strings.Contains(out, "-si on") {

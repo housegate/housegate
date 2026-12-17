@@ -1,4 +1,4 @@
-package config
+package siconfig
 
 import (
 	"errors"
@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/housegate/housegate/pkg/config"
 	"github.com/housegate/housegate/pkg/reservedns"
 	"github.com/housegate/housegate/pkg/rewriter"
 )
@@ -107,7 +108,7 @@ type StorageIntegrityAgentConfig struct {
 	KeeperShardID uint32 `json:"keeper_shard_id" yaml:"keeper_shard_id"`
 	// StateDir holds <account>.seq, the durable client_seq counter, for every
 	// network. Optional: empty uses the per-OS default base
-	// (DefaultAgentStateBase) with one counter per network under
+	// (config.DefaultAgentStateBase) with one counter per network under
 	// <base>/si/<network_id>/<account>/ (plan decision P4). Client lanes
 	// live in <state_dir>/<network_id>/<account>/lanes/, or in the
 	// per-network default directory's lanes/.
@@ -140,7 +141,7 @@ type StorageIntegrityAgentConfig struct {
 type StorageIntegrityInlineValuesConfig struct {
 	Enabled bool `json:"enabled" yaml:"enabled"`
 	// EvaluationTimeout caps the helper evaluation query (default 10s, min 1s).
-	EvaluationTimeout Duration `json:"evaluation_timeout" yaml:"evaluation_timeout"`
+	EvaluationTimeout config.Duration `json:"evaluation_timeout" yaml:"evaluation_timeout"`
 	// MaxRows bounds the evaluated row count (default 65536, must be > 0).
 	MaxRows uint64 `json:"max_rows" yaml:"max_rows"`
 }
@@ -163,23 +164,23 @@ type StorageIntegritySafeMergesConfig struct {
 // admits) and DeniedAddresses refuses a statement whose signer or resolved
 // owner is listed. Both are static; a change needs a restart.
 type StorageIntegrityIngressConfig struct {
-	Enabled          bool     `json:"enabled"           yaml:"enabled"`
-	NetworkID        string   `json:"network_id"        yaml:"network_id"`
-	AllowedAddresses []string `json:"allowed_addresses" yaml:"allowed_addresses"`
-	DeniedAddresses  []string `json:"denied_addresses"  yaml:"denied_addresses"`
-	MaxTokenAge      Duration `json:"max_token_age"     yaml:"max_token_age"`
-	RequestTimeout   Duration `json:"request_timeout"  yaml:"request_timeout"`
-	MaxPayloadBytes  uint64   `json:"max_payload_bytes" yaml:"max_payload_bytes"`
+	Enabled          bool            `json:"enabled"           yaml:"enabled"`
+	NetworkID        string          `json:"network_id"        yaml:"network_id"`
+	AllowedAddresses []string        `json:"allowed_addresses" yaml:"allowed_addresses"`
+	DeniedAddresses  []string        `json:"denied_addresses"  yaml:"denied_addresses"`
+	MaxTokenAge      config.Duration `json:"max_token_age"     yaml:"max_token_age"`
+	RequestTimeout   config.Duration `json:"request_timeout"  yaml:"request_timeout"`
+	MaxPayloadBytes  uint64          `json:"max_payload_bytes" yaml:"max_payload_bytes"`
 	// AccountQuota bounds the signed writes one account may push through
 	// this ingress (default off).
 	AccountQuota StorageIntegrityAccountQuotaConfig `json:"account_quota" yaml:"account_quota"`
 	// AccountBudgetRetryAfter is the retry hint of the 201 QUOTA_EXCEEDED
 	// answering the arbiter's consensus write budget refusal
-	// (ACCOUNT_BUDGET_EXCEEDED, sentioxyz/arbiter#143). The budget refills
+	// (ACCOUNT_BUDGET_EXCEEDED). The budget refills
 	// on L2 blocks of the arbiter's table-registry cursor, which this node
 	// cannot convert to seconds, so the hint is fixed. Default 60s; 0 also
 	// means 60s.
-	AccountBudgetRetryAfter Duration `json:"account_budget_retry_after" yaml:"account_budget_retry_after"`
+	AccountBudgetRetryAfter config.Duration `json:"account_budget_retry_after" yaml:"account_budget_retry_after"`
 }
 
 // StorageIntegrityAccountQuotaConfig is the ingress's per-account write
@@ -214,14 +215,14 @@ type StorageIntegrityRuntimeConfig struct {
 }
 
 type StorageIntegrityRuntimePayloadLeaseConfig struct {
-	RefreshInterval Duration `json:"refresh_interval" yaml:"refresh_interval"`
-	RefreshBefore   Duration `json:"refresh_before"   yaml:"refresh_before"`
+	RefreshInterval config.Duration `json:"refresh_interval" yaml:"refresh_interval"`
+	RefreshBefore   config.Duration `json:"refresh_before"   yaml:"refresh_before"`
 }
 
 // StorageIntegrityRuntimeMergeGuardConfig tunes the merge guard's reassert
 // cadence; the guarded table set is StorageIntegrityConfig.Tables.
 type StorageIntegrityRuntimeMergeGuardConfig struct {
-	ReassertInterval Duration `json:"reassert_interval" yaml:"reassert_interval"`
+	ReassertInterval config.Duration `json:"reassert_interval" yaml:"reassert_interval"`
 	// LegacyTables only exists to catch the pre-Spec-G key and turn it into
 	// a pointed rename error instead of a silently unguarded deployment.
 	LegacyTables []StorageIntegrityRuntimeMergeTableConfig `json:"tables" yaml:"tables"`
@@ -239,26 +240,27 @@ type StorageIntegrityRuntimeMergeTableConfig struct {
 // refuses inserts at the soft limit; the hard limit is mirrored by the SNode.
 // Both limits stay below the protocol-pinned parts_to_throw_insert setting.
 type StorageIntegrityRuntimeBackpressureConfig struct {
-	Enabled               bool     `json:"enabled"                  yaml:"enabled"`
-	UnsafeDatabase        string   `json:"unsafe_database"          yaml:"unsafe_database"`
-	SafeDatabase          string   `json:"safe_database"            yaml:"safe_database"`
-	PollInterval          Duration `json:"poll_interval"            yaml:"poll_interval"`
-	RefreshTimeout        Duration `json:"refresh_timeout"          yaml:"refresh_timeout"`
-	SnapshotTTL           Duration `json:"snapshot_ttl"             yaml:"snapshot_ttl"`
-	SoftPartsPerPartition int      `json:"soft_parts_per_partition" yaml:"soft_parts_per_partition"`
-	HardPartsPerPartition int      `json:"hard_parts_per_partition" yaml:"hard_parts_per_partition"`
+	Enabled               bool            `json:"enabled"                  yaml:"enabled"`
+	UnsafeDatabase        string          `json:"unsafe_database"          yaml:"unsafe_database"`
+	SafeDatabase          string          `json:"safe_database"            yaml:"safe_database"`
+	PollInterval          config.Duration `json:"poll_interval"            yaml:"poll_interval"`
+	RefreshTimeout        config.Duration `json:"refresh_timeout"          yaml:"refresh_timeout"`
+	SnapshotTTL           config.Duration `json:"snapshot_ttl"             yaml:"snapshot_ttl"`
+	SoftPartsPerPartition int             `json:"soft_parts_per_partition" yaml:"soft_parts_per_partition"`
+	HardPartsPerPartition int             `json:"hard_parts_per_partition" yaml:"hard_parts_per_partition"`
 }
 
 const pinnedPartsToThrowInsert = 3000
 
-func defaultStorageIntegrityConfig() StorageIntegrityConfig {
+// Default returns the section of a config.Default().
+func Default() StorageIntegrityConfig {
 	return StorageIntegrityConfig{
 		Ingress: StorageIntegrityIngressConfig{
 			Enabled:                 false,
-			MaxTokenAge:             Duration{Duration: time.Minute},
-			RequestTimeout:          Duration{Duration: 5 * time.Second},
+			MaxTokenAge:             config.Duration{Duration: time.Minute},
+			RequestTimeout:          config.Duration{Duration: 5 * time.Second},
 			MaxPayloadBytes:         defaultStorageIntegrityMaxPayloadBytes,
-			AccountBudgetRetryAfter: Duration{Duration: time.Minute},
+			AccountBudgetRetryAfter: config.Duration{Duration: time.Minute},
 			AccountQuota: StorageIntegrityAccountQuotaConfig{
 				Mode:                "off",
 				StatementsPerSecond: defaultStorageIntegrityQuotaStatementsPerSecond,
@@ -269,19 +271,19 @@ func defaultStorageIntegrityConfig() StorageIntegrityConfig {
 		},
 		Runtime: StorageIntegrityRuntimeConfig{
 			PayloadLease: StorageIntegrityRuntimePayloadLeaseConfig{
-				RefreshInterval: Duration{Duration: time.Second},
-				RefreshBefore:   Duration{Duration: 30 * time.Second},
+				RefreshInterval: config.Duration{Duration: time.Second},
+				RefreshBefore:   config.Duration{Duration: 30 * time.Second},
 			},
 			MergeGuard: StorageIntegrityRuntimeMergeGuardConfig{
-				ReassertInterval: Duration{Duration: 30 * time.Second},
+				ReassertInterval: config.Duration{Duration: 30 * time.Second},
 			},
 			Backpressure: StorageIntegrityRuntimeBackpressureConfig{
 				Enabled:               true,
 				UnsafeDatabase:        StorageIntegrityUnsafeDatabase,
 				SafeDatabase:          StorageIntegritySafeDatabase,
-				PollInterval:          Duration{Duration: 2 * time.Second},
-				RefreshTimeout:        Duration{Duration: 2 * time.Second},
-				SnapshotTTL:           Duration{Duration: 6 * time.Second},
+				PollInterval:          config.Duration{Duration: 2 * time.Second},
+				RefreshTimeout:        config.Duration{Duration: 2 * time.Second},
+				SnapshotTTL:           config.Duration{Duration: 6 * time.Second},
 				SoftPartsPerPartition: 2400,
 				HardPartsPerPartition: 2950,
 			},
@@ -290,7 +292,7 @@ func defaultStorageIntegrityConfig() StorageIntegrityConfig {
 			MaxPayloadBytes:     defaultStorageIntegrityMaxPayloadBytes,
 			RequireNetworkState: true,
 			InlineValues: StorageIntegrityInlineValuesConfig{
-				EvaluationTimeout: Duration{Duration: defaultStorageIntegrityInlineValuesTimeout},
+				EvaluationTimeout: config.Duration{Duration: defaultStorageIntegrityInlineValuesTimeout},
 				MaxRows:           defaultStorageIntegrityInlineValuesMaxRows,
 			},
 		},
@@ -306,21 +308,21 @@ func (c StorageIntegrityConfig) IsEnabled() bool {
 	return len(c.Tables) > 0
 }
 
-func (c StorageIntegrityConfig) validate(mode Mode) error {
+func (c StorageIntegrityConfig) validate(mode config.Mode) error {
 	var errs []error
 	if c.Enabled != nil && !*c.Enabled && len(c.Tables) > 0 {
 		errs = append(errs, errors.New("storage_integrity.tables requires storage_integrity.enabled (it is explicitly false)"))
 	}
-	if c.IsEnabled() && len(c.Tables) == 0 && mode != ModeServer {
+	if c.IsEnabled() && len(c.Tables) == 0 && mode != config.ModeServer {
 		errs = append(errs, errors.New("storage_integrity.enabled is server mode only"))
 	}
-	if c.Agent.Enabled && mode != ModeAgent {
+	if c.Agent.Enabled && mode != config.ModeAgent {
 		errs = append(errs, errors.New("storage_integrity.agent is agent mode only"))
 	}
 	if len(c.Runtime.MergeGuard.LegacyTables) > 0 {
 		errs = append(errs, errors.New("storage_integrity.runtime.merge_guard.tables was renamed to storage_integrity.tables (list of logical <database>.<table> ids; hg_unsafe/hg_safe physical names are derived)"))
 	}
-	if len(c.Tables) > 0 && mode != ModeServer {
+	if len(c.Tables) > 0 && mode != config.ModeServer {
 		errs = append(errs, errors.New("storage_integrity.tables is server mode only"))
 	}
 	seen := make(map[string]bool, len(c.Tables))
@@ -368,7 +370,7 @@ func (c StorageIntegrityConfig) validate(mode Mode) error {
 		}
 		return joinStorageIntegrityErrs(errs)
 	}
-	if mode != ModeServer {
+	if mode != config.ModeServer {
 		errs = append(errs, errors.New("storage_integrity.ingress is server mode only"))
 	}
 	if c.SafeMerges.AllowNativeBackgroundMerges {
@@ -475,8 +477,8 @@ func joinStorageIntegrityErrs(errs []error) error {
 }
 
 // validateAgent checks the agent-mode statement plugin block. Called from
-// Config.Validate in ModeAgent only.
-func (c StorageIntegrityConfig) validateAgent(root *Config) error {
+// Config.Validate in config.ModeAgent only.
+func (c StorageIntegrityConfig) validateAgent(root *config.Config) error {
 	a := c.Agent
 	var errs []error
 	if iv := a.InlineValues; iv.Enabled {
@@ -522,7 +524,7 @@ func (c StorageIntegrityConfig) validateAgent(root *Config) error {
 	}
 	if strings.TrimSpace(a.StateDir) == "" {
 		home, _ := os.UserHomeDir()
-		if _, ok := DefaultAgentStateBase(runtime.GOOS, os.Getenv, home); !ok {
+		if _, ok := config.DefaultAgentStateBase(runtime.GOOS, os.Getenv, home); !ok {
 			errs = append(errs, fmt.Errorf("storage_integrity.agent.state_dir is required on %s (no default state directory)", runtime.GOOS))
 		}
 	}
@@ -558,7 +560,7 @@ func (a StorageIntegrityAgentConfig) EffectiveMaxInflightPerLane() int {
 }
 
 // InlineValuesPrerequisiteErrors returns the startup rules the signed inline
-// VALUES lane shares between Config.Validate and the agent build: the lane needs
+// VALUES lane shares between config.Config.Validate and the agent build: the lane needs
 // the agent statement lane and materialization (spec 2026-09-23 D2, D10).
 // It returns nil when the lane is disabled.
 func (a StorageIntegrityAgentConfig) InlineValuesPrerequisiteErrors(materializeEnabled bool) []error {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/housegate/housegate/pkg/config"
 	"github.com/housegate/housegate/pkg/integration/testenv"
+	"github.com/housegate/housegate/pkg/siconfig"
 	"github.com/housegate/housegate/pkg/simodule"
 	"github.com/housegate/housegate/pkg/sitable"
 )
@@ -42,7 +43,7 @@ func TestTableReference_StorageIntegrity(t *testing.T) {
 	proxy := testenv.StartTableRefProxy(t, chEnv.Addr, "phys_tr3", "observe",
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			enabled := true
-			cfg.StorageIntegrity.Enabled = &enabled
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Enabled = &enabled })
 		}),
 		withStorageIntegrity(simodule.Options{TableState: state}),
 	)

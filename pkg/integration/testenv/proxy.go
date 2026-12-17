@@ -340,7 +340,7 @@ func buildRouterOnlyServerConfig(t *testing.T) *config.Config {
 // (the mock, the native engine, an injected factory) are unaffected, and
 // storage integrity never gets the switch.
 func allowRunningWithoutRewriter(cfg *config.Config, opts housegate.Options) {
-	if opts.Rewriter != nil || cfg.StorageIntegrity.IsEnabled() {
+	if opts.Rewriter != nil || cfg.StorageIntegrityEnabled() {
 		return
 	}
 	if cfg.Rewriter.Engine != rewriter.EngineNative && cfg.Rewriter.ServiceAddr == "" {

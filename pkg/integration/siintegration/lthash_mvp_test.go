@@ -12,6 +12,7 @@ import (
 	"github.com/housegate/housegate/pkg/integration/testenv"
 	"github.com/housegate/housegate/pkg/lthash"
 	lthashplugin "github.com/housegate/housegate/pkg/plugins/lthash"
+	"github.com/housegate/housegate/pkg/siconfig"
 	"github.com/housegate/housegate/pkg/simodule"
 )
 
@@ -49,7 +50,7 @@ func TestLtHashMVP(t *testing.T) {
 	proxy := testenv.StartServerProxy(t, chEnv.Addr,
 		withStorageIntegrity(simodule.Options{}),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
-			cfg.LtHash.Enabled = true
+			siconfig.SetLtHash(cfg, siconfig.LtHashConfig{Enabled: true})
 		}),
 	)
 	conn := openConnNoCompression(t, proxy.Addr)

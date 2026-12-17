@@ -82,6 +82,7 @@ go_test(
         "ffifetch_release_pin_test.go",
         "internal_port_integration_test.go",
         "manifest_test.go",
+        "module_sections_test.go",
         "modules_test.go",
         "pivot_integration_test.go",
         "proxy_replication_proxy_test.go",
