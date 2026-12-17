@@ -12,10 +12,6 @@ import (
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/plugin"
-	"github.com/housegate/housegate/pkg/plugins/sitablestate"
-	"github.com/housegate/housegate/pkg/sitable"
-	"github.com/housegate/housegate/pkg/sitable/querysnapshot"
-	"github.com/housegate/housegate/pkg/sqlmeta"
 )
 
 // terminalHooks blocks the first OnQueryComplete until release is closed,
@@ -63,9 +59,9 @@ func (h *terminalHooks) OnQueryComplete(context.Context, chsession.Session) {
 // while they run was sent before that terminal and is rejected like any
 // Query sent before the upstream completed the previous one. It never enters
 // OnQuery while the previous query's OnQuerySuccess or OnQueryComplete still
-// runs, so a per-session plugin slot (sitablestate's replica read) can never
-// be overwritten by the next query and then ended by the previous query's
-// complete.
+// runs, so a per-session plugin slot (sitablestate's replica read, tested with
+// the real plugin in pkg/plugins/sitablestate) can never be overwritten by the
+// next query and then ended by the previous query's complete.
 func TestRelayAdmitsNoQueryWhileThePreviousTerminalHooksRun(t *testing.T) {
 	owner := startFakeUpstream(t, func(c *fakeConn) {
 		if !c.hello("owner") {
@@ -122,177 +118,23 @@ func TestRelayAdmitsNoQueryWhileThePreviousTerminalHooksRun(t *testing.T) {
 	}
 }
 
-// replicaPlanner stands in for rewrite: it plans every query as a read of
-// the copy db2.a under snapshot.
-type replicaPlanner struct{ snapshot sitable.Snapshot }
-
-func (p replicaPlanner) OnQuery(_ context.Context, qctx *plugin.QueryContext) error {
-	qctx.StatementType = sqlmeta.StatementTypeSelect
-	qctx.AccessedTables = []sqlmeta.AccessedTable{{OriginalDatabase: "db2", OriginalTable: "a"}}
-	querysnapshot.Attach(qctx, p.snapshot)
-	return nil
-}
-
-// completeBlocker holds the first OnQueryComplete, which the chain runs
-// before the gate's, until release is closed.
-type completeBlocker struct {
-	once       sync.Once
-	completing chan struct{}
-	release    chan struct{}
-}
-
-func (b *completeBlocker) OnQueryComplete(context.Context, chsession.Session) {
-	b.once.Do(func() {
-		close(b.completing)
-		<-b.release
+// TestRelayQueryValuesDoNotOutliveTheirQuery: Relay gives every Query packet a
+// new QueryContext with a new Values map, so what a plugin stored for one query
+// is not there for the next one of the same session.
+func TestRelayQueryValuesDoNotOutliveTheirQuery(t *testing.T) {
+	owner := startFakeUpstream(t, replicaServes)
+	const key = "test.value"
+	var found []any // what each query carried when its OnQuery began
+	hooks := newPlanPlugin(func(qctx *plugin.QueryContext) {
+		found = append(found, qctx.Values[key])
+		qctx.Values[key] = qctx.Query.ID
 	})
-}
-
-// completeSignal reports each OnQueryComplete after the gate's has run.
-type completeSignal chan struct{}
-
-func (s completeSignal) OnQueryComplete(context.Context, chsession.Session) { s <- struct{}{} }
-
-// TestReplicaReadStaysCountedUntilItsOwnTerminal is the reviewer's
-// interleaving on a real relay with the real sitablestate gate: q1's
-// terminal is consumed and its complete chain is still running when q2
-// arrives. q2 must never reach the upstream uncounted, which it did when it
-// entered OnQuery there: q1's late complete then ended q2's registration and
-// left InFlight("db2") at 0 while q2 awaited its terminal.
-func TestReplicaReadStaysCountedUntilItsOwnTerminal(t *testing.T) {
-	table := sitable.Table{ID: "db2.a", Status: sitable.Replica, CopyTable: sitable.CopyTable("db2.a", 1), ReplicaOf: 2}
-	reads := sitable.NewReplicaReads()
-	reads.ServeUntil("db2", time.Now().Add(time.Hour))
-	gate := &sitablestate.Plugin{ReplicaReads: reads, TableState: sitable.NewFake(sitable.Ordinary, table)}
-	blocker := &completeBlocker{completing: make(chan struct{}), release: make(chan struct{})}
-	completed := make(completeSignal, 4)
-	chain := &plugin.PluginChain{
-		QueryPlugins:         []plugin.QueryPlugin{replicaPlanner{sitable.NewSnapshot(1, sitable.Ordinary, []sitable.Table{table})}, gate},
-		QueryCompletePlugins: []plugin.QueryCompletePlugin{blocker, gate, completed},
-		ClosePlugins:         []plugin.ClosePlugin{gate},
-	}
-	inFlightAtSecondRead := make(chan int, 1)
-	owner := startFakeUpstream(t, func(c *fakeConn) {
-		if !c.hello("owner") {
-			return
-		}
-		for n := 1; ; n++ {
-			if _, ok := c.query(); !ok || !c.data() {
-				return
-			}
-			if n == 2 {
-				// q1's complete chain has finished before q2's terminal.
-				select {
-				case <-completed:
-				case <-time.After(10 * time.Second):
-				}
-				inFlightAtSecondRead <- reads.InFlight("db2")
-			}
-			c.endOfStream()
-		}
-	})
-	c := startFailoverRelay(t, owner.addr, nil, chain, nil)
-	c.mustHello("owner")
-	c.sendQuery("q1", "SELECT * FROM db2.a")
-	c.sendEmptyData()
-	select {
-	case <-blocker.completing:
-	case <-time.After(10 * time.Second):
-		t.Fatal("q1's OnQueryComplete did not run")
-	}
-	answer := make(chan *chproto.Exception, 1)
-	c.sendQuery("q2", "SELECT * FROM db2.a")
-	// A rejected q2 ends the session, so its terminator may never be read.
-	go func() { _ = c.codec.WriteEmptyDataBlock() }()
-	go func() {
-		for { // past q1's EndOfStream, to an Exception or the end
-			if _, exc, err := c.answer(); exc != nil || err != nil {
-				answer <- exc
-				return
-			}
-		}
-	}()
-	time.Sleep(50 * time.Millisecond) // let q2 race q1's complete chain
-	close(blocker.release)
-	select {
-	case n := <-inFlightAtSecondRead:
-		t.Fatalf("q2 reached the upstream with db2 in flight = %d after q1 completed, want its own read counted", n)
-	case exc := <-answer:
-		if exc == nil || !strings.Contains(exc.Message, `before upstream completed query "q1"`) {
-			t.Fatalf("q2 answered %v, want the rejection of a query sent before q1's terminal", exc)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("q2 was neither forwarded nor rejected")
-	}
-	select {
-	case <-c.done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("Run did not end")
-	}
-	if got := reads.Counts(); len(got) != 0 {
-		t.Fatalf("in flight after the session closed = %v, want empty", got)
-	}
-}
-
-// firstQuerySnapshot stands in for rewrite on a session where it runs for the
-// first query only (a later query is skipped by a chain filter, say): it
-// attaches snapshot to the first query it sees and nothing to any later one.
-type firstQuerySnapshot struct {
-	snapshot sitable.Snapshot
-	queries  int
-}
-
-func (p *firstQuerySnapshot) OnQuery(_ context.Context, qctx *plugin.QueryContext) error {
-	p.queries++
-	if p.queries == 1 {
-		querysnapshot.Attach(qctx, p.snapshot)
-	}
-	return nil
-}
-
-// snapshotReader reports the snapshot each query carries when a plugin after
-// the writer reads it.
-type snapshotReader chan sitable.Snapshot
-
-func (r snapshotReader) OnQuery(_ context.Context, qctx *plugin.QueryContext) error {
-	r <- querysnapshot.From(qctx)
-	return nil
-}
-
-// TestRelayQuerySnapshotDoesNotOutliveItsQuery: the table snapshot a plugin
-// attaches to a query lives in that query's Values, and Relay gives every
-// Query packet a new QueryContext with a new Values map. So a second query on
-// the same session that no plugin attaches a snapshot to carries none, not
-// the first query's.
-func TestRelayQuerySnapshotDoesNotOutliveItsQuery(t *testing.T) {
-	owner := startFakeUpstream(t, func(c *fakeConn) {
-		if !c.hello("owner") {
-			return
-		}
-		for {
-			if _, ok := c.query(); !ok || !c.data() {
-				return
-			}
-			c.endOfStream()
-		}
-	})
-	snapshot := sitable.NewSnapshot(1, sitable.Ordinary, []sitable.Table{{ID: "db1.t", Status: sitable.Active}})
-	seen := make(snapshotReader, 2)
-	chain := &plugin.PluginChain{
-		QueryPlugins: []plugin.QueryPlugin{&firstQuerySnapshot{snapshot: snapshot}, seen},
-	}
-	c := startFailoverRelay(t, owner.addr, nil, chain, nil)
-	c.mustHello("owner")
-	for _, id := range []string{"q1", "q2"} {
-		if _, exc, err := c.run(id, "SELECT 1"); err != nil || exc != nil {
-			t.Fatalf("%s: exception %v, err %v; want it answered", id, exc, err)
-		}
-	}
-	if first := <-seen; first != snapshot {
-		t.Fatalf("q1 carried %v, want the snapshot attached to it", first)
-	}
-	if second := <-seen; second != nil {
-		t.Fatalf("q2 carried version %d, the snapshot of q1; want none", second.Version())
+	c := startFailoverRelay(t, owner.addr, nil, hooks, nil)
+	c.mustHello("replica")
+	c.mustServe("q1", "SELECT 1")
+	c.mustServe("q2", "SELECT 1")
+	if len(found) != 2 || found[0] != nil || found[1] != nil {
+		t.Fatalf("values found = %v, want none for either query", found)
 	}
 }
 

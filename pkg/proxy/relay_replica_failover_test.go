@@ -17,8 +17,6 @@ import (
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/plugin"
-	"github.com/housegate/housegate/pkg/plugins/sistatement"
-	"github.com/housegate/housegate/pkg/storageintegrity"
 )
 
 // The replica-failover tests (spec 2026-10-14 §11, Plan S3-C4 K46) run the
@@ -29,8 +27,9 @@ import (
 const failoverDB = "db2"
 
 // quarantinedRead is the refusal a quarantined owner's host answers for a
-// read of its table.
-var quarantinedRead = storageintegrity.TableRefusedMessage(failoverDB+".t", "indexer_quarantined", "storage-integrity indexer 2 is quarantined")
+// read of its table. To the relay it is a text like any other: fakeFailover
+// accepts exactly this one.
+const quarantinedRead = "storage_integrity: table " + failoverDB + ".t was refused: indexer_quarantined: storage-integrity indexer 2 is quarantined"
 
 // fakeUpstream is a ClickHouse-like server on a loopback port; serve runs
 // once per accepted connection.
@@ -185,7 +184,9 @@ func ownerQuarantined(c *fakeConn) {
 	}
 }
 
-// fakeFailover classifies failures exactly as sinetwork.ReplicaFailover does.
+// fakeFailover fails over a hello whatever ended it, a read whose connection
+// broke, and a read refused with quarantinedRead. The classification of the
+// agent's policy is sinetwork.ReplicaFailover's, tested in pkg/sinetwork.
 type fakeFailover struct {
 	candidates []string
 
@@ -205,7 +206,7 @@ func (f *fakeFailover) Reason(phase FailoverPhase, cause error, exc *chproto.Exc
 	switch {
 	case exc == nil && cause != nil, exc != nil && phase == FailoverAtHello:
 		return "owner_unreachable", true
-	case exc != nil && phase == FailoverAtRead && storageintegrity.IsIndexerQuarantinedReadMessage(exc.Message):
+	case exc != nil && phase == FailoverAtRead && exc.Message == quarantinedRead:
 		return "owner_quarantined", true
 	}
 	return "", false
@@ -248,7 +249,7 @@ func startFailoverRelay(t *testing.T, owner string, f UpstreamFailover, hooks pl
 		}
 		return chproto.NewCodec(conn, chproto.DirToUpstream), nil
 	}
-	r := withIngressRefusalHooks(NewRelay(chsession.New(1, relayEnd), hooks, obs, dial))
+	r := withRefusalHooks(NewRelay(chsession.New(1, relayEnd), hooks, obs, dial))
 	r.failover = f
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel)
@@ -594,13 +595,16 @@ func TestAgentNeverFailsOverASessionAfterSet(t *testing.T) {
 }
 
 // TestAgentKeepsTheInjectedReadModeOnFailover: the replayed Query is the one
-// the agent's plugins built, so the injected SQL_x_read_mode reaches the
-// replica unchanged and never switches silently to safe.
+// the agent's plugins built, so an injected SQL_x_read_mode reaches the
+// replica unchanged and never switches silently to safe. The plugin here adds
+// the setting as sistatement.ReadModeInjector does.
 func TestAgentKeepsTheInjectedReadModeOnFailover(t *testing.T) {
 	owner := startFakeUpstream(t, ownerQuarantined)
 	replica := startFakeUpstream(t, replicaServes)
 	f := &fakeFailover{candidates: []string{replica.addr}}
-	hooks := &plugin.PluginChain{QueryPlugins: []plugin.QueryPlugin{&sistatement.ReadModeInjector{Mode: "unsafe_latest"}}}
+	hooks := newPlanPlugin(func(qctx *plugin.QueryContext) {
+		qctx.Query.Settings = append(qctx.Query.Settings, chproto.Setting{Key: "SQL_x_read_mode", Value: "'unsafe_latest'", Custom: true})
+	})
 	c := startFailoverRelay(t, owner.addr, f, hooks, nil)
 	c.mustHello("owner")
 	c.mustServe("q1", "SELECT count() FROM t")
@@ -725,10 +729,12 @@ func TestRelayWithoutUpstreamFailoverIsUnchanged(t *testing.T) {
 	owner := startFakeUpstream(t, ownerQuarantined)
 	c := startFailoverRelay(t, owner.addr, nil, nil, nil)
 	c.mustHello("owner")
+	c.mustRefuse("q1", "SELECT count() FROM t", quarantinedRead)
+	// The relay marks a session after the ServerHello has reached the client, so
+	// the flag is settled only once a query was answered; a read keeps it.
 	if c.relay.sess.State().ReplicaFailoverEligible {
 		t.Fatal("a relay without an UpstreamFailover must not mark the session eligible")
 	}
-	c.mustRefuse("q1", "SELECT count() FROM t", quarantinedRead)
 	if types, exc, err := c.run("u1", "USE other"); err != nil || exc != nil || len(types) != 1 {
 		t.Fatalf("the owner must keep serving the session: answer %v, exception %v, err %v", types, exc, err)
 	}

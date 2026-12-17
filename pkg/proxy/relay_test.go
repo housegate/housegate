@@ -2097,7 +2097,7 @@ func TestRelay_ClientToUpstream_RejectsPipelinedQueryBeforeInputComplete(t *test
 		t.Fatalf("BindUpstream: %v", err)
 	}
 	hooks := &pipelineHooks{}
-	r := withIngressRefusalHooks(&Relay{sess: sess, hooks: hooks})
+	r := withRefusalHooks(&Relay{sess: sess, hooks: hooks})
 	err := r.clientToUpstream(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "before completing input") {
 		t.Fatalf("clientToUpstream err = %v, want pipelined query rejection", err)
@@ -2164,7 +2164,7 @@ func TestRelay_ClientToUpstream_RejectsNewQueryBeforeRejectedInputIsDrained(t *t
 		t.Fatalf("BindUpstream: %v", err)
 	}
 	hooks := &rejectedPipelineHooks{}
-	r := withIngressRefusalHooks(&Relay{sess: sess, hooks: hooks})
+	r := withRefusalHooks(&Relay{sess: sess, hooks: hooks})
 	err := r.clientToUpstream(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "before completing rejected input") {
 		t.Fatalf("clientToUpstream err = %v, want rejected-input pipeline rejection", err)
@@ -2226,7 +2226,7 @@ func TestRelay_ClientToUpstream_DrainsCompressedDataAfterQueryRejection(t *testi
 		t.Fatalf("BindUpstream: %v", err)
 	}
 	hooks := &rejectedPipelineHooks{}
-	r := withIngressRefusalHooks(&Relay{sess: sess, hooks: hooks})
+	r := withRefusalHooks(&Relay{sess: sess, hooks: hooks})
 	err := r.clientToUpstream(context.Background())
 	if err != nil && !errors.Is(err, io.EOF) {
 		t.Fatalf("clientToUpstream: %v", err)
@@ -2609,7 +2609,7 @@ func TestRelay_ClientToUpstream_RefusesRowsAfterQueryRejection(t *testing.T) {
 		t.Fatalf("BindUpstream: %v", err)
 	}
 	hooks := &rejectedPipelineHooks{}
-	r := withIngressRefusalHooks(&Relay{sess: sess, hooks: hooks})
+	r := withRefusalHooks(&Relay{sess: sess, hooks: hooks})
 	err := r.clientToUpstream(context.Background())
 	if !errors.Is(err, chproto.ErrClientDataRefused) {
 		t.Fatalf("clientToUpstream err = %v, want ErrClientDataRefused", err)

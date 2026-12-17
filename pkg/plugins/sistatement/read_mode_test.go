@@ -10,6 +10,15 @@ import (
 )
 
 func TestReadModeInjector(t *testing.T) {
+	for _, mode := range []string{"safe", "unsafe_latest"} {
+		q := &plugin.QueryContext{Query: &chproto.Query{Body: "SELECT 1"}}
+		if err := (&ReadModeInjector{Mode: mode}).OnQuery(context.Background(), q); err != nil {
+			t.Fatal(err)
+		}
+		if want := (chproto.Setting{Key: sicore.ReadModeSettingKey, Value: "'" + mode + "'", Custom: true}); len(q.Query.Settings) != 1 || q.Query.Settings[0] != want {
+			t.Errorf("mode %s: settings = %+v, want %+v", mode, q.Query.Settings, want)
+		}
+	}
 	inject := &ReadModeInjector{Mode: "safe"}
 	for sql, want := range map[string]bool{
 		"SELECT count() FROM devuser1.t":               true,

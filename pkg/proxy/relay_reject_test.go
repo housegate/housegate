@@ -16,9 +16,13 @@ import (
 )
 
 // Ingress refusals as an agent's relay reads them off the wire, for table
-// db1.t. They are spelled out here so that the deferred tests below show that
-// the installed hook recognises these bytes.
+// db1.t. The relay does not know them: the hook of withRefusalHooks keeps the
+// session for exactly these messages under their codes, so the deferred tests
+// below show that the relay hands its hook the Exception as it arrived. That
+// the hook of a storage-integrity build recognises the same bytes is pinned
+// through a real relay in pkg/storageintegrity/refusal_hooks_relay_test.go.
 const (
+	backpressureRefusal          = "storage_integrity: back-pressure: retry later"
 	tableActivatingRefusal       = "storage_integrity: table db1.t is being activated; retry shortly (retryable)"
 	noLongerAcceptsWritesRefusal = "storage_integrity: table db1.t no longer accepts writes"
 	sourceUnavailableRefusal     = "storage_integrity: the source of table db1.t is not active yet; retry shortly (retryable)"
@@ -406,7 +410,7 @@ func TestRelay_DeferredUpstreamBackpressure_KeepsSessionAndServesNextQuery(t *te
 	testDeferredUpstreamSessionPreservingRejection(t, &chproto.Exception{
 		Code:    proto.Error(chproto.CodeTooManyParts),
 		Name:    "DB::Exception",
-		Message: "storage_integrity: back-pressure: retry later",
+		Message: backpressureRefusal,
 	})
 }
 
