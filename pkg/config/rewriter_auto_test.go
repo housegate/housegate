@@ -23,7 +23,7 @@ func autoServerConfig(t *testing.T) Config {
 }
 
 func TestValidateRewriterAuto(t *testing.T) {
-	enabled := true
+	registerSections(t, testSchema())
 	for name, tc := range map[string]struct {
 		mutate func(*Config)
 		want   string // "" = valid
@@ -41,7 +41,7 @@ func TestValidateRewriterAuto(t *testing.T) {
 			want:   "the release this binary's native binding is built against",
 		},
 		"storage integrity refused": {
-			mutate: func(c *Config) { c.StorageIntegrity.Enabled = &enabled },
+			mutate: func(c *Config) { c.StorageIntegrity.Set(testSection{Enabled: true}) },
 			want:   `"auto" cannot be combined with storage_integrity.enabled`,
 		},
 		"negative grpc_wait refused": {

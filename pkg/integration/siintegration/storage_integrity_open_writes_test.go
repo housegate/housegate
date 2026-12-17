@@ -24,6 +24,7 @@ import (
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/rewriter"
+	"github.com/housegate/housegate/pkg/siconfig"
 	"github.com/housegate/housegate/pkg/simodule"
 	"github.com/housegate/housegate/pkg/sitable"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
@@ -49,9 +50,11 @@ func openWritesPair(t *testing.T, key string, consumer siplugin.AdmissionConsume
 		withDeclaredSchema(t, networkID),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			cfg.Rewriter.PhysicalDatabase = chEnv.Database
-			cfg.StorageIntegrity.Ingress.Enabled = true
-			cfg.StorageIntegrity.Ingress.AllowedAddresses = nil
-			cfg.StorageIntegrity.Ingress.NetworkID = networkID
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+				si.Ingress.Enabled = true
+				si.Ingress.AllowedAddresses = nil
+				si.Ingress.NetworkID = networkID
+			})
 		}),
 		withStorageIntegrity(simodule.Options{AdmissionConsumer: consumer}),
 	}
@@ -63,10 +66,12 @@ func openWritesPair(t *testing.T, key string, consumer siplugin.AdmissionConsume
 		withStorageIntegrity(simodule.Options{}),
 		withDeclaredSchema(t, networkID),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
-			cfg.StorageIntegrity.Agent.Enabled = true
-			cfg.StorageIntegrity.Agent.NetworkID = networkID
-			cfg.StorageIntegrity.Agent.StateDir = t.TempDir()
-			cfg.StorageIntegrity.Agent.RequireNetworkState = false
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+				si.Agent.Enabled = true
+				si.Agent.NetworkID = networkID
+				si.Agent.StateDir = t.TempDir()
+				si.Agent.RequireNetworkState = false
+			})
 			if agentMutate != nil {
 				agentMutate(cfg)
 			}
@@ -237,7 +242,7 @@ func TestOpenWrites_WriterInsertsAndOthersAre497(t *testing.T) {
 		records := captureLogs(t)
 		consumer := &capturingConsumer{}
 		agent := openWritesPair(t, testenv.AuthTestKey1, consumer, writerGrant, nil, func(cfg *config.Config) {
-			cfg.StorageIntegrity.Agent.InlineValues.Enabled = true
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Agent.InlineValues.Enabled = true })
 			cfg.Materialize.Enabled = true
 			cfg.Materialize.Engine = rewriter.EngineNative
 			cfg.Materialize.NativeLibraryPath = lib
@@ -263,7 +268,7 @@ func TestOpenWrites_WriterInsertsAndOthersAre497(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			consumer := &capturingConsumer{}
 			extra := []testenv.ProxyOption{testenv.WithConfigMutator(func(cfg *config.Config) {
-				cfg.StorageIntegrity.Ingress.DeniedAddresses = tc.denied
+				siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Ingress.DeniedAddresses = tc.denied })
 			})}
 			agent := openWritesPair(t, testenv.AuthTestKey1, consumer, map[string]registry.DbAuth{signer.Address(): tc.grant}, extra, nil)
 			err := sendTwoRows(t, agent.Addr)
@@ -430,8 +435,10 @@ func TestOpenWrites_AgentSwitchesToTheHostingIndexer(t *testing.T) {
 			withDeclaredSchema(t, networkID),
 			testenv.WithConfigMutator(func(cfg *config.Config) {
 				cfg.Rewriter.PhysicalDatabase = chEnv.Database
-				cfg.StorageIntegrity.Ingress.Enabled = true
-				cfg.StorageIntegrity.Ingress.NetworkID = networkID
+				siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+					si.Ingress.Enabled = true
+					si.Ingress.NetworkID = networkID
+				})
 			}),
 			withStorageIntegrity(simodule.Options{AdmissionConsumer: consumer}),
 		), mock
@@ -449,10 +456,12 @@ func TestOpenWrites_AgentSwitchesToTheHostingIndexer(t *testing.T) {
 		testenv.WithDatabasePermission(signer.Address(), "home", registry.DbAuthRead),
 		withDeclaredSchema(t, networkID),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
-			cfg.StorageIntegrity.Agent.Enabled = true
-			cfg.StorageIntegrity.Agent.NetworkID = networkID
-			cfg.StorageIntegrity.Agent.StateDir = t.TempDir()
-			cfg.StorageIntegrity.Agent.RequireNetworkState = false
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+				si.Agent.Enabled = true
+				si.Agent.NetworkID = networkID
+				si.Agent.StateDir = t.TempDir()
+				si.Agent.RequireNetworkState = false
+			})
 		}),
 	)
 	records := captureLogs(t) // before connecting: the session binds its logger at accept
@@ -520,7 +529,7 @@ func TestOpenWrites_PeerGuardRefusesGovernedPhysicalReads(t *testing.T) {
 			cfg.Rewriter.PhysicalDatabase = phys
 			// Storage integrity refuses the transport fail-open switch.
 			cfg.Rewriter.FailOpenOnUnavailable = false
-			cfg.StorageIntegrity.Enabled = &enabled
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Enabled = &enabled })
 		}),
 		withStorageIntegrity(simodule.Options{TableState: state}),
 		asPeerTestServer(t),

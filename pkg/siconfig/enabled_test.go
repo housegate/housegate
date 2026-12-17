@@ -1,9 +1,10 @@
-package config
+package siconfig
 
 import (
 	"strings"
 	"testing"
 
+	"github.com/housegate/housegate/pkg/config"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -49,42 +50,46 @@ func TestStorageIntegrityEnabledYAML(t *testing.T) {
 func TestStorageIntegrityEnabledValidation(t *testing.T) {
 	t.Run("explicit false with tables is rejected", func(t *testing.T) {
 		cfg := minimalServerConfig(t)
-		cfg.StorageIntegrity.Enabled = boolPtr(false)
-		cfg.StorageIntegrity.Tables = []string{"db1.t"}
+		Update(&cfg, func(si *StorageIntegrityConfig) {
+			si.Enabled = boolPtr(false)
+			si.Tables = []string{"db1.t"}
+		})
 		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "storage_integrity.tables requires storage_integrity.enabled (it is explicitly false)") {
 			t.Fatalf("Validate err = %v", err)
 		}
 	})
 	t.Run("explicit true without tables is valid in server mode", func(t *testing.T) {
 		cfg := minimalServerConfig(t)
-		cfg.StorageIntegrity.Enabled = boolPtr(true)
+		Update(&cfg, func(si *StorageIntegrityConfig) { si.Enabled = boolPtr(true) })
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("Validate err = %v", err)
 		}
 	})
 	t.Run("explicit true is server mode only", func(t *testing.T) {
-		cfg := Default()
+		cfg := config.Default()
 		cfg.Agent = agentConfigForStorageIntegrityTest()
-		cfg.StorageIntegrity.Enabled = boolPtr(true)
+		Update(&cfg, func(si *StorageIntegrityConfig) { si.Enabled = boolPtr(true) })
 		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "storage_integrity.enabled is server mode only") {
 			t.Fatalf("Validate err = %v", err)
 		}
 	})
 	t.Run("read.default_mode requires enabled", func(t *testing.T) {
 		cfg := minimalServerConfig(t)
-		cfg.StorageIntegrity.Read.DefaultMode = "safe"
+		Update(&cfg, func(si *StorageIntegrityConfig) { si.Read.DefaultMode = "safe" })
 		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "storage_integrity.read.default_mode requires storage_integrity.enabled") {
 			t.Fatalf("Validate err = %v", err)
 		}
-		cfg.StorageIntegrity.Enabled = boolPtr(true)
+		Update(&cfg, func(si *StorageIntegrityConfig) { si.Enabled = boolPtr(true) })
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("an explicit switch satisfies read.default_mode: %v", err)
 		}
 	})
 	t.Run("runtime accepts an explicit switch without tables", func(t *testing.T) {
 		cfg := storageIntegrityRuntimeConfigFixture(t)
-		cfg.StorageIntegrity.Tables = nil
-		cfg.StorageIntegrity.Enabled = boolPtr(true)
+		Update(&cfg, func(si *StorageIntegrityConfig) {
+			si.Tables = nil
+			si.Enabled = boolPtr(true)
+		})
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("Validate err = %v", err)
 		}
@@ -96,9 +101,9 @@ func TestStorageIntegrityEnabledValidation(t *testing.T) {
 // together with storage integrity, which must fail closed on every outage.
 func TestValidate_FailOpenOnUnavailableRejectedWithStorageIntegrity(t *testing.T) {
 	const want = "rewriter.fail_open_on_unavailable cannot be combined with storage_integrity.enabled"
-	for name, enable := range map[string]func(*Config){
-		"tables":          func(c *Config) { c.StorageIntegrity.Tables = []string{"db1.t"} },
-		"explicit switch": func(c *Config) { c.StorageIntegrity.Enabled = boolPtr(true) },
+	for name, enable := range map[string]func(*config.Config){
+		"tables":          func(c *config.Config) { Update(c, func(si *StorageIntegrityConfig) { si.Tables = []string{"db1.t"} }) },
+		"explicit switch": func(c *config.Config) { Update(c, func(si *StorageIntegrityConfig) { si.Enabled = boolPtr(true) }) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := minimalServerConfig(t)
@@ -117,12 +122,12 @@ func TestValidate_FailOpenOnUnavailableRejectedWithStorageIntegrity(t *testing.T
 		}
 	})
 	t.Run("default is off", func(t *testing.T) {
-		if Default().Rewriter.FailOpenOnUnavailable {
+		if config.Default().Rewriter.FailOpenOnUnavailable {
 			t.Fatal("rewriter.fail_open_on_unavailable must default to false")
 		}
 	})
 	t.Run("yaml key", func(t *testing.T) {
-		var c Config
+		var c config.Config
 		if err := yaml.Unmarshal([]byte("rewriter:\n  fail_open_on_unavailable: true\n"), &c); err != nil {
 			t.Fatal(err)
 		}

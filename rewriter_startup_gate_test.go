@@ -95,7 +95,7 @@ func TestBuildServer_RewriterStartupFailureRunsWithoutRewriterUnderTheSwitch(t *
 func TestBuildServer_RewriterStartupFailureWithStorageIntegrityIsFatal(t *testing.T) {
 	for _, switchOn := range []bool{false, true} {
 		cfg := rewriterStartupFailures["grpc without service_addr"](t)
-		cfg.StorageIntegrity.Tables = []string{"tenant.events"}
+		enableSI(cfg)
 		cfg.Rewriter.FailOpenOnUnavailable = switchOn
 		bs, err := buildServer(Options{Config: cfg, NetworkState: network.NewInMemoryNetworkState(), Modules: []Module{storageIntegrityStub()}}, nil)
 		if err == nil {

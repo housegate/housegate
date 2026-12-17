@@ -17,6 +17,7 @@ import (
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/rewriter"
+	"github.com/housegate/housegate/pkg/siconfig"
 	"github.com/housegate/housegate/pkg/sitable"
 )
 
@@ -167,13 +168,15 @@ func allPluginsServer(t *testing.T) processOptions {
 	cfg.Rewriter.PhysicalDatabase = "phys"
 	cfg.ConcurrencyLimit.Enabled = true
 	cfg.ConcurrencyLimit.RedisAddr = "redis.example:6379"
-	cfg.LtHash.Enabled = true
+	siconfig.SetLtHash(cfg, siconfig.LtHashConfig{Enabled: true})
 	cfg.IndexingUsage.Enabled = true
 
 	enabled := true
-	cfg.StorageIntegrity.Enabled = &enabled
-	cfg.StorageIntegrity.Ingress.Enabled = true
-	cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+		si.Enabled = &enabled
+		si.Ingress.Enabled = true
+		si.Ingress.NetworkID = "testnet-v2"
+	})
 
 	client := redis.NewClient(&redis.Options{Addr: cfg.ConcurrencyLimit.RedisAddr})
 	t.Cleanup(func() { _ = client.Close() })
@@ -193,7 +196,7 @@ func allPluginsServer(t *testing.T) processOptions {
 // which has a switch of its own.
 func disableStorageIntegrity(opts *processOptions) {
 	disabled := false
-	opts.Config.StorageIntegrity.Enabled = &disabled
+	siconfig.Update(opts.Config, func(si *siconfig.StorageIntegrityConfig) { si.Enabled = &disabled })
 	opts.SI.TableState = nil
 	opts.SI.ReplicaReads = nil
 }
@@ -237,8 +240,10 @@ func TestServerChainOrder_ConditionalMembership(t *testing.T) {
 			map[string][]string{"query_complete": {"sitablestate"}, "close": {"sitablestate"}}},
 		{"configured tables instead of the host's table state",
 			func(o *processOptions) {
-				o.Config.StorageIntegrity.Enabled = nil
-				o.Config.StorageIntegrity.Tables = []string{"tenant.events"}
+				siconfig.Update(o.Config, func(si *siconfig.StorageIntegrityConfig) {
+					si.Enabled = nil
+					si.Tables = []string{"tenant.events"}
+				})
 				o.SI.TableState, o.SI.ReplicaReads = nil, nil
 			},
 			map[string][]string{"query_complete": {"sitablestate"}, "close": {"sitablestate"}}},
@@ -252,13 +257,15 @@ func TestServerChainOrder_ConditionalMembership(t *testing.T) {
 			func(o *processOptions) { o.RedisClients[o.Config.ConcurrencyLimit.RedisAddr] = nil },
 			map[string][]string{"query": {"concurrency"}, "query_complete": {"concurrency"}, "close": {"concurrency"}}},
 		{"no lthash",
-			func(o *processOptions) { o.Config.LtHash.Enabled = false },
+			func(o *processOptions) { siconfig.SetLtHash(o.Config, siconfig.LtHashConfig{Enabled: false}) },
 			map[string][]string{"query": {"lthash"}, "data": {"lthash"}, "query_complete": {"lthash"}, "close": {"lthash"}}},
 		{"no indexing usage",
 			func(o *processOptions) { o.Config.IndexingUsage.Enabled = false },
 			map[string][]string{"query": {"indexing_usage"}}},
 		{"storage integrity without the ingress",
-			func(o *processOptions) { o.Config.StorageIntegrity.Ingress.Enabled = false },
+			func(o *processOptions) {
+				siconfig.Update(o.Config, func(si *siconfig.StorageIntegrityConfig) { si.Ingress.Enabled = false })
+			},
 			map[string][]string{
 				"query": {"si_ingress"}, "strict_data": {"si_ingress"}, "query_input_complete_strict": {"si_ingress"},
 				"query_input_complete": {"si_ingress"}, "query_abort": {"si_ingress"}, "close": {"si_ingress"},
@@ -310,9 +317,9 @@ func buildAgentChain(t *testing.T, change func(*config.Config)) *plugin.PluginCh
 	t.Helper()
 	ignoreHostConfig(t)
 	cfg := agentSIConfig(t)
-	cfg.StorageIntegrity.Agent.NetworkID = "test-net"
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Agent.NetworkID = "test-net" })
 	enableMaterializer(t, cfg)
-	cfg.StorageIntegrity.Agent.ReadMode = "safe"
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Agent.ReadMode = "safe" })
 	if change != nil {
 		change(cfg)
 	}
@@ -361,8 +368,8 @@ func TestServerChainOrder_ModuleWithNothingToDo(t *testing.T) {
 	off := func(o *processOptions) {
 		disableStorageIntegrity(o)
 		o.SI = Options{}
-		o.Config.StorageIntegrity.Ingress.Enabled = false
-		o.Config.LtHash.Enabled = false
+		siconfig.Update(o.Config, func(si *siconfig.StorageIntegrityConfig) { si.Ingress.Enabled = false })
+		siconfig.SetLtHash(o.Config, siconfig.LtHashConfig{Enabled: false})
 	}
 	opts := allPluginsServer(t)
 	off(&opts)
@@ -416,12 +423,16 @@ func TestAgentChainOrder_StorageIntegrityOn(t *testing.T) {
 			},
 			absent: map[string][]string{"query": {"materialize"}}},
 		{name: "no read mode",
-			change: func(c *config.Config) { c.StorageIntegrity.Agent.ReadMode = "" },
+			change: func(c *config.Config) {
+				siconfig.Update(c, func(si *siconfig.StorageIntegrityConfig) { si.Agent.ReadMode = "" })
+			},
 			absent: map[string][]string{"query": {"si_read_mode"}}},
 		// The read mode and the scope of materialization do not need the statement
 		// plugin.
 		{name: "no statement plugin",
-			change: func(c *config.Config) { c.StorageIntegrity.Agent.Enabled = false },
+			change: func(c *config.Config) {
+				siconfig.Update(c, func(si *siconfig.StorageIntegrityConfig) { si.Agent.Enabled = false })
+			},
 			absent: map[string][]string{
 				"hello": {"sessionstate"}, "handshake_complete": {"sistatement"}, "query": {"sistatement"},
 				"strict_data": {"sistatement"}, "exception": {"sistatement"},
@@ -429,10 +440,12 @@ func TestAgentChainOrder_StorageIntegrityOn(t *testing.T) {
 				"query_success": {"sistatement"}, "query_complete": {"sistatement"}, "close": {"sistatement"},
 			}},
 		{name: "the other read mode",
-			change: func(c *config.Config) { c.StorageIntegrity.Agent.ReadMode = "unsafe_latest" }},
+			change: func(c *config.Config) {
+				siconfig.Update(c, func(si *siconfig.StorageIntegrityConfig) { si.Agent.ReadMode = "unsafe_latest" })
+			}},
 		{name: "nothing of the module",
 			change: func(c *config.Config) {
-				c.StorageIntegrity.Agent.Enabled, c.StorageIntegrity.Agent.ReadMode = false, ""
+				siconfig.Update(c, func(si *siconfig.StorageIntegrityConfig) { si.Agent.Enabled, si.Agent.ReadMode = false, "" })
 			},
 			absent: map[string][]string{
 				"hello": {"sessionstate"}, "handshake_complete": {"sistatement"}, "query": {"si_read_mode", "sistatement"},

@@ -6,17 +6,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/housegate/housegate/pkg/config"
+	"github.com/housegate/housegate/pkg/siconfig"
 )
 
 func TestValidateStandaloneRuntimeConfigRejectsStorageIntegrityIngress(t *testing.T) {
 	cfg := config.Default()
-	cfg.StorageIntegrity.Ingress.Enabled = true
+	siconfig.Update(&cfg, func(si *siconfig.StorageIntegrityConfig) { si.Ingress.Enabled = true })
 
 	err := validateStandaloneRuntimeConfig(&cfg)
 	if err == nil {
@@ -41,18 +43,22 @@ func TestMain(m *testing.M) {
 }
 
 // TestMain_BringsStorageIntegrity starts the program with two settings that
-// housegate.New refuses without the storage-integrity module.
+// housegate.New refuses without the storage-integrity module, and with a
+// storage-integrity flag.
 func TestMain_BringsStorageIntegrity(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "network.yaml")
 	if err := os.WriteFile(state, []byte("indexer_infos: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for name, tc := range map[string]struct{ cfg, want string }{
-		"an agent's read mode": {
+	for name, tc := range map[string]struct{ args, cfg, want string }{
+		"an agent's read mode": {"",
 			`{"listen": "127.0.0.1:0", "agent": {"mode": true, "upstream": "127.0.0.1:1", "private_key_hex": "` + strings.Repeat("a", 64) + `"},
 			  "storage_integrity": {"agent": {"read_mode": "unsafe_latest"}}}`,
 			"agent read mode injected on SELECTs"},
-		"lthash on a server": {
+		"an agent's read mode as a flag": {" -si-read-mode safe",
+			`{"listen": "127.0.0.1:0", "agent": {"mode": true, "upstream": "127.0.0.1:1", "private_key_hex": "` + strings.Repeat("a", 64) + `"}}`,
+			"agent read mode injected on SELECTs"},
+		"lthash on a server": {"",
 			`{"listen": "127.0.0.1:0", "upstream": "", "network_state": {"source": "` + state + `"}, "lthash": {"enabled": true}}`,
 			"lthash commitment plugin enabled"},
 	} {
@@ -64,7 +70,7 @@ func TestMain_BringsStorageIntegrity(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, os.Args[0])
-			cmd.Env = []string{"CMD_TEST_MAIN_ARGS=-config " + path, "HOME=" + t.TempDir()}
+			cmd.Env = []string{"CMD_TEST_MAIN_ARGS=-config " + path + tc.args, "HOME=" + t.TempDir()}
 			stderr, err := cmd.StderrPipe()
 			if err != nil {
 				t.Fatal(err)
@@ -88,7 +94,7 @@ func TestMain_BringsStorageIntegrity(t *testing.T) {
 
 func TestValidateStandaloneRuntimeConfigAllowsDisabledStorageIntegrityIngress(t *testing.T) {
 	cfg := config.Default()
-	cfg.StorageIntegrity.Ingress.Enabled = false
+	siconfig.Update(&cfg, func(si *siconfig.StorageIntegrityConfig) { si.Ingress.Enabled = false })
 
 	if err := validateStandaloneRuntimeConfig(&cfg); err != nil {
 		t.Fatalf("validateStandaloneRuntimeConfig returned %v, want nil", err)
@@ -113,38 +119,35 @@ func TestAgentQuickstartInputs(t *testing.T) {
 		siLanes: "auto", siReadMode: "unsafe_latest", siInlineValues: "on",
 	}
 
-	fromEnv := agentQuickstartInputs("agent.yaml", map[string]bool{}, flags, getenv)
-	want := config.AgentQuickstart{
-		ConfigFileLoaded: true, ConfigFile: "agent.yaml",
-		Network: "devnet2", SI: "on", SIStateDir: "/env/state",
-		SILanes: "off", SIReadMode: "safe", SIInlineValues: "off",
+	// check adds the networks, which do not depend on the operator.
+	check := func(name string, got config.AgentQuickstart, gotSI siconfig.Quickstart, want config.AgentQuickstart, wantSI siconfig.Quickstart) {
+		t.Helper()
+		want.Presets, want.DefaultNetwork = siconfig.SentioNetworkPresets(), "devnet2"
+		if !reflect.DeepEqual(got, want) || gotSI != wantSI {
+			t.Fatalf("%s:\n got %+v %+v\nwant %+v %+v", name, got, gotSI, want, wantSI)
+		}
 	}
-	if fromEnv != want {
-		t.Fatalf("env only:\n got %+v\nwant %+v", fromEnv, want)
-	}
+
+	fromEnv, siFromEnv := agentQuickstartInputs("agent.yaml", map[string]bool{}, flags, getenv)
+	check("env only", fromEnv, siFromEnv,
+		config.AgentQuickstart{ConfigFileLoaded: true, ConfigFile: "agent.yaml", Network: "devnet2"},
+		siconfig.Quickstart{SI: "on", SIStateDir: "/env/state", SILanes: "off", SIReadMode: "safe", SIInlineValues: "off"})
 
 	explicit := map[string]bool{
 		"network": true, "si": true, "si-state-dir": true,
 		"si-lanes": true, "si-read-mode": true, "si-inline-values": true,
 		"agent": true, "listen": true,
 	}
-	fromFlags := agentQuickstartInputs("", explicit, flags, getenv)
-	want = config.AgentQuickstart{
-		AgentModeSet: true, ListenSet: true,
-		Network: "flag-net", SI: "auto", SIStateDir: "/flag/state",
-		SILanes: "auto", SIReadMode: "unsafe_latest", SIInlineValues: "on",
-	}
-	if fromFlags != want {
-		t.Fatalf("flags win:\n got %+v\nwant %+v", fromFlags, want)
-	}
+	fromFlags, siFromFlags := agentQuickstartInputs("", explicit, flags, getenv)
+	check("flags win", fromFlags, siFromFlags,
+		config.AgentQuickstart{AgentModeSet: true, ListenSet: true, Network: "flag-net"},
+		siconfig.Quickstart{SI: "auto", SIStateDir: "/flag/state", SILanes: "auto", SIReadMode: "unsafe_latest", SIInlineValues: "on"})
 
-	none := agentQuickstartInputs("", map[string]bool{}, flags, func(string) string { return "" })
-	if none != (config.AgentQuickstart{}) {
-		t.Fatalf("nothing given: %+v", none)
-	}
+	none, siNone := agentQuickstartInputs("", map[string]bool{}, flags, func(string) string { return "" })
+	check("nothing given", none, siNone, config.AgentQuickstart{}, siconfig.Quickstart{})
 
 	env = map[string]string{"HOUSEGATE_AGENT": "false", "HOUSEGATE_LISTEN": ":9100"}
-	modeEnv := agentQuickstartInputs("", map[string]bool{}, flags, getenv)
+	modeEnv, _ := agentQuickstartInputs("", map[string]bool{}, flags, getenv)
 	if !modeEnv.AgentModeSet || !modeEnv.ListenSet {
 		t.Fatalf("HOUSEGATE_AGENT / HOUSEGATE_LISTEN must count as given: %+v", modeEnv)
 	}

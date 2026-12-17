@@ -661,8 +661,8 @@ p, err := housegate.New(housegate.Options{
     //   Logger              *slog.Logger  // any slog.Logger; nil → pkg/log default
 
     // Optional parts of the proxy. Without the storage-integrity module New
-    // refuses a config that sets storage_integrity, lthash or an implicit
-    // materializer.
+    // refuses a config that turns on a part of storage_integrity, lthash or an
+    // implicit materializer.
     Modules: []housegate.Module{
         simodule.New(simodule.Options{
             // Optional: the ports of your host, for example
@@ -692,6 +692,18 @@ The `Proxy` interface:
 **Ownership rules.** Any dep you pass in (non-nil field on `Options`) is yours to close after `Run` returns. Anything `New` built from the config is closed by the proxy itself in reverse construction order. There is no separate `Close` method — `Run` / `RunWith` is the lifecycle scope.
 
 **Storage integrity is a module.** `cmd/housegate` passes `simodule.New(simodule.Options{})`; a library host passes the module itself, with its own ports where the configuration needs them. A host without the module runs no storage-integrity code and also does without three things that the module does when storage integrity is off: a session stays open after a late storage-integrity refusal of an upstream housegate; a signed statement that is refused before its data is read is marked as unspent, so the agent can use its sequence number again; and an agent without a pinned `agent.upstream` [fails reads over](#agent-auto-discovery) to a replica host, with an RPC `network_state.source` or an injected registry that knows the replica hosts. The process also has no `storage_integrity_*` metrics. So pass the module also when storage integrity is off, unless the process has nothing to do with a network that uses it.
+
+**The module owns its config sections.** The types of `storage_integrity` and `lthash` are in `pkg/siconfig`, which `pkg/simodule` links. Read and change them in a `config.Config` with that package:
+
+```go
+cfg := config.Default()
+siconfig.Update(&cfg, func(si *siconfig.StorageIntegrityConfig) {
+    si.Tables = []string{"tenant.events"}
+})
+tables := siconfig.Of(&cfg).Tables
+```
+
+A program that does not link `pkg/siconfig` refuses every configuration that has one of the two sections, also an empty one (`{}`); a section that is `null` counts as absent.
 
 Use cases that benefit from library mode:
 - Embedding House Gate inside a larger service that already has a Redis pool, network-state mirror, or ckh-manager you'd like to reuse.

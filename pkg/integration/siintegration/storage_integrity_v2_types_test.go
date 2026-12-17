@@ -27,6 +27,7 @@ import (
 	"github.com/housegate/housegate/pkg/replay/chexec"
 	"github.com/housegate/housegate/pkg/replay/nativepayload"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/siconfig"
 	"github.com/housegate/housegate/pkg/simodule"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 	pb "github.com/housegate/rewriter-proto/gen/pb"
@@ -359,9 +360,11 @@ func startSIAgentPairForTable(t *testing.T, networkID, table, ddl string, schema
 		declared,
 		testenv.WithConfigMutator(func(cfg *config.Config) {
 			cfg.Rewriter.PhysicalDatabase = chEnv.Database
-			cfg.StorageIntegrity.Ingress.Enabled = true
-			cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{signer.Address()}
-			cfg.StorageIntegrity.Ingress.NetworkID = networkID
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+				si.Ingress.Enabled = true
+				si.Ingress.AllowedAddresses = []string{signer.Address()}
+				si.Ingress.NetworkID = networkID
+			})
 		}),
 		withStorageIntegrity(simodule.Options{AdmissionConsumer: consumer}),
 	)
@@ -369,10 +372,12 @@ func startSIAgentPairForTable(t *testing.T, networkID, table, ddl string, schema
 		withStorageIntegrity(simodule.Options{}),
 		declared,
 		testenv.WithConfigMutator(func(cfg *config.Config) {
-			cfg.StorageIntegrity.Agent.Enabled = true
-			cfg.StorageIntegrity.Agent.NetworkID = networkID
-			cfg.StorageIntegrity.Agent.StateDir = t.TempDir()
-			cfg.StorageIntegrity.Agent.RequireNetworkState = false
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+				si.Agent.Enabled = true
+				si.Agent.NetworkID = networkID
+				si.Agent.StateDir = t.TempDir()
+				si.Agent.RequireNetworkState = false
+			})
 		}),
 	)
 	return agent, consumer

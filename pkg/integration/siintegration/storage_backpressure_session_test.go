@@ -12,6 +12,7 @@ import (
 	"github.com/housegate/housegate/pkg/integration/testenv"
 	siplugin "github.com/housegate/housegate/pkg/plugins/storageintegrity"
 	"github.com/housegate/housegate/pkg/registry"
+	"github.com/housegate/housegate/pkg/siconfig"
 	"github.com/housegate/housegate/pkg/simodule"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
@@ -68,9 +69,11 @@ func TestStorageIntegrity_BackpressureKeepsTheClientSession(t *testing.T) {
 			// guard's physical-database rule is live; the client writes the
 			// logical siTenantDB and the mock maps it (spec 2026-09-26 G2).
 			cfg.Rewriter.PhysicalDatabase = chEnv.Database
-			cfg.StorageIntegrity.Ingress.Enabled = true
-			cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{signer.Address()}
-			cfg.StorageIntegrity.Ingress.NetworkID = networkID
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+				si.Ingress.Enabled = true
+				si.Ingress.AllowedAddresses = []string{signer.Address()}
+				si.Ingress.NetworkID = networkID
+			})
 		}),
 		withStorageIntegrity(simodule.Options{AdmissionConsumer: consumer}),
 	)
@@ -78,10 +81,12 @@ func TestStorageIntegrity_BackpressureKeepsTheClientSession(t *testing.T) {
 		withStorageIntegrity(simodule.Options{}),
 		withDeclaredSchema(t, networkID),
 		testenv.WithConfigMutator(func(cfg *config.Config) {
-			cfg.StorageIntegrity.Agent.Enabled = true
-			cfg.StorageIntegrity.Agent.NetworkID = networkID
-			cfg.StorageIntegrity.Agent.StateDir = t.TempDir()
-			cfg.StorageIntegrity.Agent.RequireNetworkState = false
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+				si.Agent.Enabled = true
+				si.Agent.NetworkID = networkID
+				si.Agent.StateDir = t.TempDir()
+				si.Agent.RequireNetworkState = false
+			})
 		}),
 	)
 

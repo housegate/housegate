@@ -21,6 +21,7 @@ import (
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/plugins/materialize"
 	"github.com/housegate/housegate/pkg/plugins/sistatement"
+	"github.com/housegate/housegate/pkg/siconfig"
 )
 
 // TestBuildAgent_InlineValuesPrerequisites calls the module itself: housegate.New
@@ -31,16 +32,22 @@ func TestBuildAgent_InlineValuesPrerequisites(t *testing.T) {
 		mutate     func(*config.Config)
 	}{
 		{"materializer disabled", "requires materialize.enabled", func(c *config.Config) { c.Materialize.Enabled = false }},
-		{"statement lane disabled", "requires storage_integrity.agent.enabled", func(c *config.Config) { c.StorageIntegrity.Agent.Enabled = false }},
-		{"timeout too small", "evaluation timeout", func(c *config.Config) {
-			c.StorageIntegrity.Agent.InlineValues.EvaluationTimeout.Duration = time.Millisecond
+		{"statement lane disabled", "requires storage_integrity.agent.enabled", func(c *config.Config) {
+			siconfig.Update(c, func(si *siconfig.StorageIntegrityConfig) { si.Agent.Enabled = false })
 		}},
-		{"row bound missing", "max rows", func(c *config.Config) { c.StorageIntegrity.Agent.InlineValues.MaxRows = 0 }},
+		{"timeout too small", "evaluation timeout", func(c *config.Config) {
+			siconfig.Update(c, func(si *siconfig.StorageIntegrityConfig) {
+				si.Agent.InlineValues.EvaluationTimeout.Duration = time.Millisecond
+			})
+		}},
+		{"row bound missing", "max rows", func(c *config.Config) {
+			siconfig.Update(c, func(si *siconfig.StorageIntegrityConfig) { si.Agent.InlineValues.MaxRows = 0 })
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := agentSICfg(t)
 			cfg.Materialize.Enabled = true
-			cfg.StorageIntegrity.Agent.InlineValues.Enabled = true
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Agent.InlineValues.Enabled = true })
 			env := agentEnv(t, housegate.Options{Config: cfg})
 			tc.mutate(cfg)
 			m, err := New(Options{TableSchemas: inMemorySchemas(network.NewInMemoryNetworkState())}).BeginAgent(module.AgentEnv{Config: cfg})
@@ -66,7 +73,7 @@ func TestBuildAgent_InlineValuesPrerequisites(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := agentSICfg(t)
 			enableMaterializer(t, cfg)
-			cfg.StorageIntegrity.Agent.InlineValues.Enabled = true
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Agent.InlineValues.Enabled = true })
 			tc.mutate(cfg)
 			bs, err := build(housegate.Options{Config: cfg}, Options{TableSchemas: inMemorySchemas(network.NewInMemoryNetworkState())})
 			if err == nil {
@@ -91,10 +98,10 @@ func TestBuildAgent_InlineValuesLifecycleAndSelectedEndpoint(t *testing.T) {
 		t.Run(map[bool]string{false: "normal teardown", true: "failed build"}[failed], func(t *testing.T) {
 			cfg := agentSICfg(t)
 			enableMaterializer(t, cfg)
-			cfg.StorageIntegrity.Agent.InlineValues.Enabled = true
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Agent.InlineValues.Enabled = true })
 			cfg.Agent.Upstream = ""
 			if failed {
-				cfg.StorageIntegrity.Agent.NetworkID = ""
+				siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Agent.NetworkID = "" })
 			}
 			e := &recordingInlineEvaluator{}
 			var capturedDial func(context.Context, string) (net.Conn, error)
@@ -189,7 +196,7 @@ func TestBuildAgent_InlineValuesHelperPreservesConfiguredAccountContext(t *testi
 			cfg := agentSICfg(t)
 			enableMaterializer(t, cfg)
 			cfg.Agent.Owner, cfg.Agent.Driver = tc.owner, tc.driver
-			cfg.StorageIntegrity.Agent.InlineValues.Enabled = tc.enabled
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Agent.InlineValues.Enabled = tc.enabled })
 			seen := make(chan *chproto.Query, 1)
 			serveErr := make(chan error, 1)
 			stop := make(chan struct{})
@@ -348,7 +355,7 @@ func TestBuildAgent_OptionalMaterializerFailureDisablesInlineValues(t *testing.T
 	cfg := agentSICfg(t)
 	cfg.Materialize.Enabled, cfg.Materialize.Engine, cfg.Materialize.Optional = true, "native", true
 	cfg.Materialize.NativeLibraryPath = filepath.Join(t.TempDir(), "missing") // cannot be loaded
-	cfg.StorageIntegrity.Agent.InlineValues.Enabled = true
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Agent.InlineValues.Enabled = true })
 	built := 0
 	evaluator := func(func(context.Context, string) (net.Conn, error), auth.Signer) inlineValuesEvaluator {
 		built++
@@ -401,7 +408,7 @@ func TestBuildAgent_ImplicitMaterializerRewritesOnlyInlineValues(t *testing.T) {
 			service := enableMaterializer(t, cfg)
 			// The quickstart's -si-inline-values auto sets both.
 			cfg.Materialize.Optional, cfg.Materialize.Implicit = tc.implicit, tc.implicit
-			cfg.StorageIntegrity.Agent.InlineValues.Enabled = true
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Agent.InlineValues.Enabled = true })
 			bs, err := buildWithEvaluator(housegate.Options{Config: cfg}, Options{TableSchemas: inMemorySchemas(network.NewInMemoryNetworkState())},
 				func(func(context.Context, string) (net.Conn, error), auth.Signer) inlineValuesEvaluator {
 					return &recordingInlineEvaluator{}

@@ -28,8 +28,8 @@ go_test(
     ],
     embed = [":sitable"],
     deps = [
-        "//pkg/config",
         "//pkg/lthash",
         "//pkg/replay/payloadexec",
+        "//pkg/siconfig",
     ],
 )

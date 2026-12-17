@@ -541,7 +541,7 @@ p, err := housegate.New(housegate.Options{
     //   Logger              *slog.Logger  // 任意 slog.Logger；nil → pkg/log 默认
 
     // proxy 的可选部分。没有 storage-integrity 模块时，只要配置里启用了
-    // storage_integrity、lthash 或隐式 materializer，New 就会拒绝启动。
+    // storage_integrity 的某一部分、lthash 或隐式 materializer，New 就会拒绝启动。
     Modules: []housegate.Module{
         simodule.New(simodule.Options{
             // 可选：host 自己的端口，例如
@@ -571,6 +571,18 @@ if err := p.Run(ctx); err != nil { return err }
 **所有权规则。** 你传进 `Options` 的非 nil 字段，由你负责在 `Run` 返回后 close。`New` 自行从配置构造的依赖，由 proxy 在反向构造序中销毁。没有单独的 `Close` 方法 — `Run` / `RunWith` 就是生命周期范围。
 
 **Storage integrity 是一个模块。** `cmd/housegate` 传入 `simodule.New(simodule.Options{})`；library host 需要自己传入这个模块，并在配置需要时提供自己的端口。不带这个模块的 host 不运行任何 storage-integrity 代码，同时也少了模块在 storage integrity 关闭时仍然提供的三件事：上游 housegate 较晚返回 storage-integrity 拒绝后 session 保持打开；已签名的语句在读取数据之前被拒绝时会标记为未消耗，agent 可以重新使用它的序号；没有固定 `agent.upstream` 的 agent 在使用 RPC `network_state.source`，或注入的 registry 知道副本 host 时，把读请求切换到副本 host。这样的进程也没有 `storage_integrity_*` 指标。因此即使关闭 storage integrity 也应传入这个模块，除非该进程与使用它的网络无关。
+
+**模块拥有自己的配置段。** `storage_integrity` 和 `lthash` 的类型在 `pkg/siconfig` 里，`pkg/simodule` 会链接它。用这个包读取和修改 `config.Config` 里的这两段：
+
+```go
+cfg := config.Default()
+siconfig.Update(&cfg, func(si *siconfig.StorageIntegrityConfig) {
+    si.Tables = []string{"tenant.events"}
+})
+tables := siconfig.Of(&cfg).Tables
+```
+
+没有链接 `pkg/siconfig` 的程序会拒绝任何包含这两段之一的配置，即使该段是空的（`{}`）；值为 `null` 的段视为不存在。
 
 适合用 library 模式的场景：
 - 把 House Gate 嵌入到一个更大的服务里，复用其中已经存在的 Redis pool、network-state mirror 或 ckh-manager。

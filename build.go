@@ -1320,7 +1320,7 @@ func buildAgentWithMaterializerBuilder(
 	if err != nil {
 		return nil, err
 	}
-	if err := requireAgentPlugins(cfg, contributed.Plugins); err != nil {
+	if err := requirePlugins(contributed.Plugins, cfg.PluginNeeds()); err != nil {
 		return nil, err
 	}
 	if contributed.UpstreamFailover != nil && cfg.Agent.Upstream != "" {

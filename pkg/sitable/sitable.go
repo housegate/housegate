@@ -169,7 +169,7 @@ type TableState interface {
 // core package pkg/reservedns owns the names, because core protects them on
 // every rewrite request whether or not storage integrity is enabled; these
 // are the same constants under the names the storage-integrity packages use.
-// The first three are the SNode's and equal config.StorageIntegritySafeDatabase /
+// The first three are the SNode's and equal siconfig.StorageIntegritySafeDatabase /
 // UnsafeDatabase / PromoteDatabase, which a test of this package pins. The
 // last four are the stage-3 member databases (spec 2026-10-14 §8.1, §14),
 // owned by the si-member process rather than the SNode: a member's

@@ -15,6 +15,7 @@ import (
 	"github.com/housegate/housegate/pkg/plugins/sireserved"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/rewriter"
+	"github.com/housegate/housegate/pkg/siconfig"
 	"github.com/housegate/housegate/pkg/simodule"
 	"github.com/housegate/housegate/pkg/sitable"
 )
@@ -73,7 +74,7 @@ func startPeerReservedInternal(t *testing.T) clickhouse.Conn {
 			cfg.Rewriter.PhysicalDatabase = peerReservedPhys
 			// Storage integrity refuses the transport fail-open switch.
 			cfg.Rewriter.FailOpenOnUnavailable = false
-			cfg.StorageIntegrity.Enabled = &enabled
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Enabled = &enabled })
 		}),
 		withStorageIntegrity(simodule.Options{TableState: state}),
 		asPeerTestServer(t),

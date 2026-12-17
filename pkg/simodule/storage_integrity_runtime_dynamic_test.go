@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/housegate/housegate/pkg/auth"
+	"github.com/housegate/housegate/pkg/siconfig"
 	"github.com/housegate/housegate/pkg/sitable"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
@@ -31,7 +32,7 @@ func TestBuildStorageIntegrityRuntimeDynamicSkipsTheStaticSchemaChecks(t *testin
 	}
 	cfg := minimalRouterOnlyCfg(t)
 	enableStorageIntegrityRuntimeTestConfig(t, cfg, signer)
-	ingress, guard, err := buildStorageIntegrityRuntimeConsumer(cfg.StorageIntegrity.Runtime, sitable.NewFake(sitable.Pending), nil, dynamicRuntimePorts())
+	ingress, guard, err := buildStorageIntegrityRuntimeConsumer(siconfig.Of(cfg).Runtime, sitable.NewFake(sitable.Pending), nil, dynamicRuntimePorts())
 	if err != nil {
 		t.Fatalf("a dynamic runtime needs no startup schema set: %v", err)
 	}
@@ -39,7 +40,7 @@ func TestBuildStorageIntegrityRuntimeDynamicSkipsTheStaticSchemaChecks(t *testin
 	if guard == nil {
 		t.Fatal("the runtime must return its merge supervisor")
 	}
-	if _, _, err := buildStaticRuntimeConsumer(cfg.StorageIntegrity.Runtime, []string{"net1.events"}, dynamicRuntimePorts()); err == nil || !strings.Contains(err.Error(), "authoritative table schema set") {
+	if _, _, err := buildStaticRuntimeConsumer(siconfig.Of(cfg).Runtime, []string{"net1.events"}, dynamicRuntimePorts()); err == nil || !strings.Contains(err.Error(), "authoritative table schema set") {
 		t.Fatalf("err = %v, want the static set to keep requiring its schemas", err)
 	}
 }

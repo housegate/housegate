@@ -968,7 +968,11 @@ func TestNew_RefusesConfigurationThatNoModuleHonours(t *testing.T) {
 	ignoreHostConfig(t)
 	enabled := &rewriter.StorageIntegrityOptions{Enabled: true, Args: stubArgs{}}
 	lane := &rewriter.StorageIntegrityOptions{InsertLaneEnabled: true}
-	tables := func(c *config.Config) { c.StorageIntegrity.Tables = []string{"tenant.events"} }
+	set := func(si siSection) func(*config.Config) {
+		return func(c *config.Config) { c.StorageIntegrity.Set(si) }
+	}
+	enable, ingress := set(siSection{Enabled: true}), set(siSection{Ingress: true})
+	lthash := func(c *config.Config) { c.LtHash.Set(lthashSection{Enabled: true}) }
 	none := func(*config.Config) {}
 	for _, tc := range []struct {
 		name    string
@@ -978,25 +982,25 @@ func TestNew_RefusesConfigurationThatNoModuleHonours(t *testing.T) {
 		plugins []string
 		want    string // "" starts
 	}{
-		{"tables, no options", false, tables, nil, []string{"sireserved", "sitablestate"}, "storage_integrity.enabled is set"},
-		{"tables, options that enable nothing", false, tables, lane, []string{"sireserved", "sitablestate", "si_ingress"}, "storage_integrity.enabled is set"},
-		{"tables, no reserved-name guard", false, tables, enabled, []string{"sitablestate"}, `with the plugin "sireserved"`},
-		{"tables, no table-state gate", false, tables, enabled, []string{"sireserved"}, `with the plugin "sitablestate"`},
-		{"tables", false, tables, enabled, []string{"sireserved", "sitablestate"}, ""},
-		{"tables, no peer guard", false, func(c *config.Config) { tables(c); c.Rewriter.PhysicalDatabase = "phys" }, enabled, []string{"sireserved", "sitablestate"}, `with the plugin "sipeerguard"`},
-		{"tables with a physical database", false, func(c *config.Config) { tables(c); c.Rewriter.PhysicalDatabase = "phys" }, enabled, []string{"sireserved", "sitablestate", "sipeerguard"}, ""},
+		{"storage integrity, no options", false, enable, nil, []string{"sireserved", "sitablestate"}, "storage_integrity.enabled is set"},
+		{"storage integrity, options that enable nothing", false, enable, lane, []string{"sireserved", "sitablestate", "si_ingress"}, "storage_integrity.enabled is set"},
+		{"storage integrity, no reserved-name guard", false, enable, enabled, []string{"sitablestate"}, `with the plugin "sireserved"`},
+		{"storage integrity, no table-state gate", false, enable, enabled, []string{"sireserved"}, `with the plugin "sitablestate"`},
+		{"storage integrity", false, enable, enabled, []string{"sireserved", "sitablestate"}, ""},
+		{"storage integrity, no peer guard", false, func(c *config.Config) { enable(c); c.Rewriter.PhysicalDatabase = "phys" }, enabled, []string{"sireserved", "sitablestate"}, `with the plugin "sipeerguard"`},
+		{"storage integrity with a physical database", false, func(c *config.Config) { enable(c); c.Rewriter.PhysicalDatabase = "phys" }, enabled, []string{"sireserved", "sitablestate", "sipeerguard"}, ""},
 		{"a module enables it by itself", false, none, enabled, nil, `with the plugin "sireserved"`},
 		{"no args source", false, none, &rewriter.StorageIntegrityOptions{Enabled: true}, nil, "without RewriterOptions.Args"},
 		{"typed-nil args source", false, none, &rewriter.StorageIntegrityOptions{Enabled: true, Args: (*pointerArgs)(nil)}, nil, "without RewriterOptions.Args"},
 		{"insert lane, no ingress", false, none, lane, nil, `RewriterOptions.InsertLaneEnabled is set, but no module in Options.Modules provides it: it needs the module "storage-integrity" of pkg/simodule, with the plugin "si_ingress"`},
 		{"insert lane", false, none, lane, []string{"si_ingress"}, ""},
-		{"ingress, no insert lane", false, func(c *config.Config) { c.StorageIntegrity.Ingress.Enabled = true }, nil, []string{"si_ingress"}, "storage_integrity.ingress.enabled is set"},
-		{"ingress, no plugin", false, func(c *config.Config) { c.StorageIntegrity.Ingress.Enabled = true }, lane, nil, "storage_integrity.ingress.enabled is set"},
-		{"lthash", false, func(c *config.Config) { c.LtHash.Enabled = true }, nil, nil, "lthash.enabled is set"},
-		{"lthash present", false, func(c *config.Config) { c.LtHash.Enabled = true }, nil, []string{"lthash"}, ""},
-		{"agent lane", true, func(c *config.Config) { c.StorageIntegrity.Agent.Enabled = true }, nil, []string{"si_read_mode"}, "storage_integrity.agent.enabled is set"},
-		{"read mode", true, func(c *config.Config) { c.StorageIntegrity.Agent.ReadMode = "safe" }, nil, []string{"sistatement"}, "storage_integrity.agent.read_mode is set"},
-		{"read mode present", true, func(c *config.Config) { c.StorageIntegrity.Agent.ReadMode = "safe" }, nil, []string{"si_read_mode"}, ""},
+		{"ingress, no insert lane", false, ingress, nil, []string{"si_ingress"}, "storage_integrity.ingress.enabled is set"},
+		{"ingress, no plugin", false, ingress, lane, nil, "storage_integrity.ingress.enabled is set"},
+		{"lthash", false, lthash, nil, nil, "lthash.enabled is set"},
+		{"lthash present", false, lthash, nil, []string{"lthash"}, ""},
+		{"agent lane", true, set(siSection{Agent: true}), nil, []string{"si_read_mode"}, "storage_integrity.agent.enabled is set"},
+		{"read mode", true, set(siSection{ReadMode: "safe"}), nil, []string{"sistatement"}, "storage_integrity.agent.read_mode is set"},
+		{"read mode present", true, set(siSection{ReadMode: "safe"}), nil, []string{"si_read_mode"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			events := &eventLog{}
@@ -1032,24 +1036,17 @@ func TestNew_RefusesConfigurationThatNoModuleHonours(t *testing.T) {
 // it. Without the setting the same host starts.
 func TestNew_RefusesStorageIntegrityConfigWithoutModule(t *testing.T) {
 	ignoreHostConfig(t)
-	on := true
 	for _, tc := range []struct {
 		setting string
 		agent   bool
 		set     func(*config.Config)
 		want    string
 	}{
-		{"storage_integrity.enabled", false, func(c *config.Config) { c.StorageIntegrity.Enabled = &on }, "storage_integrity.enabled is set"},
-		{"storage_integrity.tables", false, func(c *config.Config) { c.StorageIntegrity.Tables = []string{"tenant.events"} }, "storage_integrity.enabled is set"},
-		{"storage_integrity.ingress.enabled", false, func(c *config.Config) {
-			c.StorageIntegrity.Ingress.Enabled, c.StorageIntegrity.Ingress.NetworkID = true, "testnet-v2"
-		}, "storage_integrity.ingress.enabled is set"},
-		{"lthash.enabled", false, func(c *config.Config) { c.LtHash.Enabled = true }, "lthash.enabled is set"},
-		{"storage_integrity.agent.enabled", true, func(c *config.Config) {
-			c.StorageIntegrity.Agent.Enabled, c.StorageIntegrity.Agent.RequireNetworkState = true, false
-			c.StorageIntegrity.Agent.StateDir = t.TempDir()
-		}, "storage_integrity.agent.enabled is set"},
-		{"storage_integrity.agent.read_mode", true, func(c *config.Config) { c.StorageIntegrity.Agent.ReadMode = "safe" }, "storage_integrity.agent.read_mode is set"},
+		{"storage_integrity.enabled", false, enableSI, "storage_integrity.enabled is set"},
+		{"storage_integrity.ingress.enabled", false, func(c *config.Config) { c.StorageIntegrity.Set(siSection{Ingress: true}) }, "storage_integrity.ingress.enabled is set"},
+		{"lthash.enabled", false, func(c *config.Config) { c.LtHash.Set(lthashSection{Enabled: true}) }, "lthash.enabled is set"},
+		{"storage_integrity.agent.enabled", true, func(c *config.Config) { c.StorageIntegrity.Set(siSection{Agent: true}) }, "storage_integrity.agent.enabled is set"},
+		{"storage_integrity.agent.read_mode", true, func(c *config.Config) { setReadMode(c, "safe") }, "storage_integrity.agent.read_mode is set"},
 	} {
 		t.Run(tc.setting, func(t *testing.T) {
 			opts := Options{Config: minimalRouterOnlyConfig(t), NetworkState: network.NewInMemoryNetworkState()}

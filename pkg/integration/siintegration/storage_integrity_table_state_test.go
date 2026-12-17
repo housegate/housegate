@@ -16,6 +16,7 @@ import (
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
+	"github.com/housegate/housegate/pkg/siconfig"
 	"github.com/housegate/housegate/pkg/simodule"
 	"github.com/housegate/housegate/pkg/sinetwork"
 	"github.com/housegate/housegate/pkg/sitable"
@@ -110,10 +111,12 @@ func TestStorageIntegrityTableStateLifecycle(t *testing.T) {
 				cfg.Rewriter.Engine = "native"
 				cfg.Rewriter.NativeLibraryPath = lib
 				cfg.Rewriter.PhysicalDatabase = phys
-				cfg.StorageIntegrity.Enabled = &enabled
-				cfg.StorageIntegrity.Ingress.Enabled = true
-				cfg.StorageIntegrity.Ingress.NetworkID = networkID
-				cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{signer.Address()}
+				siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+					si.Enabled = &enabled
+					si.Ingress.Enabled = true
+					si.Ingress.NetworkID = networkID
+					si.Ingress.AllowedAddresses = []string{signer.Address()}
+				})
 				cfg.TableRefGuard.Mode = guardMode
 			}),
 			withStorageIntegrity(simodule.Options{TableState: state, AdmissionConsumer: consumer}),
@@ -121,10 +124,12 @@ func TestStorageIntegrityTableStateLifecycle(t *testing.T) {
 		return testenv.StartAgentProxy(t, testenv.AuthTestKey1, server.Addr,
 			withStorageIntegrity(simodule.Options{}),
 			testenv.WithConfigMutator(func(cfg *config.Config) {
-				cfg.StorageIntegrity.Agent.Enabled = true
-				cfg.StorageIntegrity.Agent.NetworkID = networkID
-				cfg.StorageIntegrity.Agent.StateDir = t.TempDir()
-				cfg.StorageIntegrity.Agent.RequireNetworkState = false
+				siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+					si.Agent.Enabled = true
+					si.Agent.NetworkID = networkID
+					si.Agent.StateDir = t.TempDir()
+					si.Agent.RequireNetworkState = false
+				})
 			}),
 			func(_ *config.Config, opts *housegate.Options) {
 				opts.NetworkState = statusRegistry{InMemoryNetworkState: opts.NetworkState.(*network.InMemoryNetworkState), state: state}

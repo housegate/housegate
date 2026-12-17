@@ -18,6 +18,7 @@ import (
 	"github.com/housegate/housegate/pkg/log"
 	"github.com/housegate/housegate/pkg/metricshttp"
 	"github.com/housegate/housegate/pkg/secretsload"
+	"github.com/housegate/housegate/pkg/siconfig"
 	"github.com/housegate/housegate/pkg/simodule"
 	"github.com/housegate/housegate/pkg/version"
 )
@@ -202,7 +203,8 @@ func loadConfigWithOverrides() config.Config {
 			loadedFile = "config.json"
 		}
 	}
-	if err := config.ApplyAgentQuickstart(&cfg, agentQuickstartInputs(loadedFile, explicitFlags, quick, os.Getenv)); err != nil {
+	quickstart, siQuickstart := agentQuickstartInputs(loadedFile, explicitFlags, quick, os.Getenv)
+	if err := config.ApplyAgentQuickstart(&cfg, quickstart, siQuickstart); err != nil {
 		log.Fatale(err, "agent options")
 	}
 
@@ -233,7 +235,7 @@ type agentQuickstartFlags struct {
 // the mode or the listen address, which the quickstart defaults must not
 // override (plan decision P5). An empty env var counts as unset, matching
 // config.Default.
-func agentQuickstartInputs(configFile string, explicit map[string]bool, f agentQuickstartFlags, getenv func(string) string) config.AgentQuickstart {
+func agentQuickstartInputs(configFile string, explicit map[string]bool, f agentQuickstartFlags, getenv func(string) string) (config.AgentQuickstart, siconfig.Quickstart) {
 	flagOrEnv := func(name, value, env string) string {
 		if explicit[name] {
 			return value
@@ -246,16 +248,19 @@ func agentQuickstartInputs(configFile string, explicit map[string]bool, f agentQ
 		AgentModeSet:     explicit["agent"] || getenv("HOUSEGATE_AGENT") != "",
 		ListenSet:        explicit["listen"] || getenv("HOUSEGATE_LISTEN") != "",
 		Network:          flagOrEnv("network", f.network, "HOUSEGATE_NETWORK"),
-		SI:               flagOrEnv("si", f.si, "HOUSEGATE_SI"),
-		SIStateDir:       flagOrEnv("si-state-dir", f.siStateDir, "HOUSEGATE_SI_STATE_DIR"),
-		SILanes:          flagOrEnv("si-lanes", f.siLanes, "HOUSEGATE_SI_LANES"),
-		SIReadMode:       flagOrEnv("si-read-mode", f.siReadMode, "HOUSEGATE_SI_READ_MODE"),
-		SIInlineValues:   flagOrEnv("si-inline-values", f.siInlineValues, "HOUSEGATE_SI_INLINE_VALUES"),
+		Presets:          siconfig.SentioNetworkPresets(),
+		DefaultNetwork:   siconfig.DefaultNetwork,
+	}, siconfig.Quickstart{
+		SI:             flagOrEnv("si", f.si, "HOUSEGATE_SI"),
+		SIStateDir:     flagOrEnv("si-state-dir", f.siStateDir, "HOUSEGATE_SI_STATE_DIR"),
+		SILanes:        flagOrEnv("si-lanes", f.siLanes, "HOUSEGATE_SI_LANES"),
+		SIReadMode:     flagOrEnv("si-read-mode", f.siReadMode, "HOUSEGATE_SI_READ_MODE"),
+		SIInlineValues: flagOrEnv("si-inline-values", f.siInlineValues, "HOUSEGATE_SI_INLINE_VALUES"),
 	}
 }
 
 func validateStandaloneRuntimeConfig(cfg *config.Config) error {
-	if cfg.StorageIntegrity.Ingress.Enabled {
+	if siconfig.Of(cfg).Ingress.Enabled {
 		return fmt.Errorf("storage_integrity.ingress.enabled is library-host-only for standalone cmd/housegate: embedders must provide simodule.Options.AdmissionConsumer")
 	}
 	return nil

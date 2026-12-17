@@ -1,9 +1,6 @@
 package config
 
-import (
-	"path/filepath"
-	"strings"
-)
+import "path/filepath"
 
 // DefaultAgentStateBase is the per-OS base of the agent's state (spec
 // 2026-10-09 §6.4): Linux $XDG_STATE_HOME/housegate (an absolute
@@ -30,11 +27,4 @@ func DefaultAgentStateBase(goos string, getenv func(string) string, home string)
 	default:
 		return "", false
 	}
-}
-
-// AgentSIStateDir is the SI subtree <base>/si/<network_id>/<signer> that
-// holds the legacy client_seq counter when no state_dir is configured (plan
-// decision P4). The signer is lowercased, like the counter's file name.
-func AgentSIStateDir(base, networkID, signer string) string {
-	return filepath.Join(base, "si", networkID, strings.ToLower(signer))
 }

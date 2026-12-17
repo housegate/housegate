@@ -16,6 +16,7 @@ import (
 	"github.com/housegate/housegate/pkg/integration/testenv"
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/rewriter"
+	"github.com/housegate/housegate/pkg/siconfig"
 	"github.com/housegate/housegate/pkg/simodule"
 )
 
@@ -93,16 +94,18 @@ func TestStorageIntegrityRead_SafeAndUnsafeLatest(t *testing.T) {
 			cfg.Rewriter.Engine = "native"
 			cfg.Rewriter.NativeLibraryPath = lib
 			cfg.Rewriter.PhysicalDatabase = phys
-			cfg.StorageIntegrity.Tables = []string{"db1.t"}
-			cfg.StorageIntegrity.Read.DefaultMode = string(rewriter.ReadModeSafe)
-			// Spec P D3: the read-mode surface must behave identically with the
-			// signed ingress configured. Without this the only read-mode
-			// integration test runs on a deployment where RejectUserSettings
-			// is never reached, so SQL_x_read_mode's owned-key membership
-			// (Spec K D6) is never exercised end to end.
-			cfg.StorageIntegrity.Ingress.Enabled = true
-			cfg.StorageIntegrity.Ingress.NetworkID = "itest-net-read"
-			cfg.StorageIntegrity.Ingress.AllowedAddresses = []string{ingressSigner.Address()}
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+				si.Tables = []string{"db1.t"}
+				si.Read.DefaultMode = string(rewriter.ReadModeSafe)
+				// Spec P D3: the read-mode surface must behave identically with the
+				// signed ingress configured. Without this the only read-mode
+				// integration test runs on a deployment where RejectUserSettings
+				// is never reached, so SQL_x_read_mode's owned-key membership
+				// (Spec K D6) is never exercised end to end.
+				si.Ingress.Enabled = true
+				si.Ingress.NetworkID = "itest-net-read"
+				si.Ingress.AllowedAddresses = []string{ingressSigner.Address()}
+			})
 		}),
 	)
 	conn := testenv.OpenConn(t, proxy.Addr)
@@ -268,8 +271,10 @@ func TestStorageIntegrityRead_CriticalStatementsAreRefused(t *testing.T) {
 				cfg.Rewriter.Engine = "native"
 				cfg.Rewriter.NativeLibraryPath = lib
 				cfg.Rewriter.PhysicalDatabase = phys
-				cfg.StorageIntegrity.Tables = []string{"db1.guard"}
-				cfg.StorageIntegrity.Read.DefaultMode = string(rewriter.ReadModeSafe)
+				siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+					si.Tables = []string{"db1.guard"}
+					si.Read.DefaultMode = string(rewriter.ReadModeSafe)
+				})
 				cfg.TableRefGuard.Mode = mode
 			}),
 		)
@@ -401,8 +406,10 @@ func TestStorageIntegrityRead_HeredocCannotHideAReservedName(t *testing.T) {
 			cfg.Rewriter.Engine = "native"
 			cfg.Rewriter.NativeLibraryPath = lib
 			cfg.Rewriter.PhysicalDatabase = phys
-			cfg.StorageIntegrity.Tables = []string{"db1.hd"}
-			cfg.StorageIntegrity.Read.DefaultMode = string(rewriter.ReadModeSafe)
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+				si.Tables = []string{"db1.hd"}
+				si.Read.DefaultMode = string(rewriter.ReadModeSafe)
+			})
 		}),
 	)
 	conn := testenv.OpenSignedConn(t, proxy.Addr, signer)
@@ -504,8 +511,10 @@ func TestStorageIntegrityRead_SessionLevelSetIsRefused(t *testing.T) {
 			cfg.Rewriter.Engine = "native"
 			cfg.Rewriter.NativeLibraryPath = lib
 			cfg.Rewriter.PhysicalDatabase = phys
-			cfg.StorageIntegrity.Tables = []string{"db1.t"}
-			cfg.StorageIntegrity.Read.DefaultMode = string(rewriter.ReadModeSafe)
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+				si.Tables = []string{"db1.t"}
+				si.Read.DefaultMode = string(rewriter.ReadModeSafe)
+			})
 		}),
 	)
 	withoutSI := testenv.StartServerProxy(t, chEnv.Addr,

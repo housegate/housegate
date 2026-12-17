@@ -22,6 +22,7 @@ import (
 	"github.com/housegate/housegate/pkg/module"
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/rewriter"
+	"github.com/housegate/housegate/pkg/siconfig"
 	"github.com/housegate/housegate/pkg/sinetwork"
 	"github.com/housegate/housegate/pkg/sitable"
 )
@@ -135,10 +136,12 @@ func TestBuild_StartupLogLines(t *testing.T) {
 		cfg := agentSIConfig(t)
 		cfg.Agent.Upstream = ""
 		enableMaterializer(t, cfg)
-		cfg.StorageIntegrity.Agent.NetworkID = "test-net"
-		cfg.StorageIntegrity.Agent.Lanes = "off"
-		cfg.StorageIntegrity.Agent.ReadMode = "safe"
-		cfg.StorageIntegrity.Agent.InlineValues.Enabled = true
+		siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+			si.Agent.NetworkID = "test-net"
+			si.Agent.Lanes = "off"
+			si.Agent.ReadMode = "safe"
+			si.Agent.InlineValues.Enabled = true
+		})
 		rpc, err := network.NewRpcNetworkState("http://source.example:10003", network.RpcOptions{})
 		if err != nil {
 			t.Fatal(err)
@@ -155,7 +158,7 @@ func TestBuild_StartupLogLines(t *testing.T) {
 			"agent proxy mode: signing queries with NetworkState upstream auto-discovery signer_address="+signer+" routing_account="+signer+" network_state_source= endpoint_tls=false endpoint_signer_mode=false",
 			"agent read mode injected on SELECTs read_mode=safe",
 			"storage_integrity agent inline VALUES enabled evaluation_timeout=10s max_rows=65536",
-			"storage_integrity agent statement plugin enabled network_id=test-net discovery=true state_dir="+cfg.StorageIntegrity.Agent.StateDir+" lanes=off max_inflight_per_lane=16 writer_precheck=true upstream_switch=true max_payload_bytes=67108864",
+			"storage_integrity agent statement plugin enabled network_id=test-net discovery=true state_dir="+siconfig.Of(cfg).Agent.StateDir+" lanes=off max_inflight_per_lane=16 writer_precheck=true upstream_switch=true max_payload_bytes=67108864",
 			"agent replica read failover enabled: a read its owner refuses as quarantined, or a session whose owner cannot be reached, moves to a host serving the owner's copy network_state_source=",
 		)
 		bs.teardown()
@@ -173,8 +176,12 @@ func (f probingRewriter) ProbeStorageIntegrityBuild(context.Context) error { ret
 // TestBuildServer_RefusalPrecedenceUnchanged breaks two checks at once for
 // neighbours that the module calls separate: the first one is reported.
 func TestBuildServer_RefusalPrecedenceUnchanged(t *testing.T) {
-	tableSet := func(o *processOptions) { o.Config.StorageIntegrity.Tables = []string{"tenant.events"} }
-	readMode := func(o *processOptions) { o.Config.StorageIntegrity.Read.DefaultMode = "unsafe_latest" }
+	tableSet := func(o *processOptions) {
+		siconfig.Update(o.Config, func(si *siconfig.StorageIntegrityConfig) { si.Tables = []string{"tenant.events"} })
+	}
+	readMode := func(o *processOptions) {
+		siconfig.Update(o.Config, func(si *siconfig.StorageIntegrityConfig) { si.Read.DefaultMode = "unsafe_latest" })
+	}
 	badRewriter := func(o *processOptions) { o.Rewriter = probingRewriter{err: errors.New("probe mismatch")} }
 	// Nothing listens there.
 	noRedis := func(o *processOptions) { o.RedisClients, o.Config.ConcurrencyLimit.RedisAddr = nil, "127.0.0.1:1" }
@@ -188,7 +195,9 @@ func TestBuildServer_RefusalPrecedenceUnchanged(t *testing.T) {
 	noContractWriters := func(o *processOptions) { o.NetworkState = registryOnly{network.NewInMemoryNetworkState()} }
 	noConsumer := func(o *processOptions) { o.SI.AdmissionConsumer = nil }
 	nilConsumer := func(o *processOptions) { o.SI.AdmissionConsumer = (*recordingAdmissionConsumer)(nil) }
-	badQuota := func(o *processOptions) { o.Config.StorageIntegrity.Ingress.AccountQuota.Mode = "nonsense" }
+	badQuota := func(o *processOptions) {
+		siconfig.Update(o.Config, func(si *siconfig.StorageIntegrityConfig) { si.Ingress.AccountQuota.Mode = "nonsense" })
+	}
 	nextModule := func(o *processOptions) {
 		o.Modules = []housegate.Module{&refusingModule{err: errors.New("the next module refuses")}}
 	}
@@ -323,7 +332,9 @@ func TestStorageIntegrityModule_FailedContributeClosesTheRuntime(t *testing.T) {
 	opts := runtimeServerOptions(t)
 	cfg := opts.Config
 	opts.SI.WriteMeter = recordingMeter{}
-	cfg.StorageIntegrity.Ingress.AccountBudgetRetryAfter.Duration = 7 * time.Second
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+		si.Ingress.AccountBudgetRetryAfter.Duration = 7 * time.Second
+	})
 	begin := func() *storageIntegrityServer {
 		sm, err := New(opts.SI).BeginServer(module.ServerEnv{Config: cfg, NetworkState: opts.NetworkState})
 		if err != nil {
@@ -348,7 +359,7 @@ func TestStorageIntegrityModule_FailedContributeClosesTheRuntime(t *testing.T) {
 		t.Fatal("Teardown left the runtime open")
 	}
 
-	cfg.StorageIntegrity.Ingress.AccountQuota.Mode = "nonsense"
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Ingress.AccountQuota.Mode = "nonsense" })
 	failed := begin()
 	contributed, err = failed.Contribute()
 	if err == nil || !strings.Contains(err.Error(), "account_quota") {
@@ -380,7 +391,7 @@ func TestModule_ContributesTheRefusalHooks(t *testing.T) {
 		t.Errorf("Name() = %q, want the name that the refusals of core give", name)
 	}
 	agentOff := agentSIConfig(t)
-	agentOff.StorageIntegrity.Agent.Enabled = false
+	siconfig.Update(agentOff, func(si *siconfig.StorageIntegrityConfig) { si.Agent.Enabled = false })
 	for name, opts := range map[string]processOptions{
 		"server":                        {Options: housegate.Options{Config: minimalRouterOnlyCfg(t)}},
 		"server with storage integrity": allPluginsServer(t),
@@ -433,7 +444,7 @@ func TestModule_GrantsReadOnlyDatabases(t *testing.T) {
 		cfg := minimalRouterOnlyCfg(t)
 		cfg.UpstreamGrantsCheck.ReplicaCopies = tc.copies
 		if tc.enabled {
-			cfg.StorageIntegrity.Tables = []string{"tenant.events"}
+			siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Tables = []string{"tenant.events"} })
 		}
 		bs, err := build(housegate.Options{Config: cfg, NetworkState: network.NewInMemoryNetworkState(), Rewriter: siProbeStubRewriterFactory{}}, Options{})
 		if err != nil {
@@ -477,7 +488,7 @@ func TestModule_UsesTheReadStateAndTheSchemasOfTheHost(t *testing.T) {
 	schemas := inMemorySchemas(buildTestStorageIntegrityNetworkState())
 
 	cfg := minimalRouterOnlyCfg(t)
-	cfg.StorageIntegrity.Tables = []string{"tenant.events"}
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Tables = []string{"tenant.events"} })
 	reads := &buildRecordingReadState{}
 	sm, err := begin(cfg, Options{ReadState: reads})
 	if err != nil {
@@ -494,8 +505,10 @@ func TestModule_UsesTheReadStateAndTheSchemasOfTheHost(t *testing.T) {
 		t.Errorf("the read state was asked for %q, %v; want tenant.events", reads.calls, err)
 	}
 
-	cfg.StorageIntegrity.Ingress.Enabled = true
-	cfg.StorageIntegrity.Ingress.NetworkID = "testnet-v2"
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+		si.Ingress.Enabled = true
+		si.Ingress.NetworkID = "testnet-v2"
+	})
 	if _, err := begin(cfg, Options{}); err == nil || !strings.Contains(err.Error(), "simodule.Options.TableSchemas") {
 		t.Errorf("configured tables without a declared-schema source: %v", err)
 	}
@@ -507,7 +520,7 @@ func TestModule_UsesTheReadStateAndTheSchemasOfTheHost(t *testing.T) {
 		t.Errorf("schema = %+v, want the injected one", table)
 	}
 
-	cfg.StorageIntegrity.Tables = nil
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) { si.Tables = nil })
 	sm, err = begin(cfg, Options{TableSchemas: schemas, AdmissionConsumer: &recordingAdmissionConsumer{}})
 	if err != nil {
 		t.Fatal(err)
@@ -536,9 +549,11 @@ func TestModule_IsReleasedWhenTheBuildFailsAfterIt(t *testing.T) {
 	t.Run("agent", func(t *testing.T) {
 		ignoreHostConfig(t)
 		cfg := agentSIConfig(t)
-		cfg.StorageIntegrity.Agent.NetworkID = "test-net"
-		cfg.StorageIntegrity.Agent.Lanes = "off" // opens the counter at build
-		cfg.StorageIntegrity.Agent.InlineValues.Enabled = true
+		siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+			si.Agent.NetworkID = "test-net"
+			si.Agent.Lanes = "off" // opens the counter at build
+			si.Agent.InlineValues.Enabled = true
+		})
 		enableMaterializer(t, cfg)
 		host := housegate.Options{Config: cfg, NetworkState: network.NewInMemoryNetworkState()}
 		failing := host
@@ -582,8 +597,10 @@ func TestAgentModule_DialsThroughTheEnvironment(t *testing.T) {
 	ignoreHostConfig(t)
 	cfg := agentSIConfig(t)
 	cfg.Agent.Upstream = ""
-	cfg.StorageIntegrity.Agent.NetworkID = "test-net"
-	cfg.StorageIntegrity.Agent.InlineValues.Enabled = true
+	siconfig.Update(cfg, func(si *siconfig.StorageIntegrityConfig) {
+		si.Agent.NetworkID = "test-net"
+		si.Agent.InlineValues.Enabled = true
+	})
 	cfg.Materialize.Enabled = true
 	reg := network.NewInMemoryNetworkState()
 	env := agentEnv(t, housegate.Options{Config: cfg, NetworkState: reg})
@@ -621,5 +638,54 @@ func TestAgentModule_DialsThroughTheEnvironment(t *testing.T) {
 	}
 	if !slices.Equal(dialed, []string{"evaluator:1", "switch:2"}) {
 		t.Errorf("dialed %q", dialed)
+	}
+}
+
+// TestNew_RefusesStorageIntegrityConfigWithoutModule: a host that links the
+// configuration of storage integrity but forgot to pass the module gets no
+// process for a setting that needs it. Without the setting the same host starts.
+func TestNew_RefusesStorageIntegrityConfigWithoutModule(t *testing.T) {
+	ignoreHostConfig(t)
+	const module = ` is set, but no module in Options.Modules provides it: it needs the module "storage-integrity" of pkg/simodule`
+	si := func(change func(*siconfig.StorageIntegrityConfig)) func(*config.Config) {
+		return func(c *config.Config) { siconfig.Update(c, change) }
+	}
+	on := true
+	ingress := func(c *siconfig.StorageIntegrityConfig) { c.Ingress.Enabled, c.Ingress.NetworkID = true, "testnet-v2" }
+	for _, tc := range []struct {
+		name  string
+		agent bool
+		set   func(*config.Config)
+		want  string
+	}{
+		{"enabled", false, si(func(c *siconfig.StorageIntegrityConfig) { c.Enabled = &on }), "storage_integrity.enabled" + module},
+		{"tables", false, si(func(c *siconfig.StorageIntegrityConfig) { c.Tables = []string{"tenant.events"} }), "storage_integrity.enabled" + module},
+		{"ingress", false, si(ingress), "storage_integrity.ingress.enabled" + module},
+		{"enabled and ingress", false, si(func(c *siconfig.StorageIntegrityConfig) { ingress(c); c.Enabled = &on }), "storage_integrity.enabled" + module},
+		{"lthash", false, func(c *config.Config) { siconfig.SetLtHash(c, siconfig.LtHashConfig{Enabled: true}) }, "lthash.enabled" + module + `, with the plugin "lthash"`},
+		{"agent", true, si(func(c *siconfig.StorageIntegrityConfig) {
+			c.Agent.Enabled, c.Agent.RequireNetworkState, c.Agent.StateDir = true, false, t.TempDir()
+		}), "storage_integrity.agent.enabled" + module + `, with the plugin "sistatement"`},
+		{"agent read mode", true, si(func(c *siconfig.StorageIntegrityConfig) { c.Agent.ReadMode = "safe" }), "storage_integrity.agent.read_mode" + module + `, with the plugin "si_read_mode"`},
+	} {
+		cfg := config.Default()
+		cfg.Listen, cfg.MetricsListen, cfg.RedisDefaultAddr = "127.0.0.1:0", "127.0.0.1:0", "127.0.0.1:1"
+		if tc.agent {
+			cfg.Agent.Mode, cfg.Agent.Upstream, cfg.Agent.PrivateKeyHex = true, "127.0.0.1:1", testRelayKeyHex
+		}
+		host := housegate.Options{Config: &cfg, NetworkState: network.NewInMemoryNetworkState()}
+		_, teardown, err := housegate.BuildChains(host)
+		if err != nil {
+			t.Fatalf("%s: without the setting: %v", tc.name, err)
+		}
+		teardown()
+		tc.set(&cfg)
+		_, teardown, err = housegate.BuildChains(host)
+		if err == nil {
+			teardown()
+		}
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("%s: %v, want %s", tc.name, err, tc.want)
+		}
 	}
 }
