@@ -8,7 +8,7 @@ import (
 	pb "github.com/housegate/rewriter-proto/gen/pb"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/housegate/housegate/pkg/sitable"
+	"github.com/housegate/housegate/pkg/reservedns"
 )
 
 const (
@@ -97,7 +97,7 @@ func storageIntegrityProbeArgs(emptyTables bool) *pb.RewriteTableDynamicArgs {
 			ReadMode:            pb.StorageIntegrityArgs_READ_MODE_SAFE,
 			ReservedRowIdColumn: DefaultReservedRowIDColumn,
 			ContractVersion:     StorageIntegrityContractV2,
-			ReservedDatabases:   sitable.ReservedDatabases(),
+			ReservedDatabases:   reservedns.Databases(),
 		},
 	}
 }

@@ -1,14 +1,11 @@
 build.go
 pkg/auth/statement_v3.go
 pkg/chproto/codec.go
-pkg/config/config.go
 pkg/plugin/context.go
 pkg/plugins/forward/forward.go
 pkg/plugins/forward/use_regex.go
 pkg/plugins/rewrite/rewriter.go
 pkg/proxy/relay_replica_failover.go
-pkg/rewriter/args.go
-pkg/rewriter/probe.go
 pkg/rewriter/storage_integrity.go
 proxy.go
 storage_integrity_backpressure.go
@@ -22,7 +19,6 @@ build_inline_values_test.go
 build_test.go
 pkg/auth/statement_v3_vectors_test.go
 pkg/chproto/codec_test.go
-pkg/config/sitable_names_test.go
 pkg/integration/chcolumntype_test.go
 pkg/integration/chdatetime64_range_test.go
 pkg/integration/chmaterializer_policy_test.go
@@ -49,7 +45,6 @@ pkg/integration/table_reference_hardening_test.go
 pkg/network/yaml_test.go
 pkg/plugins/forward/forward_test.go
 pkg/plugins/rewrite/rewriter_test.go
-pkg/plugins/tablerefguard/plugin_test.go
 pkg/proxy/observer_inline_values_test.go
 pkg/proxy/observer_table_status_test.go
 pkg/proxy/relay_presend_seq_test.go

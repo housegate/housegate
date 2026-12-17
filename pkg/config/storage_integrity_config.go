@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/housegate/housegate/pkg/reservedns"
 	"github.com/housegate/housegate/pkg/rewriter"
 )
 
@@ -24,9 +25,10 @@ const (
 	defaultStorageIntegrityQuotaByteBurst           uint64  = 256 << 20
 
 	// Physical homes of storage-integrity tables (Spec C D2 naming freeze).
-	StorageIntegrityUnsafeDatabase  = "hg_unsafe"
-	StorageIntegritySafeDatabase    = "hg_safe"
-	StorageIntegrityPromoteDatabase = "hg_promote"
+	// pkg/reservedns owns the names.
+	StorageIntegrityUnsafeDatabase  = reservedns.UnsafeDatabase
+	StorageIntegritySafeDatabase    = reservedns.SafeDatabase
+	StorageIntegrityPromoteDatabase = reservedns.PromoteDatabase
 )
 
 // StorageIntegrityPhysicalTable maps a logical table id "<db>.<table>" to

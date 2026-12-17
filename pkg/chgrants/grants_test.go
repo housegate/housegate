@@ -3,6 +3,7 @@ package chgrants
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,7 +13,7 @@ import (
 func engines(name string) bool { return name == "Memory" || name == "MergeTree" }
 
 func devnetPolicy() Policy {
-	return Policy{PhysicalDatabase: "phys", StorageIntegrity: true, ReplicaCopies: true, EngineAllowed: engines}
+	return Policy{PhysicalDatabase: "phys", ReadOnlyDatabases: []string{"hg_safe", "hg_unsafe", "hg_replica"}, EngineAllowed: engines}
 }
 
 // gatewayGrants is `SHOW GRANTS FINAL` of a narrowed gateway user, measured on
@@ -33,6 +34,41 @@ var gatewayGrants = []string{
 	"GRANT SELECT ON system.processes TO gw",
 	"GRANT SELECT(database, name) ON system.tables TO gw",
 	"GRANT SELECT ON `phys`.`db1.t` TO gw",
+}
+
+// TestPolicy_ReadOnlyDatabases pins that the read-only databases come from the
+// policy and from nowhere else: a listed database admits read privileges only,
+// and a database that is not listed is one HouseGate does not serve, whatever
+// its name.
+func TestPolicy_ReadOnlyDatabases(t *testing.T) {
+	policy := Policy{PhysicalDatabase: "phys", ReadOnlyDatabases: []string{"hg_safe", "hg_unsafe"}}
+	for _, tc := range []struct {
+		name, line string
+		want       []string // Violation.String() values, in order
+	}{
+		{"listed database with SELECT", "GRANT SELECT ON hg_safe.* TO gw", nil},
+		{"second listed database with SELECT", "GRANT SELECT ON hg_unsafe.t TO gw", nil},
+		{"listed database with INSERT", "GRANT INSERT ON hg_safe.* TO gw",
+			[]string{"INSERT ON hg_safe.*: non-read privilege on a storage-integrity database"}},
+		{"unlisted hg_replica", "GRANT SELECT ON hg_replica.* TO gw",
+			[]string{"SELECT ON hg_replica.*: database HouseGate does not serve"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			for _, v := range Check(policy, []string{tc.line}) {
+				got = append(got, v.String())
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("violations = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	// A database listed as read-only that is also the physical database keeps
+	// every privilege: the physical database is checked first.
+	both := Policy{PhysicalDatabase: "phys", ReadOnlyDatabases: []string{"phys"}}
+	if v := Check(both, []string{"GRANT INSERT ON phys.* TO gw"}); len(v) != 0 {
+		t.Fatalf("violations = %v, want none", v)
+	}
 }
 
 func TestCheck_RoleWithoutAdminOptionPasses(t *testing.T) {
@@ -81,7 +117,7 @@ func TestCheck_Violations(t *testing.T) {
 		{"hg_promote is never served", "GRANT SELECT ON hg_promote.* TO gw", devnetPolicy(), []string{"database HouseGate does not serve"}},
 		{"hg_safe without storage integrity", "GRANT SELECT ON hg_safe.* TO gw", Policy{PhysicalDatabase: "phys"}, []string{"database HouseGate does not serve"}},
 		{"hg_replica without replica copies", "GRANT SELECT ON hg_replica.* TO gw",
-			Policy{PhysicalDatabase: "phys", StorageIntegrity: true}, []string{"database HouseGate does not serve"}},
+			Policy{PhysicalDatabase: "phys", ReadOnlyDatabases: []string{"hg_safe", "hg_unsafe"}}, []string{"database HouseGate does not serve"}},
 		{"refused engine", "GRANT TABLE ENGINE ON URL TO gw", devnetPolicy(), []string{"table engine the rewriter refuses"}},
 		{"every engine", "GRANT TABLE ENGINE ON * TO gw", devnetPolicy(), []string{"table engine grant on every engine"}},
 		{"empty physical database", "GRANT SELECT ON phys.* TO gw", Policy{}, []string{"database HouseGate does not serve"}},

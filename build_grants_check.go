@@ -6,6 +6,7 @@ import (
 	"github.com/housegate/housegate/pkg/credentials"
 	"github.com/housegate/housegate/pkg/log"
 	"github.com/housegate/housegate/pkg/plugins/tablerefguard"
+	"github.com/housegate/housegate/pkg/reservedns"
 )
 
 // buildGrantsChecker builds the upstream grants check (housegate/housegate#341)
@@ -58,14 +59,30 @@ func buildGrantsChecker(cfg *config.Config, credProvider credentials.CredentialP
 	c := &chgrants.Checker{
 		Mode: mode,
 		Policy: chgrants.Policy{
-			PhysicalDatabase: cfg.Rewriter.PhysicalDatabase,
-			StorageIntegrity: cfg.StorageIntegrity.IsEnabled(),
-			ReplicaCopies:    gc.ReplicaCopies,
-			EngineAllowed:    tablerefguard.TableEngineGrantAllowed,
+			PhysicalDatabase:  cfg.Rewriter.PhysicalDatabase,
+			ReadOnlyDatabases: grantsReadOnlyDatabases(cfg.StorageIntegrity.IsEnabled(), gc.ReplicaCopies),
+			EngineAllowed:     tablerefguard.TableEngineGrantAllowed,
 		},
 	}
 	for _, addr := range addrs {
 		c.Upstreams = append(c.Upstreams, chgrants.Upstream{Addr: addr, Query: chgrants.ShowGrants(addr, user, password)})
 	}
 	return c
+}
+
+// grantsReadOnlyDatabases lists the reserved databases on which the upstream
+// user is expected to hold read privileges only: hg_safe and hg_unsafe, which
+// the rewritten reads of Active tables read, with storage integrity enabled,
+// plus hg_replica, which the rewritten reads of stage-3 replica tables read,
+// when upstream_grants_check.replica_copies is also set. Without storage
+// integrity the list is empty whatever replica_copies says.
+func grantsReadOnlyDatabases(storageIntegrity, replicaCopies bool) []string {
+	if !storageIntegrity {
+		return nil
+	}
+	out := []string{reservedns.SafeDatabase, reservedns.UnsafeDatabase}
+	if replicaCopies {
+		out = append(out, reservedns.ReplicaDatabase)
+	}
+	return out
 }

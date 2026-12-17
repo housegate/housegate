@@ -2,6 +2,7 @@ package housegate
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/housegate/housegate/pkg/chgrants"
@@ -31,7 +32,7 @@ func TestBuildGrantsChecker(t *testing.T) {
 		if len(c.Upstreams) != 1 || c.Upstreams[0].Addr != "ch:9000" {
 			t.Fatalf("upstreams = %+v", c.Upstreams)
 		}
-		if c.Policy.PhysicalDatabase != "phys" || c.Policy.StorageIntegrity || c.Policy.ReplicaCopies || c.Policy.EngineAllowed == nil {
+		if c.Policy.PhysicalDatabase != "phys" || len(c.Policy.ReadOnlyDatabases) != 0 || c.Policy.EngineAllowed == nil {
 			t.Fatalf("policy = %+v", c.Policy)
 		}
 		if !c.Policy.EngineAllowed("ReplicatedMergeTree") || c.Policy.EngineAllowed("URL") {
@@ -44,8 +45,26 @@ func TestBuildGrantsChecker(t *testing.T) {
 		cfg.Shard = &cluster.ShardConfig{Name: "s", Replicas: []cluster.ReplicaConfig{{Host: "a", Port: 9000}, {Host: "b", Port: 9000}}}
 		cfg.UpstreamGrantsCheck = chgrants.Config{Mode: "enforce", ReplicaCopies: true}
 		c := buildGrantsChecker(cfg, fakeCreds{}, false)
-		if c == nil || c.Mode != chgrants.ModeEnforce || len(c.Upstreams) != 2 || !c.Policy.ReplicaCopies {
+		if c == nil || c.Mode != chgrants.ModeEnforce || len(c.Upstreams) != 2 {
 			t.Fatalf("checker = %+v", c)
+		}
+		// replica_copies is only meaningful with storage integrity enabled.
+		if len(c.Policy.ReadOnlyDatabases) != 0 {
+			t.Fatalf("read-only databases = %v, want none without storage integrity", c.Policy.ReadOnlyDatabases)
+		}
+	})
+	t.Run("read-only databases follow storage integrity and replica copies", func(t *testing.T) {
+		enabled := true
+		cfg := base()
+		cfg.StorageIntegrity.Enabled = &enabled
+		c := buildGrantsChecker(cfg, fakeCreds{}, false)
+		if c == nil || !slices.Equal(c.Policy.ReadOnlyDatabases, []string{"hg_safe", "hg_unsafe"}) {
+			t.Fatalf("checker = %+v, want hg_safe and hg_unsafe read-only", c)
+		}
+		cfg.UpstreamGrantsCheck.ReplicaCopies = true
+		c = buildGrantsChecker(cfg, fakeCreds{}, false)
+		if c == nil || !slices.Equal(c.Policy.ReadOnlyDatabases, []string{"hg_safe", "hg_unsafe", "hg_replica"}) {
+			t.Fatalf("checker = %+v, want hg_safe, hg_unsafe and hg_replica read-only", c)
 		}
 	})
 	for _, tc := range []struct {

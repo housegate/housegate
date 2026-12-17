@@ -36,7 +36,6 @@ import (
 	authplugin "github.com/housegate/housegate/pkg/plugins/auth"
 	"github.com/housegate/housegate/pkg/plugins/concurrency"
 	indexingusage "github.com/housegate/housegate/pkg/plugins/indexing_usage"
-	lthashplugin "github.com/housegate/housegate/pkg/plugins/lthash"
 	materializeplugin "github.com/housegate/housegate/pkg/plugins/materialize"
 	"github.com/housegate/housegate/pkg/plugins/rewrite"
 	"github.com/housegate/housegate/pkg/plugins/sessionstate"
@@ -148,7 +147,7 @@ type Config struct {
 	IndexingUsage       indexingusage.Config     `json:"indexing_usage"    yaml:"indexing_usage"`
 	ConcurrencyLimit    concurrency.Config       `json:"concurrency_limit" yaml:"concurrency_limit"`
 	State               sessionstate.Config      `json:"state"             yaml:"state"`
-	LtHash              lthashplugin.Config      `json:"lthash"            yaml:"lthash"`
+	LtHash              LtHashConfig             `json:"lthash"            yaml:"lthash"`
 	StorageIntegrity    StorageIntegrityConfig   `json:"storage_integrity" yaml:"storage_integrity"`
 
 	// --- Plumbing sections owned by pkg/config ---
@@ -160,6 +159,14 @@ type Config struct {
 	// Observability owns the metrics Collector + pprof config. Read by
 	// buildServer to construct the pkg/metrics Collector; no plugin owns it.
 	Observability ObservabilityConfig `json:"observability" yaml:"observability"`
+}
+
+// LtHashConfig enables the MVP wire-side LtHash commitment pipeline (yaml
+// `lthash`). pkg/config owns the section so that it does not import the
+// plugin, which is a storage-integrity package; build.go reads Enabled and
+// registers the plugin.
+type LtHashConfig struct {
+	Enabled bool `json:"enabled" yaml:"enabled"`
 }
 
 // LoggingConfig controls what the proxy writes to operator logs. Owned

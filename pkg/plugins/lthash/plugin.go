@@ -26,11 +26,6 @@ import (
 	"github.com/housegate/housegate/pkg/plugin"
 )
 
-// Config enables the MVP commitment pipeline.
-type Config struct {
-	Enabled bool `json:"enabled" yaml:"enabled"`
-}
-
 // Plugin implements QueryPlugin + DataPlugin + QueryCompletePlugin +
 // ClosePlugin. One instance serves all sessions; per-session insert state
 // lives in states keyed by session ID.
