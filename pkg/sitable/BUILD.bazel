@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "fake.go",
         "replica_reads.go",
+        "serving.go",
         "sitable.go",
         "static.go",
     ],
@@ -22,6 +23,7 @@ go_test(
     srcs = [
         "config_names_test.go",
         "replica_reads_test.go",
+        "serving_test.go",
         "sitable_test.go",
     ],
     embed = [":sitable"],

@@ -29,6 +29,7 @@ import (
 	"github.com/housegate/housegate/pkg/schemaregistry"
 	"github.com/housegate/housegate/pkg/siauth"
 	"github.com/housegate/housegate/pkg/sitable"
+	"github.com/housegate/housegate/pkg/sitable/querysnapshot"
 	"github.com/housegate/housegate/pkg/sqlident"
 	"github.com/housegate/housegate/pkg/sqlmeta"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
@@ -300,7 +301,8 @@ func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error {
 		schemaHash  string
 		tableSchema *payloadexec.TableSchema
 	)
-	snapshotPath := qctx.TableSnapshot != nil || p.requireSnapshot
+	tableSnap := querysnapshot.From(qctx)
+	snapshotPath := tableSnap != nil || p.requireSnapshot
 	if snapshotPath {
 		target, err = resolveTargetTable(qctx, signedSQL)
 		if err != nil {
@@ -310,11 +312,11 @@ func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error {
 		// schema must win, so a query without its snapshot is refused rather
 		// than resolved against the latest declaration. sitablestate refuses
 		// such a query first; this is the ingress's own fail-closed backstop.
-		if qctx.TableSnapshot == nil {
+		if tableSnap == nil {
 			return &chproto.ClientError{Code: chproto.CodeQueryIsProhibited,
 				Message: "storage_integrity: table state is unavailable for this query"}
 		}
-		tableSchema, schemaHash, err = snapshotSchema(qctx.TableSnapshot, target)
+		tableSchema, schemaHash, err = snapshotSchema(tableSnap, target)
 		if err != nil {
 			return err
 		}

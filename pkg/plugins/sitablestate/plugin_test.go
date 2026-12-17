@@ -17,6 +17,7 @@ import (
 	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/sitable"
+	"github.com/housegate/housegate/pkg/sitable/querysnapshot"
 	"github.com/housegate/housegate/pkg/sqlmeta"
 )
 
@@ -52,15 +53,21 @@ func statusSnapshot() sitable.Snapshot {
 
 func run(t *testing.T, typ sqlmeta.StatementType, sql string, tables []sqlmeta.AccessedTable) error {
 	t.Helper()
-	qctx := &plugin.QueryContext{
+	qctx := withSnapshot(&plugin.QueryContext{
 		Session:        newSession(t, 1),
 		OriginalSQL:    sql,
 		Query:          &chproto.Query{Body: sql},
 		StatementType:  typ,
 		AccessedTables: tables,
-		TableSnapshot:  statusSnapshot(),
-	}
+	}, statusSnapshot())
 	return (&Plugin{}).OnQuery(context.Background(), qctx)
+}
+
+// withSnapshot attaches snap as the table snapshot of qctx's query, as the
+// rewrite plugin does, and returns qctx.
+func withSnapshot(qctx *plugin.QueryContext, snap sitable.Snapshot) *plugin.QueryContext {
+	querysnapshot.Attach(qctx, snap)
+	return qctx
 }
 
 type outcome struct {
@@ -277,13 +284,12 @@ func TestCreateTableLexesTheForwardedBody(t *testing.T) {
 		{"forwarded body carries data", "CREATE TABLE db1.p (a UInt8) ENGINE = Memory", `CREATE TABLE phys."db1.p" ENGINE=Memory AS (SELECT 1 AS a)`, withDataErr("db1.p")},
 		{"no query packet falls back to the original", "CREATE TABLE db1.p ENGINE = Memory AS SELECT 1 AS a", "", withDataErr("db1.p")},
 	} {
-		qctx := &plugin.QueryContext{
+		qctx := withSnapshot(&plugin.QueryContext{
 			Session:        newSession(t, 4),
 			OriginalSQL:    tc.original,
 			StatementType:  sqlmeta.StatementTypeCreateTable,
 			AccessedTables: accessed("db1.p"),
-			TableSnapshot:  statusSnapshot(),
-		}
+		}, statusSnapshot())
 		if tc.body != "" {
 			qctx.Query = &chproto.Query{Body: tc.body}
 		}
@@ -296,12 +302,11 @@ func TestCreateTableLexesTheForwardedBody(t *testing.T) {
 func TestMaterializedViewTargetUsesTheSessionDatabase(t *testing.T) {
 	sess := newSession(t, 5)
 	sess.State().SetLogicalDatabase("db1")
-	qctx := &plugin.QueryContext{
+	qctx := withSnapshot(&plugin.QueryContext{
 		Session: sess, OriginalSQL: "CREATE MATERIALIZED VIEW mv TO p AS SELECT a FROM o",
 		StatementType:  sqlmeta.StatementTypeCreateMaterializedView,
 		AccessedTables: []sqlmeta.AccessedTable{{OriginalTable: "mv"}, {OriginalTable: "o"}},
-		TableSnapshot:  statusSnapshot(),
-	}
+	}, statusSnapshot())
 	check(t, "unqualified TO pending", (&Plugin{}).OnQuery(context.Background(), qctx), withDataErr("db1.p"))
 }
 
@@ -318,10 +323,10 @@ func TestRefusalPrecedence(t *testing.T) {
 func TestUnqualifiedTableUsesTheSessionDatabase(t *testing.T) {
 	sess := newSession(t, 2)
 	sess.State().SetLogicalDatabase("db1")
-	qctx := &plugin.QueryContext{
+	qctx := withSnapshot(&plugin.QueryContext{
 		Session: sess, OriginalSQL: "SELECT * FROM p", StatementType: sqlmeta.StatementTypeSelect,
-		AccessedTables: []sqlmeta.AccessedTable{{OriginalTable: "p"}}, TableSnapshot: statusSnapshot(),
-	}
+		AccessedTables: []sqlmeta.AccessedTable{{OriginalTable: "p"}},
+	}, statusSnapshot())
 	check(t, "unqualified pending", (&Plugin{}).OnQuery(context.Background(), qctx), pendingErr("db1.p"))
 }
 
@@ -338,10 +343,10 @@ func TestDatabaseLevelStatementsAreNotDecided(t *testing.T) {
 func TestBypassRules(t *testing.T) {
 	chain := &plugin.PluginChain{QueryPlugins: []plugin.QueryPlugin{&Plugin{}}}
 	query := func(sess chsession.Session) error {
-		return chain.OnQuery(context.Background(), &plugin.QueryContext{
+		return chain.OnQuery(context.Background(), withSnapshot(&plugin.QueryContext{
 			Session: sess, OriginalSQL: "SELECT * FROM db1.g", StatementType: sqlmeta.StatementTypeSelect,
-			AccessedTables: accessed("db1.g"), TableSnapshot: statusSnapshot(),
-		})
+			AccessedTables: accessed("db1.g"),
+		}, statusSnapshot()))
 	}
 	peer := newSession(t, 10)
 	peer.State().SetPeerTrust("10.0.0.7:9001")
@@ -398,7 +403,7 @@ func TestNoSnapshotFailsClosed(t *testing.T) {
 
 func TestNoQueryOrSessionIsANoOp(t *testing.T) {
 	check(t, "nil query context", (&Plugin{}).OnQuery(context.Background(), nil), ok)
-	check(t, "nil session", (&Plugin{}).OnQuery(context.Background(), &plugin.QueryContext{TableSnapshot: statusSnapshot(), AccessedTables: accessed("db1.g")}), ok)
+	check(t, "nil session", (&Plugin{}).OnQuery(context.Background(), withSnapshot(&plugin.QueryContext{AccessedTables: accessed("db1.g")}, statusSnapshot())), ok)
 }
 
 // replicaTables serve db2.a and db2.b (owner indexer 0) and db3.c (owner
@@ -435,14 +440,13 @@ func servingReads() *sitable.ReplicaReads {
 }
 
 func replicaQuery(sess chsession.Session, typ sqlmeta.StatementType, sql string, tables []sqlmeta.AccessedTable) *plugin.QueryContext {
-	return &plugin.QueryContext{
+	return withSnapshot(&plugin.QueryContext{
 		Session:        sess,
 		OriginalSQL:    sql,
 		Query:          &chproto.Query{Body: sql},
 		StatementType:  typ,
 		AccessedTables: tables,
-		TableSnapshot:  replicaSnapshot(),
-	}
+	}, replicaSnapshot())
 }
 
 func replicaErr(id string, owner uint64) outcome {
@@ -702,7 +706,7 @@ func TestOnQuery_AReplicaReadPlannedBeforeServingEndedIsRefused(t *testing.T) {
 	gate := &Plugin{ReplicaReads: reads, TableState: state}
 	sess := newSession(t, 48)
 	stale := replicaQuery(sess, sqlmeta.StatementTypeSelect, "SELECT * FROM db2.a JOIN db3.c USING (k)", accessed("db2.a", "db3.c"))
-	stale.TableSnapshot = state.Current()
+	querysnapshot.Attach(stale, state.Current())
 	// The host's first poll publishes a snapshot without db2's entries; its
 	// next poll finds no read of db2 in flight and releases the lease.
 	state.Set(replicaTables()[0], replicaTables()[3])
@@ -718,7 +722,7 @@ func TestOnQuery_AReplicaReadPlannedBeforeServingEndedIsRefused(t *testing.T) {
 
 	// A query planned on the current snapshot reads db3.c.
 	fresh := replicaQuery(sess, sqlmeta.StatementTypeSelect, "SELECT * FROM db3.c", accessed("db3.c"))
-	fresh.TableSnapshot = state.Current()
+	querysnapshot.Attach(fresh, state.Current())
 	if err := gate.OnQuery(ctx, fresh); err != nil || reads.InFlight("db3") != 1 {
 		t.Fatalf("OnQuery = %v, db3 in flight %d; want an admitted, counted read", err, reads.InFlight("db3"))
 	}
@@ -781,7 +785,7 @@ func TestOnQuery_AFreshReplicaReadAfterTheLeaseDeadlineIsRefused(t *testing.T) {
 	sess := newSession(t, 49)
 	fresh := func(sql string, ids ...string) *plugin.QueryContext {
 		qctx := replicaQuery(sess, sqlmeta.StatementTypeSelect, sql, accessed(ids...))
-		qctx.TableSnapshot = state.Current()
+		querysnapshot.Attach(qctx, state.Current())
 		return qctx
 	}
 	refused := func(id string) outcome {
@@ -857,8 +861,8 @@ func TestReplicaReadAdmissionNeverOverlapsARelease(t *testing.T) {
 				wg.Go(func() {
 					for range 20 {
 						qctx := replicaQuery(sess, sqlmeta.StatementTypeSelect, "SELECT * FROM db2.a", accessed("db2.a"))
-						qctx.TableSnapshot = state.Current()
-						fromCopy := qctx.TableSnapshot.Lookup("db2", "a").Status == sitable.Replica
+						querysnapshot.Attach(qctx, state.Current())
+						fromCopy := querysnapshot.From(qctx).Lookup("db2", "a").Status == sitable.Replica
 						runtime.Gosched()
 						if gate.OnQuery(ctx, qctx) == nil && fromCopy {
 							if released.Load() {

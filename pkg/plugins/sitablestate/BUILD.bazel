@@ -13,6 +13,7 @@ go_library(
         "//pkg/chsession",
         "//pkg/plugin",
         "//pkg/sitable",
+        "//pkg/sitable/querysnapshot",
         "//pkg/sqlmeta",
     ],
 )
@@ -32,6 +33,7 @@ go_test(
         "//pkg/plugins/rewrite",
         "//pkg/rewriter",
         "//pkg/sitable",
+        "//pkg/sitable/querysnapshot",
         "//pkg/sqlmeta",
     ],
 )

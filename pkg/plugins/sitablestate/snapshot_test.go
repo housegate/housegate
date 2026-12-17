@@ -10,6 +10,7 @@ import (
 	"github.com/housegate/housegate/pkg/plugins/rewrite"
 	"github.com/housegate/housegate/pkg/rewriter"
 	"github.com/housegate/housegate/pkg/sitable"
+	"github.com/housegate/housegate/pkg/sitable/querysnapshot"
 	"github.com/housegate/housegate/pkg/sqlmeta"
 )
 
@@ -56,7 +57,7 @@ func TestOneSnapshotPerQuery(t *testing.T) {
 		&rewrite.Plugin{Factory: oneRewriterFactory{rw: rw}, TableState: fake, RequiredStorageIntegrityContractVersion: rewriter.StorageIntegrityContractV2},
 		hookFunc(func(*plugin.QueryContext) { fake.Set(sitable.Table{ID: "db1.t", Status: sitable.Gone}) }),
 		&Plugin{},
-		hookFunc(func(qctx *plugin.QueryContext) { later = append(later, qctx.TableSnapshot.Version()) }),
+		hookFunc(func(qctx *plugin.QueryContext) { later = append(later, querysnapshot.From(qctx).Version()) }),
 	}}
 	qctx := &plugin.QueryContext{Session: newSession(t, 20), OriginalSQL: "SELECT a FROM db1.t", Query: &chproto.Query{Body: "SELECT a FROM db1.t"}}
 	if err := chain.OnQuery(context.Background(), qctx); err != nil {

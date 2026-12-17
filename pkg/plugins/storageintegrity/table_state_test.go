@@ -12,6 +12,7 @@ import (
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/sitable"
+	"github.com/housegate/housegate/pkg/sitable/querysnapshot"
 	"github.com/housegate/housegate/pkg/sqlmeta"
 )
 
@@ -44,7 +45,7 @@ func snapshotQueryContext(t *testing.T, id int64, signer *auth.RelaySigner, snap
 	sql := "INSERT INTO tenant.events FORMAT Native"
 	qctx := signedQueryContext(t, id, signer, sql, sql, sqlmeta.StatementTypeInsert)
 	qctx.AccessedTables = []sqlmeta.AccessedTable{{IsStorageIntegrity: true, OriginalDatabase: "tenant", OriginalTable: "events", LogicalDatabase: "tenant"}}
-	qctx.TableSnapshot = snap
+	querysnapshot.Attach(qctx, snap)
 	dropStatementToken(qctx)
 	return qctx
 }

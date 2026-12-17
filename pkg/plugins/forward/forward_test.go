@@ -14,7 +14,6 @@ import (
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/plugins/querysettings"
-	"github.com/housegate/housegate/pkg/sitable"
 )
 
 // --------------------------------------------------------------------
@@ -693,18 +692,20 @@ func TestForwardPlugin_OnQuery_USELocalAfterPivot_NoLocalDialer_Errors(t *testin
 // Replica-served routing (spec 2026-10-14 §11)
 // --------------------------------------------------------------------
 
-// replicaServedState is a table state serving rrdb (owned by indexer 200)
-// from a member's copy on this host.
-func replicaServedState() *sitable.Fake {
-	return sitable.NewFake(sitable.Ordinary, sitable.Table{
-		ID: "rrdb.a", Status: sitable.Replica, CopyTable: "rrdb__a__i3", ReplicaOf: 200,
-	})
-}
+// fakeServing is a LocalServing over the set of databases this host serves
+// from a member's copy; a test changes the set in place.
+type fakeServing map[string]bool
 
-// replicaRouting is a host (indexer 100) whose table state serves rrdb, owned
-// by indexer 200, plus a database other on indexer 200 that is not served and
-// a local database local_db. Every dial is recorded.
-func replicaRouting(t *testing.T, state sitable.TableState) (*Plugin, *[]string, *[]*chproto.ClientHello) {
+func (s fakeServing) ServesLocally(database string) bool { return s[database] }
+
+// rrdbServing serves rrdb (owned by indexer 200) from a member's copy on this
+// host.
+func rrdbServing() fakeServing { return fakeServing{"rrdb": true} }
+
+// replicaRouting is a host (indexer 100) whose serving port, when not nil,
+// serves rrdb, owned by indexer 200, plus a database other on indexer 200 that
+// is not served and a local database local_db. Every dial is recorded.
+func replicaRouting(t *testing.T, serving LocalServing) (*Plugin, *[]string, *[]*chproto.ClientHello) {
 	t.Helper()
 	ns := newFakeNS(t).
 		WithDatabase("rrdb", 200).
@@ -713,7 +714,7 @@ func replicaRouting(t *testing.T, state sitable.TableState) (*Plugin, *[]string,
 		WithIndexer(100, "self", 9000).
 		WithIndexer(200, "owner.internal", 9001)
 	p := newTestForwardPlugin(t, ns, 100)
-	p.TableState = state
+	p.LocalServing = serving
 	p.PhysicalDatabase = "phys"
 	var dials []string
 	var localHellos []*chproto.ClientHello
@@ -749,7 +750,7 @@ const servingEndedMessage = "storage_integrity: database rrdb is no longer serve
 // serves from its member's copy is not pivoted to the owner; the session is
 // marked. A database of the same owner that is not served still pivots.
 func TestForward_ReplicaServedHelloStaysLocal(t *testing.T) {
-	p, dials, _ := replicaRouting(t, replicaServedState())
+	p, dials, _ := replicaRouting(t, rrdbServing())
 
 	sess := newTestSession(t)
 	if err := p.OnHello(context.Background(), sess, &chproto.ClientHello{Database: "rrdb"}); err != nil {
@@ -776,7 +777,7 @@ func TestForward_ReplicaServedHelloStaysLocal(t *testing.T) {
 // a served database dials nothing and marks the session; the USE itself then
 // runs locally (rewrite maps it to the physical database).
 func TestForward_USEOfAReplicaServedDatabaseStaysLocal(t *testing.T) {
-	p, dials, _ := replicaRouting(t, replicaServedState())
+	p, dials, _ := replicaRouting(t, rrdbServing())
 	sess := newTestSession(t)
 	if err := p.OnQuery(context.Background(), queryOn(sess, "USE rrdb")); err != nil {
 		t.Fatalf("OnQuery(USE rrdb): %v", err)
@@ -792,7 +793,7 @@ func TestForward_USEOfAReplicaServedDatabaseStaysLocal(t *testing.T) {
 // existing return-home pivot (physical database, mapped credentials) and is
 // marked.
 func TestForward_USEOfAReplicaServedDatabaseRebindsAForwardedSessionToLocal(t *testing.T) {
-	p, dials, localHellos := replicaRouting(t, replicaServedState())
+	p, dials, localHellos := replicaRouting(t, rrdbServing())
 	sess := newTestSession(t)
 	sess.State().SetForwarding(true)
 	sess.State().SetRouteTarget("owner.internal:9001")
@@ -814,12 +815,12 @@ func TestForward_USEOfAReplicaServedDatabaseRebindsAForwardedSessionToLocal(t *t
 }
 
 // TestForward_ServingEndedIsARetryableRefusal: while the database is served, a
-// marked session's statements pass; once the snapshot stops serving it, every
+// marked session's statements pass; once the host stops serving it, every
 // statement but a USE is refused with the retryable 733 asking the client to
 // reconnect.
 func TestForward_ServingEndedIsARetryableRefusal(t *testing.T) {
-	state := replicaServedState()
-	p, _, _ := replicaRouting(t, state)
+	serving := rrdbServing()
+	p, _, _ := replicaRouting(t, serving)
 	sess := newTestSession(t)
 	if err := p.OnHello(context.Background(), sess, &chproto.ClientHello{Database: "rrdb"}); err != nil {
 		t.Fatalf("OnHello(rrdb): %v", err)
@@ -827,7 +828,7 @@ func TestForward_ServingEndedIsARetryableRefusal(t *testing.T) {
 	if err := p.OnQuery(context.Background(), queryOn(sess, "SELECT count() FROM a")); err != nil {
 		t.Fatalf("a read while rrdb is served: %v", err)
 	}
-	state.Set() // the member revoked the lease: rrdb is no longer served
+	delete(serving, "rrdb") // the member revoked the lease: rrdb is no longer served
 	// A write is not refused here: it goes to the owner whether or not the
 	// copy is still served (TestForward_AWriteOnAReplicaServedSessionGoesToTheOwner).
 	for _, sql := range []string{"SELECT count() FROM a", "SELECT 1", "SHOW TABLES"} {
@@ -837,7 +838,7 @@ func TestForward_ServingEndedIsARetryableRefusal(t *testing.T) {
 			t.Fatalf("OnQuery(%q) = %v, want 733 %q", sql, err, servingEndedMessage)
 		}
 	}
-	state.Set(sitable.Table{ID: "rrdb.a", Status: sitable.Replica, CopyTable: "rrdb__a__i4", ReplicaOf: 200})
+	serving["rrdb"] = true
 	if err := p.OnQuery(context.Background(), queryOn(sess, "SELECT count() FROM a")); err != nil {
 		t.Fatalf("a read once rrdb is served again: %v", err)
 	}
@@ -856,8 +857,8 @@ func TestForward_UseElsewhereClearsTheReplicaMark(t *testing.T) {
 		{name: "local database", use: "USE local_db", dials: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			state := replicaServedState()
-			p, dials, _ := replicaRouting(t, state)
+			serving := rrdbServing()
+			p, dials, _ := replicaRouting(t, serving)
 			sess := newTestSession(t)
 			if err := p.OnHello(context.Background(), sess, &chproto.ClientHello{Database: "rrdb"}); err != nil {
 				t.Fatalf("OnHello(rrdb): %v", err)
@@ -871,7 +872,7 @@ func TestForward_UseElsewhereClearsTheReplicaMark(t *testing.T) {
 			if got := sess.State().Snapshot().ReplicaServedDatabase; got != "" || strings.Join(*dials, ",") != tc.dials {
 				t.Fatalf("mark=%q dials=%v, want the mark cleared and dials %q", got, *dials, tc.dials)
 			}
-			state.Set()
+			delete(serving, "rrdb")
 			if err := p.OnQuery(context.Background(), queryOn(sess, "SELECT 1")); err != nil {
 				t.Fatalf("an unmarked session must not be refused when serving ends: %v", err)
 			}
@@ -879,9 +880,10 @@ func TestForward_UseElsewhereClearsTheReplicaMark(t *testing.T) {
 	}
 }
 
-// TestForward_WithoutTableStateBehavesAsToday: with no table state the plugin
-// pivots a hello and a USE of a remote database exactly as before replica
-// reads, marks nothing, and never refuses a statement.
+// TestForward_WithoutTableStateBehavesAsToday: with no LocalServing port (no
+// storage-integrity table state behind the plugin) the plugin pivots a hello
+// and a USE of a remote database exactly as before replica reads, marks
+// nothing, and never refuses a statement.
 func TestForward_WithoutTableStateBehavesAsToday(t *testing.T) {
 	p, dials, _ := replicaRouting(t, nil)
 	sess := newTestSession(t)
@@ -902,7 +904,7 @@ func TestForward_WithoutTableStateBehavesAsToday(t *testing.T) {
 	marked := newTestSession(t)
 	marked.State().SetReplicaServedDatabase("rrdb")
 	if err := p.OnQuery(context.Background(), queryOn(marked, "SELECT 1")); err != nil {
-		t.Fatalf("without a table state nothing is refused: %v", err)
+		t.Fatalf("without a LocalServing port nothing is refused: %v", err)
 	}
 }
 
@@ -910,8 +912,8 @@ func TestForward_WithoutTableStateBehavesAsToday(t *testing.T) {
 // keeps its early return, and a session forwarded from a peer keeps today's
 // USE pivot and is never refused: the entry proxy made the routing decision.
 func TestForward_PeerTrustedSessionsIgnoreReplicaServing(t *testing.T) {
-	state := replicaServedState()
-	p, dials, _ := replicaRouting(t, state)
+	serving := rrdbServing()
+	p, dials, _ := replicaRouting(t, serving)
 
 	loopback := newTestSession(t)
 	loopback.State().SetPeerTrust("10.0.0.7:9000")
@@ -931,7 +933,7 @@ func TestForward_PeerTrustedSessionsIgnoreReplicaServing(t *testing.T) {
 		t.Fatalf("dials=%v mark=%q, want today's pivot to the owner and no mark", *dials, got.ReplicaServedDatabase)
 	}
 	forwarded.State().SetReplicaServedDatabase("rrdb")
-	state.Set()
+	delete(serving, "rrdb")
 	if err := p.OnQuery(context.Background(), queryOn(forwarded, "SELECT 1")); err != nil {
 		t.Fatalf("a peer-trusted session is never refused by the replica rule: %v", err)
 	}
@@ -945,7 +947,7 @@ func TestForward_PeerTrustedSessionsIgnoreReplicaServing(t *testing.T) {
 // write itself once it is released) reaches the client whichever host the
 // client landed on. The mark is cleared: the session is the owner's now.
 func TestForward_AWriteOnAReplicaServedSessionGoesToTheOwner(t *testing.T) {
-	p, dials, _ := replicaRouting(t, replicaServedState())
+	p, dials, _ := replicaRouting(t, rrdbServing())
 	reads := newTestSession(t)
 	if err := p.OnHello(context.Background(), reads, &chproto.ClientHello{Database: "rrdb"}); err != nil {
 		t.Fatalf("OnHello(rrdb): %v", err)
@@ -984,7 +986,7 @@ func TestForward_AWriteOnAReplicaServedSessionGoesToTheOwner(t *testing.T) {
 		"/* unterminated",
 	} {
 		t.Run(sql, func(t *testing.T) {
-			p, dials, _ := replicaRouting(t, replicaServedState())
+			p, dials, _ := replicaRouting(t, rrdbServing())
 			var peerHellos []*chproto.ClientHello
 			p.rebindFn = func(_ context.Context, _ chsession.Session, _ *chproto.Codec, hello *chproto.ClientHello) error {
 				peerHellos = append(peerHellos, hello)
@@ -1015,7 +1017,7 @@ func TestForward_AWriteOnAReplicaServedSessionGoesToTheOwner(t *testing.T) {
 // the owner cannot be reached, the write is refused 392 naming the owner and
 // the session stays local and marked, so its reads still answer from the copy.
 func TestForward_AWriteWhileTheOwnerIsUnreachableIsRefusedNamingTheOwner(t *testing.T) {
-	p, _, _ := replicaRouting(t, replicaServedState())
+	p, _, _ := replicaRouting(t, rrdbServing())
 	p.dialPeer = func(context.Context, string) (*chproto.Codec, error) {
 		return nil, errors.New("connection refused")
 	}
@@ -1042,8 +1044,8 @@ func TestForward_AWriteWhileTheOwnerIsUnreachableIsRefusedNamingTheOwner(t *test
 // told the copy is served here: it gets the same retryable 733 reconnect
 // refusal as a read, with the dial failure kept as the server-side cause.
 func TestForward_AWriteAfterServingEndedWhileTheOwnerIsUnreachableAsksToReconnect(t *testing.T) {
-	state := replicaServedState()
-	p, _, _ := replicaRouting(t, state)
+	serving := rrdbServing()
+	p, _, _ := replicaRouting(t, serving)
 	p.dialPeer = func(context.Context, string) (*chproto.Codec, error) {
 		return nil, errors.New("connection refused")
 	}
@@ -1051,7 +1053,7 @@ func TestForward_AWriteAfterServingEndedWhileTheOwnerIsUnreachableAsksToReconnec
 	if err := p.OnHello(context.Background(), sess, &chproto.ClientHello{Database: "rrdb"}); err != nil {
 		t.Fatalf("OnHello(rrdb): %v", err)
 	}
-	state.Set() // the member revoked the lease: rrdb is no longer served
+	delete(serving, "rrdb") // the member revoked the lease: rrdb is no longer served
 	err := p.OnQuery(context.Background(), queryOn(sess, "INSERT INTO a (id, v) VALUES (9, 'x')"))
 	var ce *chproto.ClientError
 	if !errors.As(err, &ce) || ce.Code != chproto.CodeTableIsBeingRestarted || ce.Message != servingEndedMessage {

@@ -18,7 +18,6 @@ go_library(
         "//pkg/peer",
         "//pkg/plugin",
         "//pkg/registry",
-        "//pkg/sitable",
         "//pkg/sqlsurface",
     ],
 )
@@ -40,6 +39,5 @@ go_test(
         "//pkg/network",
         "//pkg/plugin",
         "//pkg/plugins/querysettings",
-        "//pkg/sitable",
     ],
 )

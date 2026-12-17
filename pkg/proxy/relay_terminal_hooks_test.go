@@ -13,6 +13,7 @@ import (
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/plugins/sitablestate"
 	"github.com/housegate/housegate/pkg/sitable"
+	"github.com/housegate/housegate/pkg/sitable/querysnapshot"
 	"github.com/housegate/housegate/pkg/sqlmeta"
 )
 
@@ -124,7 +125,7 @@ type replicaPlanner struct{ snapshot sitable.Snapshot }
 func (p replicaPlanner) OnQuery(_ context.Context, qctx *plugin.QueryContext) error {
 	qctx.StatementType = sqlmeta.StatementTypeSelect
 	qctx.AccessedTables = []sqlmeta.AccessedTable{{OriginalDatabase: "db2", OriginalTable: "a"}}
-	qctx.TableSnapshot = p.snapshot
+	querysnapshot.Attach(qctx, p.snapshot)
 	return nil
 }
 
@@ -226,6 +227,68 @@ func TestReplicaReadStaysCountedUntilItsOwnTerminal(t *testing.T) {
 	}
 	if got := reads.Counts(); len(got) != 0 {
 		t.Fatalf("in flight after the session closed = %v, want empty", got)
+	}
+}
+
+// firstQuerySnapshot stands in for rewrite on a session where it runs for the
+// first query only (a later query is skipped by a chain filter, say): it
+// attaches snapshot to the first query it sees and nothing to any later one.
+type firstQuerySnapshot struct {
+	snapshot sitable.Snapshot
+	queries  int
+}
+
+func (p *firstQuerySnapshot) OnQuery(_ context.Context, qctx *plugin.QueryContext) error {
+	p.queries++
+	if p.queries == 1 {
+		querysnapshot.Attach(qctx, p.snapshot)
+	}
+	return nil
+}
+
+// snapshotReader reports the snapshot each query carries when a plugin after
+// the writer reads it.
+type snapshotReader chan sitable.Snapshot
+
+func (r snapshotReader) OnQuery(_ context.Context, qctx *plugin.QueryContext) error {
+	r <- querysnapshot.From(qctx)
+	return nil
+}
+
+// TestRelayQuerySnapshotDoesNotOutliveItsQuery: the table snapshot a plugin
+// attaches to a query lives in that query's Values, and Relay gives every
+// Query packet a new QueryContext with a new Values map. So a second query on
+// the same session that no plugin attaches a snapshot to carries none, not
+// the first query's.
+func TestRelayQuerySnapshotDoesNotOutliveItsQuery(t *testing.T) {
+	owner := startFakeUpstream(t, func(c *fakeConn) {
+		if !c.hello("owner") {
+			return
+		}
+		for {
+			if _, ok := c.query(); !ok || !c.data() {
+				return
+			}
+			c.endOfStream()
+		}
+	})
+	snapshot := sitable.NewSnapshot(1, sitable.Ordinary, []sitable.Table{{ID: "db1.t", Status: sitable.Active}})
+	seen := make(snapshotReader, 2)
+	chain := &plugin.PluginChain{
+		QueryPlugins: []plugin.QueryPlugin{&firstQuerySnapshot{snapshot: snapshot}, seen},
+	}
+	c := startFailoverRelay(t, owner.addr, nil, chain, nil)
+	c.mustHello("owner")
+	for _, id := range []string{"q1", "q2"} {
+		if _, exc, err := c.run(id, "SELECT 1"); err != nil || exc != nil {
+			t.Fatalf("%s: exception %v, err %v; want it answered", id, exc, err)
+		}
+	}
+	if first := <-seen; first != snapshot {
+		t.Fatalf("q1 carried %v, want the snapshot attached to it", first)
+	}
+	if second := <-seen; second != nil {
+		t.Fatalf("q2 carried version %d, the snapshot of q1; want none", second.Version())
 	}
 }
 

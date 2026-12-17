@@ -45,6 +45,7 @@ import (
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/rewriter"
 	"github.com/housegate/housegate/pkg/sitable"
+	"github.com/housegate/housegate/pkg/sitable/querysnapshot"
 )
 
 // Observer is the narrow metrics surface this plugin depends on.
@@ -88,9 +89,9 @@ type Plugin struct {
 
 	// TableState is the storage-integrity table-state port. Non-nil exactly
 	// when storage_integrity.enabled: OnQuery then takes one snapshot per
-	// query into QueryContext.TableSnapshot and the rewriter context, and
-	// OnException scrubs protocol-owned names with the scrubber of the
-	// session's last snapshot.
+	// query and attaches it to the query (querysnapshot.Attach) and to the
+	// rewriter context, and OnException scrubs protocol-owned names with the
+	// scrubber of the session's last snapshot.
 	TableState sitable.TableState
 
 	// rewriters caches one Rewriter per session id (int64). Lifetime
@@ -144,7 +145,7 @@ func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error {
 		// Spec 2026-09-24 H1: exactly one snapshot per query, taken here and
 		// read by every later stage.
 		tableSnap := p.TableState.Current()
-		qctx.TableSnapshot = tableSnap
+		querysnapshot.Attach(qctx, tableSnap)
 		ctx = rewriter.WithTableSnapshot(ctx, tableSnap)
 		if qctx.Session != nil {
 			p.snapshots.Store(qctx.Session.ID(), tableSnap)
