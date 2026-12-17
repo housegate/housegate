@@ -1,6 +1,5 @@
 build.go
 pkg/auth/statement_v3.go
-pkg/chproto/codec.go
 pkg/plugin/context.go
 pkg/plugins/forward/forward.go
 pkg/plugins/rewrite/rewriter.go
@@ -16,7 +15,6 @@ agent_quickstart_build_test.go
 build_inline_values_test.go
 build_test.go
 pkg/auth/statement_v3_vectors_test.go
-pkg/chproto/codec_test.go
 pkg/integration/chcolumntype_test.go
 pkg/integration/chdatetime64_range_test.go
 pkg/integration/chmaterializer_policy_test.go

@@ -446,9 +446,9 @@ const synthesizedMarkerAllowance uint64 = 4 << 10
 // 2026-09-23 D8): the rows come from an evaluated plan instead of the client.
 // The client sent a complete inline INSERT ... VALUES statement plus exactly
 // one empty Data marker, so the lane reads that marker, encodes the plan's
-// blocks into client Data packets at the upstream codec's negotiated revision,
-// and hands the shared forwarder a payload the strict hook signs before the
-// Query reaches upstream.
+// blocks with the plan's own encoder into client Data packets at the upstream
+// codec's negotiated revision, and hands the shared forwarder a payload the
+// strict hook signs before the Query reaches upstream.
 func (r *Relay) runSynthesizedInsert(ctx context.Context, qctx *plugin.QueryContext, compression proto.Compression) error {
 	_, logger := log.FromContext(ctx)
 	client := r.sess.Client()
@@ -474,6 +474,9 @@ func (r *Relay) runSynthesizedInsert(ctx context.Context, qctx *plugin.QueryCont
 	if len(plan.Blocks) == 0 || len(plan.SampleColumns) == 0 {
 		return rejectClose(fmt.Errorf("query %q: synthesized INSERT plan carries %d blocks and %d sample columns, want both non-empty",
 			q.ID, len(plan.Blocks), len(plan.SampleColumns)))
+	}
+	if plan.Encode == nil {
+		return rejectClose(fmt.Errorf("query %q: synthesized INSERT plan carries no packet encoder", q.ID))
 	}
 	if compression == proto.CompressionEnabled {
 		return rejectClose(fmt.Errorf("query %q: synthesized INSERT requires an uncompressed session", q.ID))
@@ -557,7 +560,7 @@ func (r *Relay) runSynthesizedInsert(ctx context.Context, qctx *plugin.QueryCont
 	packets := make([][]byte, 0, len(plan.Blocks))
 	var payloadBytes uint64
 	for i, cols := range plan.Blocks {
-		raw, err := up.EncodeClientDataPacket(cols)
+		raw, err := up.EncodeClientDataPacket(plan.Encode, cols)
 		if err != nil {
 			return rejectClose(fmt.Errorf("synthesized INSERT %q: encode block %d: %w", q.ID, i, err))
 		}

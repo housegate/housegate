@@ -1,6 +1,7 @@
 package sistatement
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/replay"
+	"github.com/housegate/housegate/pkg/replay/nativepayload"
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
@@ -133,6 +135,19 @@ func TestPlugin_InlineValuesInstallsSynthesizedPlan(t *testing.T) {
 	}
 	if len(plan.SampleColumns) != 3 || plan.SampleColumns[1].Name != "region" || plan.SampleColumns[1].Type != "String" {
 		t.Fatalf("sample columns = %+v", plan.SampleColumns)
+	}
+	// The plan carries the encoder Relay runs, and it is the native payload
+	// encoder: Relay refuses a plan without one.
+	if plan.Encode == nil {
+		t.Fatal("the plan carries no packet encoder")
+	}
+	for i, block := range plan.Blocks {
+		rev := qctx.Session.Upstream().Revision()
+		got, err := plan.Encode(rev, block)
+		want, wantErr := nativepayload.EncodeClientDataPacket(rev, block)
+		if err != nil || wantErr != nil || !bytes.Equal(got, want) {
+			t.Fatalf("block %d: plan encoder returned %x (err %v), nativepayload returns %x (err %v)", i, got, err, want, wantErr)
+		}
 	}
 	if ev.calls != 1 || ev.seen.Rows != "(1, 'eu', 1.5), (2, 'us', 2.5)" {
 		t.Fatalf("calls=%d rows=%q", ev.calls, ev.seen.Rows)
@@ -359,7 +374,7 @@ func TestPlugin_InlineValuesAdmissionBoundaries(t *testing.T) {
 			e.blocks = append(e.blocks, evaluatedBlock(2, "us", 2.5))
 		}, true, false},
 		{"aggregate bytes", func(p *Plugin, q *plugin.QueryContext, e *fakeEvaluator) {
-			data, _ := q.Session.Upstream().EncodeClientDataPacket(e.blocks[0])
+			data, _ := q.Session.Upstream().EncodeClientDataPacket(nativepayload.EncodeClientDataPacket, e.blocks[0])
 			p.maxPayload = uint64(len(data))
 			e.blocks = append(e.blocks, evaluatedBlock(2, "us", 2.5))
 		}, true, false},
