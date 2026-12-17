@@ -20,12 +20,12 @@
 //
 // Complex SQL (non-USE) flows unmodified through the rewriter's remote() path.
 //
-// With a TableState (spec 2026-10-14 §11), a database that this host serves
-// from its member's copy while the owner is quarantined or unreachable is
-// treated as local: a hello or USE of it stays on this host (a forwarded
+// With a LocalServing port (spec 2026-10-14 §11), a database that this host
+// serves from its member's copy while the owner is quarantined or unreachable
+// is treated as local: a hello or USE of it stays on this host (a forwarded
 // session returns home through rebindToLocal) and the session is marked. Once
-// the snapshot no longer serves that database, every other statement on the
-// marked session is refused with a retryable 733 asking the client to
+// the port no longer reports that database served, every other statement on
+// the marked session is refused with a retryable 733 asking the client to
 // reconnect, which routes it to the owner. A statement the copy does not
 // answer (a write, DDL, anything but a read, metadata or SET) pivots the
 // marked session to the owner first, so writes reach the owner whichever
@@ -36,7 +36,6 @@ package forward
 import (
 	"context"
 	"fmt"
-	"slices"
 	"sync"
 	"time"
 
@@ -50,7 +49,6 @@ import (
 	"github.com/housegate/housegate/pkg/peer"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/registry"
-	"github.com/housegate/housegate/pkg/sitable"
 	"github.com/housegate/housegate/pkg/sqlsurface"
 )
 
@@ -87,14 +85,15 @@ type Plugin struct {
 	// database).
 	PhysicalDatabase string
 
-	// TableState is the host's storage-integrity table state, the one rewrite
-	// and sitablestate read (spec 2026-10-14 §11). With it, a hello or USE of
-	// a database its current snapshot serves from a member's copy
-	// (sitable.ServedDatabases) stays on this host instead of pivoting to the
-	// owner, and a session kept local that way is refused with a retryable
-	// 733 once the database is no longer served. Peer-trusted sessions ignore
-	// it. Nil keeps the forward decision exactly as before replica reads.
-	TableState sitable.TableState
+	// LocalServing reports the databases this host serves from a member's
+	// copy (spec 2026-10-14 §11). With it, a hello or USE of a database it
+	// reports served stays on this host instead of pivoting to the owner, and
+	// a session kept local that way is refused with a retryable 733 once the
+	// database is no longer served. Peer-trusted sessions ignore it. Nil
+	// keeps the forward decision exactly as before replica reads. The
+	// storage-integrity wiring sets it to a view of the table state that
+	// rewrite and sitablestate read.
+	LocalServing LocalServing
 
 	// EndpointTLS is how a pivot dials the peer housegate the registry
 	// advertises (network_state.endpoint_tls). Nil dials plaintext, as
@@ -115,6 +114,16 @@ type Plugin struct {
 	// moves to until that USE succeeds (OnQuerySuccess commits it,
 	// OnQueryComplete and OnClose drop it). Keyed by chsession.Session.
 	pendingUse sync.Map
+}
+
+// LocalServing is the forward plugin's port to whatever knows which databases
+// of other indexers this host serves itself. The forward plugin owns the
+// interface; the storage-integrity table state implements it.
+type LocalServing interface {
+	// ServesLocally reports whether this host serves database from a
+	// member's copy right now. The plugin asks again for every decision, so
+	// the answer may change between two statements of one session.
+	ServesLocally(database string) bool
 }
 
 // pendingLogicalDatabase is a forwarded USE awaiting its outcome.
@@ -166,26 +175,23 @@ func (p *Plugin) OnHello(ctx context.Context, sess chsession.Session, hello *chp
 	return p.pivotToPeer(ctx, sess, hello, info.IndexerId)
 }
 
-// replicaServed reports whether the table state's current snapshot serves
-// database from a member's copy on this host. It is false without a table
-// state.
+// replicaServed reports whether LocalServing reports database served from a
+// member's copy on this host. It is false without a LocalServing port and for
+// the empty database name.
 func (p *Plugin) replicaServed(database string) bool {
-	if p.TableState == nil || database == "" {
-		return false
-	}
-	return slices.Contains(sitable.ServedDatabases(p.TableState.Current()), database)
+	return p.LocalServing != nil && database != "" && p.LocalServing.ServesLocally(database)
 }
 
 // replicaAware reports whether the replica rules apply to the session: a
-// table state is wired and the session is not peer-trusted (a session
+// LocalServing port is wired and the session is not peer-trusted (a session
 // forwarded from a peer was routed by its entry proxy).
 func (p *Plugin) replicaAware(st *chsession.SessionState) bool {
-	return p.TableState != nil && !st.PeerTrusted()
+	return p.LocalServing != nil && !st.PeerTrusted()
 }
 
 // refuseEndedReplicaServing refuses a statement on a session that OnHello or a
-// USE kept on this host for a replica-served database, once the current
-// snapshot no longer serves that database. 733 is retryable; reconnecting
+// USE kept on this host for a replica-served database, once LocalServing no
+// longer reports that database served. 733 is retryable; reconnecting
 // routes the client to the owner.
 func (p *Plugin) refuseEndedReplicaServing(sess chsession.Session) error {
 	if sess == nil {
@@ -368,9 +374,9 @@ func defaultLocalRebind(ctx context.Context, sess chsession.Session, up *chproto
 // pivots the session via pivotToPeer. Anything other than a bare USE
 // (USE … SETTINGS …, multi-statement, etc.) is a no-op — the rewriter's
 // maybeUpdateLogicalDatabase callback handles complex forms. With a
-// TableState, a USE of a replica-served database stays local and marks the
-// session, a statement a copy does not answer on a marked session pivots it
-// to the owner (writeThroughOwner), and any other statement on a marked
+// LocalServing port, a USE of a replica-served database stays local and marks
+// the session, a statement a copy does not answer on a marked session pivots
+// it to the owner (writeThroughOwner), and any other statement on a marked
 // session whose database is no longer served is refused (spec 2026-10-14 §11).
 func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error {
 	newDB, ok := matchUse(qctx.OriginalSQL)

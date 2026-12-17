@@ -2613,9 +2613,10 @@ func TestBuildServer_StorageIntegrityPeerGuardWiring(t *testing.T) {
 }
 
 // TestBuildServer_ForwardTableStateFollowsStorageIntegrity is spec 2026-10-14
-// §11 (Plan S3-C4 Task 43): forward.Plugin gets the host's table state, the
-// one rewrite and sitablestate read, exactly when storage integrity is
-// enabled, so a server without it routes as before replica reads.
+// §11 (Plan S3-C4 Task 43): forward.Plugin gets a LocalServing port over the
+// host's table state, the one rewrite and sitablestate read, exactly when
+// storage integrity is enabled, so a server without it routes as before
+// replica reads.
 func TestBuildServer_ForwardTableStateFollowsStorageIntegrity(t *testing.T) {
 	forwardOf := func(t *testing.T, bs *builtServer) *forward.Plugin {
 		t.Helper()
@@ -2632,8 +2633,8 @@ func TestBuildServer_ForwardTableStateFollowsStorageIntegrity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build without SI: %v", err)
 	}
-	if fwd := forwardOf(t, plain); fwd.TableState != nil {
-		t.Fatalf("forward.TableState = %v without storage integrity, want nil", fwd.TableState)
+	if fwd := forwardOf(t, plain); fwd.LocalServing != nil {
+		t.Fatalf("forward.LocalServing = %v without storage integrity, want nil", fwd.LocalServing)
 	}
 	plain.teardown()
 
@@ -2646,7 +2647,11 @@ func TestBuildServer_ForwardTableStateFollowsStorageIntegrity(t *testing.T) {
 		t.Fatalf("build with SI: %v", err)
 	}
 	defer withSI.teardown()
-	if fwd := forwardOf(t, withSI); fwd.TableState != sitable.TableState(state) {
-		t.Fatalf("forward.TableState = %v, want the injected table state", fwd.TableState)
+	fwd := forwardOf(t, withSI)
+	if fwd.LocalServing != forward.LocalServing(sitable.Serving{State: state}) {
+		t.Fatalf("forward.LocalServing = %v, want sitable.Serving over the injected table state", fwd.LocalServing)
+	}
+	if !fwd.LocalServing.ServesLocally("rrdb") || fwd.LocalServing.ServesLocally("other") {
+		t.Fatal("forward.LocalServing must serve exactly the databases of the injected state's Replica tables")
 	}
 }

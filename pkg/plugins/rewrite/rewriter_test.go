@@ -18,6 +18,7 @@ import (
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/rewriter"
 	"github.com/housegate/housegate/pkg/sitable"
+	"github.com/housegate/housegate/pkg/sitable/querysnapshot"
 )
 
 func TestPlugin_RunOnForward_False(t *testing.T) {
@@ -479,11 +480,12 @@ func TestOnQuery_TakesOneSnapshotIntoContextAndQueryContext(t *testing.T) {
 	if err := p.OnQuery(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}
-	if qctx.TableSnapshot == nil || qctx.TableSnapshot.Version() != 1 {
-		t.Fatalf("QueryContext.TableSnapshot = %v, want version 1", qctx.TableSnapshot)
+	querySnap := querysnapshot.From(qctx)
+	if querySnap == nil || querySnap.Version() != 1 {
+		t.Fatalf("the query's table snapshot = %v, want version 1", querySnap)
 	}
 	ctxSnap, ok := rewriter.TableSnapshotFromContext(rw.lastCtx)
-	if !ok || ctxSnap != qctx.TableSnapshot {
+	if !ok || ctxSnap != querySnap {
 		t.Fatal("the rewriter must receive the same snapshot the query context carries")
 	}
 }
@@ -495,7 +497,7 @@ func TestOnQuery_DisabledTakesNoSnapshot(t *testing.T) {
 	if err := p.OnQuery(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}
-	if qctx.TableSnapshot != nil {
+	if querysnapshot.From(qctx) != nil {
 		t.Fatal("a disabled deployment must not take a snapshot")
 	}
 	if _, ok := rewriter.TableSnapshotFromContext(rw.lastCtx); ok {

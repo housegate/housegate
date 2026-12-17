@@ -157,6 +157,7 @@ go_test(
         "//pkg/rewriter",
         "//pkg/siauth",
         "//pkg/sitable",
+        "//pkg/sitable/querysnapshot",
         "//pkg/sqlmeta",
         "//pkg/storageintegrity",
         "@com_github_clickhouse_ch_go//proto",

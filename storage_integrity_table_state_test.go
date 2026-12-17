@@ -20,6 +20,7 @@ import (
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/rewriter"
 	"github.com/housegate/housegate/pkg/sitable"
+	"github.com/housegate/housegate/pkg/sitable/querysnapshot"
 	"github.com/housegate/housegate/pkg/sqlmeta"
 )
 
@@ -467,9 +468,10 @@ func TestBuildWiresReplicaReadsIntoSitablestate(t *testing.T) {
 			snap := state.Current()
 			qctx := &plugin.QueryContext{
 				Session: sess, OriginalSQL: "SELECT * FROM db2.a", Query: &chproto.Query{Body: "SELECT * FROM db2.a"},
-				StatementType: sqlmeta.StatementTypeSelect, TableSnapshot: snap,
+				StatementType:  sqlmeta.StatementTypeSelect,
 				AccessedTables: []sqlmeta.AccessedTable{{OriginalDatabase: "db2", OriginalTable: "a", LogicalDatabase: "db2"}},
 			}
+			querysnapshot.Attach(qctx, snap)
 			if err := gate.OnQuery(context.Background(), qctx); err != nil || reads.InFlight("db2") != 1 {
 				t.Fatalf("OnQuery = %v, db2 in flight %d; want an allowed, counted read", err, reads.InFlight("db2"))
 			}

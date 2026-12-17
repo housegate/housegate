@@ -1009,7 +1009,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 	if siOptions.Enabled {
 		// Spec 2026-10-14 §11: a hello or USE of a database this host serves
 		// from its member's copy stays local.
-		forwardPlug.TableState = siState
+		forwardPlug.LocalServing = sitable.Serving{State: siState}
 	}
 	queryPlugins = append(queryPlugins, forwardPlug)
 	// A forwarded USE moves the session's logical database only once it

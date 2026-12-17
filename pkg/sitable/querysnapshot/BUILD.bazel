@@ -1,0 +1,22 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "querysnapshot",
+    srcs = ["querysnapshot.go"],
+    importpath = "github.com/housegate/housegate/pkg/sitable/querysnapshot",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pkg/plugin",
+        "//pkg/sitable",
+    ],
+)
+
+go_test(
+    name = "querysnapshot_test",
+    srcs = ["querysnapshot_test.go"],
+    embed = [":querysnapshot"],
+    deps = [
+        "//pkg/plugin",
+        "//pkg/sitable",
+    ],
+)

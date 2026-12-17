@@ -27,6 +27,7 @@ import (
 	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/sitable"
+	"github.com/housegate/housegate/pkg/sitable/querysnapshot"
 	"github.com/housegate/housegate/pkg/sqlmeta"
 )
 
@@ -113,7 +114,8 @@ func (p *Plugin) OnQuery(_ context.Context, qctx *plugin.QueryContext) error {
 	if qctx == nil || qctx.Session == nil {
 		return nil
 	}
-	if qctx.TableSnapshot == nil {
+	tableSnap := querysnapshot.From(qctx)
+	if tableSnap == nil {
 		return &chproto.ClientError{Code: CodeNonRetryable, Message: "storage_integrity: table state is unavailable for this query"}
 	}
 	state := qctx.Session.State().Snapshot()
@@ -125,7 +127,7 @@ func (p *Plugin) OnQuery(_ context.Context, qctx *plugin.QueryContext) error {
 	var worstErr error
 	var served []servedAccess
 	for _, a := range accessesOf(qctx, sessionDB) {
-		t := qctx.TableSnapshot.Lookup(a.database, a.table)
+		t := tableSnap.Lookup(a.database, a.table)
 		sev, err := decide(t, a.class)
 		if sev > worst {
 			worst, worstErr = sev, err
