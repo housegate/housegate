@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/housegate/housegate/pkg/sqlsurface"
 )
 
 func TestInsertPayloadEncodingAcceptsStreamingPayloadFormats(t *testing.T) {
@@ -133,7 +135,7 @@ func TestParseInsertTargetRefusesCommentsClickHouseLexesDifferently(t *testing.T
 	} {
 		var err error
 		if strings.HasPrefix(tc.sql, "USE") {
-			_, _, err = ParseUseDatabaseStrict(tc.sql)
+			_, _, err = sqlsurface.ParseUseDatabaseStrict(tc.sql)
 		} else {
 			_, err = ParseInsertTarget(tc.sql)
 		}
@@ -193,22 +195,6 @@ func TestInlineInsertSettingKeysSkipsCommentsAndPreservesKeys(t *testing.T) {
 	}
 }
 
-func TestParseUseDatabaseHandlesCommentsAndEscapedQuotes(t *testing.T) {
-	for _, tc := range []struct{ sql, want string }{
-		{"USE /* comment */ `shop-2`;", "shop-2"},
-		{" use -- line\n `shop``prod` ", "shop`prod"},
-		{"USE \"shop.prod\";", "shop.prod"},
-	} {
-		got, ok := ParseUseDatabase(tc.sql)
-		if !ok || got != tc.want {
-			t.Fatalf("%q: got %q/%v, want %q/true", tc.sql, got, ok, tc.want)
-		}
-	}
-	if _, ok := ParseUseDatabase("USE shop SETTINGS x=1"); ok {
-		t.Fatal("USE with trailing clause must not match")
-	}
-}
-
 func TestStructuredSQLParserRejectsBackslashEscapedIdentifiers(t *testing.T) {
 	for _, sql := range []string{
 		"INSERT INTO `foo\\nbar` FORMAT Native",
@@ -226,16 +212,16 @@ func TestStructuredSQLParserRejectsBackslashEscapedIdentifiers(t *testing.T) {
 	if _, _, err := InsertColumnList("INSERT INTO db.t (`foo\\nbar`) FORMAT Native"); !errors.Is(err, ErrBackslashEscapedIdentifier) {
 		t.Fatalf("InsertColumnList backslash escape = %v, want ErrBackslashEscapedIdentifier", err)
 	}
-	if _, ok := ParseUseDatabase("USE `foo\\nbar`"); ok {
+	if _, ok := sqlsurface.ParseUseDatabase("USE `foo\\nbar`"); ok {
 		t.Fatal("ParseUseDatabase accepted a backslash-escaped identifier")
 	}
-	if _, ok, err := ParseUseDatabaseStrict("USE `foo\\nbar`"); ok || !errors.Is(err, ErrBackslashEscapedIdentifier) {
+	if _, ok, err := sqlsurface.ParseUseDatabaseStrict("USE `foo\\nbar`"); ok || !errors.Is(err, ErrBackslashEscapedIdentifier) {
 		t.Fatalf("ParseUseDatabaseStrict = %v/%v, want ErrBackslashEscapedIdentifier", ok, err)
 	}
 }
 
 func TestResolveInsertTargetPreservesExactQuotedSessionDatabase(t *testing.T) {
-	db, ok := ParseUseDatabase("USE ` shop `")
+	db, ok := sqlsurface.ParseUseDatabase("USE ` shop `")
 	if !ok || db != " shop " {
 		t.Fatalf("ParseUseDatabase = %q/%v, want exact quoted whitespace", db, ok)
 	}

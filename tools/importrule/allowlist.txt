@@ -3,9 +3,7 @@ pkg/auth/statement_v3.go
 pkg/chproto/codec.go
 pkg/plugin/context.go
 pkg/plugins/forward/forward.go
-pkg/plugins/forward/use_regex.go
 pkg/plugins/rewrite/rewriter.go
-pkg/proxy/relay_replica_failover.go
 pkg/rewriter/storage_integrity.go
 proxy.go
 storage_integrity_backpressure.go

@@ -1,29 +1,30 @@
 package storageintegrity
 
 import (
-	"strings"
+	"errors"
 	"testing"
+
+	"github.com/housegate/housegate/pkg/sqlsurface"
 )
 
-func TestLeadingKeywords(t *testing.T) {
-	for sql, want := range map[string]string{
-		"SET max_threads = 1":                    "SET,MAX_THREADS",
-		"  -- c\n/* x */ create temporary table": "CREATE,TEMPORARY",
-		"START TRANSACTION":                      "START,TRANSACTION",
-		"begin":                                  "BEGIN",
-		"(SELECT 1)":                             "",
+// The lexer's sentinel errors are declared in pkg/sqlsurface; this package
+// keeps its exported names as the same values, so errors.Is answers the same
+// for callers that match on either name.
+func TestScannerErrors_KeepIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		si   error
+		core error
+	}{
+		{"ErrBackslashEscapedIdentifier", ErrBackslashEscapedIdentifier, sqlsurface.ErrBackslashEscapedIdentifier},
+		{"ErrNestedBlockComment", ErrNestedBlockComment, sqlsurface.ErrNestedBlockComment},
+		{"ErrBareHash", ErrBareHash, sqlsurface.ErrScannerBareHash},
 	} {
-		got, err := LeadingKeywords(sql, 2)
-		if err != nil || strings.Join(got, ",") != want {
-			t.Errorf("LeadingKeywords(%q) = %v, %v; want %q", sql, got, err, want)
+		if !errors.Is(tc.si, tc.core) || !errors.Is(tc.core, tc.si) {
+			t.Errorf("%s: storageintegrity value %v is not the sqlsurface value %v", tc.name, tc.si, tc.core)
 		}
 	}
-}
-
-func TestLeadingKeywordsLexerErrors(t *testing.T) {
-	for _, sql := range []string{"/* unterminated", "#bare hash", "/* /* nested */ */ SET x = 1"} {
-		if got, err := LeadingKeywords(sql, 2); err == nil {
-			t.Errorf("LeadingKeywords(%q) = %v, nil; want the lexer error", sql, got)
-		}
+	if errors.Is(ErrBareHash, sqlsurface.ErrBareHash) {
+		t.Error("ErrBareHash must stay distinct from sqlsurface.ErrBareHash, the error of sqlsurface.Scan")
 	}
 }

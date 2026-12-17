@@ -51,7 +51,7 @@ import (
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/sitable"
-	sicore "github.com/housegate/housegate/pkg/storageintegrity"
+	"github.com/housegate/housegate/pkg/sqlsurface"
 )
 
 // Plugin pivots a session to a peer's internal-port at handshake time when
@@ -225,7 +225,7 @@ func (p *Plugin) replicaServedSessionDatabase(sess chsession.Session) string {
 // (SHOW, DESCRIBE, DESC, EXISTS, EXPLAIN) or SET. Anything else, an
 // unreadable statement included, belongs to the owner.
 func copyAnswers(sql string) bool {
-	words, err := sicore.LeadingKeywords(sql, 1)
+	words, err := sqlsurface.LeadingKeywords(sql, 1)
 	if err != nil || len(words) == 0 {
 		return false
 	}
@@ -233,7 +233,7 @@ func copyAnswers(sql string) bool {
 	case "SELECT", "SHOW", "DESCRIBE", "DESC", "EXISTS", "EXPLAIN", "SET":
 		return true
 	case "WITH":
-		return sicore.WithListLeadsASelect(sql)
+		return sqlsurface.WithListLeadsASelect(sql)
 	}
 	return false
 }

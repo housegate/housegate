@@ -1,8 +1,12 @@
 // Package sqlsurface splits ClickHouse SQL into the lexical views the
 // proxy-side guards reason on (Spec N D1): the executable text with string
 // and heredoc contents blanked, the same text with those contents kept, and a
-// token stream without whitespace or comments. It never parses or rewrites
+// token stream without whitespace or comments. Scan never parses or rewrites
 // SQL, and every span it cannot model with certainty is an error.
+//
+// leading.go holds a second, smaller lexer, Scanner, and the readers built on
+// it: a statement's leading keywords and a standalone USE. It also holds
+// WithListLeadsASelect, which reads the token stream of ScanWith instead.
 package sqlsurface
 
 import (

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/housegate/housegate/pkg/sqlsurface"
 )
 
 // InlineValuesErrorPrefix starts every named refusal of the signed inline
@@ -69,14 +71,14 @@ func ParseInlineValuesInsert(sql string) (InlineValuesInsert, error) {
 // only after leading SETTINGS to preserve non-inline FORMAT/SELECT/WITH
 // fallthrough before applying the inline-only SETTINGS rejection.
 func parseInlineValuesPrefix(sql string, pos int) ([]string, int, error) {
-	s := storageScanner{sql: sql, pos: pos}
-	if err := s.skip(); err != nil {
+	s := sqlsurface.Scanner{SQL: sql, Pos: pos}
+	if err := s.Skip(); err != nil {
 		return nil, 0, fmt.Errorf("%s%w", InlineValuesErrorPrefix, err)
 	}
 	var cols []string
-	if s.take('(') {
+	if s.Take('(') {
 		for {
-			name, _, ok, err := s.identifier()
+			name, _, ok, err := s.Identifier()
 			if err != nil {
 				return nil, 0, fmt.Errorf("%s%w", InlineValuesErrorPrefix, err)
 			}
@@ -84,13 +86,13 @@ func parseInlineValuesPrefix(sql string, pos int) ([]string, int, error) {
 				return nil, 0, fmt.Errorf("%sempty column name in INSERT column list", InlineValuesErrorPrefix)
 			}
 			cols = append(cols, name)
-			if err := s.skip(); err != nil {
+			if err := s.Skip(); err != nil {
 				return nil, 0, fmt.Errorf("%s%w", InlineValuesErrorPrefix, err)
 			}
 			switch {
-			case s.take(','):
+			case s.Take(','):
 				continue
-			case s.take(')'):
+			case s.Take(')'):
 				goto source
 			default:
 				return nil, 0, fmt.Errorf("%sexpected ',' or ')' in INSERT column list", InlineValuesErrorPrefix)
@@ -99,40 +101,40 @@ func parseInlineValuesPrefix(sql string, pos int) ([]string, int, error) {
 	}
 
 source:
-	if err := s.skip(); err != nil {
+	if err := s.Skip(); err != nil {
 		return nil, 0, fmt.Errorf("%s%w", InlineValuesErrorPrefix, err)
 	}
-	if s.pos >= len(sql) {
+	if s.Pos >= len(sql) {
 		return nil, 0, ErrNotInlineValues
 	}
-	if sql[s.pos] == ';' {
-		return nil, 0, inlinePrefixErr("multi-statement input is not supported; ';' appears before VALUES", s.pos)
+	if sql[s.Pos] == ';' {
+		return nil, 0, inlinePrefixErr("multi-statement input is not supported; ';' appears before VALUES", s.Pos)
 	}
-	word, ok, err := s.bareWord()
+	word, ok, err := s.BareWord()
 	if err != nil {
 		return nil, 0, fmt.Errorf("%s%w", InlineValuesErrorPrefix, err)
 	}
 	if !ok {
-		return nil, 0, inlinePrefixErr(fmt.Sprintf("token %q is not accepted between the INSERT target and VALUES", string(sql[s.pos])), s.pos)
+		return nil, 0, inlinePrefixErr(fmt.Sprintf("token %q is not accepted between the INSERT target and VALUES", string(sql[s.Pos])), s.Pos)
 	}
 	if strings.EqualFold(word, "VALUES") {
-		return cols, s.pos, nil
+		return cols, s.Pos, nil
 	}
 	if strings.EqualFold(word, "FORMAT") && InsertFormatHasInlineData(sql) {
 		// `FORMAT Values <rows>` means the same as `VALUES <rows>`; it is how
 		// rewriter-grpc's materialization re-renders an inline VALUES
 		// statement. Other formats with inline data are not supported.
-		if err := s.skip(); err != nil {
+		if err := s.Skip(); err != nil {
 			return nil, 0, fmt.Errorf("%s%w", InlineValuesErrorPrefix, err)
 		}
-		format, ok, err := s.bareWord()
+		format, ok, err := s.BareWord()
 		if err != nil {
 			return nil, 0, fmt.Errorf("%s%w", InlineValuesErrorPrefix, err)
 		}
 		if ok && strings.EqualFold(format, "Values") {
-			return cols, s.pos, nil
+			return cols, s.Pos, nil
 		}
-		return nil, 0, inlinePrefixErr(fmt.Sprintf("inline data after FORMAT %s is not supported; only FORMAT Values may carry rows in the query text", format), s.pos-len(format))
+		return nil, 0, inlinePrefixErr(fmt.Sprintf("inline data after FORMAT %s is not supported; only FORMAT Values may carry rows in the query text", format), s.Pos-len(format))
 	}
 	if isInsertPayloadSourceKeyword(word) {
 		return nil, 0, ErrNotInlineValues
@@ -148,7 +150,7 @@ source:
 			}
 		}
 	}
-	return nil, 0, inlinePrefixErr(fmt.Sprintf("token %q is not accepted between the INSERT target and VALUES", word), s.pos-len(word))
+	return nil, 0, inlinePrefixErr(fmt.Sprintf("token %q is not accepted between the INSERT target and VALUES", word), s.Pos-len(word))
 }
 
 func rejectInlineValuesSettings(sql string) error {
@@ -276,7 +278,7 @@ func ValuesClosure(rows string) error {
 	tupleHasValue := false
 	for i := 0; i < len(rows); {
 		c := rows[i]
-		if isStorageSpace(c) {
+		if sqlsurface.IsScannerSpace(c) {
 			i++
 			continue
 		}
@@ -332,9 +334,9 @@ func ValuesClosure(rows string) error {
 			}
 			tupleHasValue = true
 			i = next
-		case isStorageIdentStart(c):
+		case sqlsurface.IsIdentifierStartByte(c):
 			start := i
-			for i++; i < len(rows) && isStorageIdentPart(rows[i]); i++ {
+			for i++; i < len(rows) && sqlsurface.IsIdentifierByte(rows[i]); i++ {
 			}
 			word := rows[start:i]
 			lower := strings.ToLower(word)
@@ -443,7 +445,7 @@ func scanClosureNumber(rows string, start int) (int, error) {
 		}
 		for ; i < len(rows) && isClosureHex(rows[i]); i++ {
 		}
-		if i < len(rows) && (isStorageIdentPart(rows[i]) || rows[i] == '.') {
+		if i < len(rows) && (sqlsurface.IsIdentifierByte(rows[i]) || rows[i] == '.') {
 			return 0, closureErr("numeric literal is not delimited", i)
 		}
 		if len(strings.TrimLeft(rows[start+2:i], "0")) > 16 {
@@ -468,7 +470,7 @@ func scanClosureNumber(rows string, start int) (int, error) {
 		}
 		i = scanClosureDigits(rows, i)
 	}
-	if i < len(rows) && (isStorageIdentPart(rows[i]) || rows[i] == '.') {
+	if i < len(rows) && (sqlsurface.IsIdentifierByte(rows[i]) || rows[i] == '.') {
 		return 0, closureErr("numeric literal is not delimited", i)
 	}
 	if i == integerEnd && exceedsUInt64(rows[start:i]) {
