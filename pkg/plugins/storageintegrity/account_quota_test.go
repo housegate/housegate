@@ -14,6 +14,7 @@ import (
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/sinetwork"
 	"github.com/housegate/housegate/pkg/sqlmeta"
+	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
 
 type quotaClock struct{ t time.Time }
@@ -239,7 +240,7 @@ func TestAccountQuota_RefillDoesNotReplaceHeldCapacity(t *testing.T) {
 func int64Seconds(d time.Duration) uint64 { return uint64(d / time.Second) }
 
 func TestAccountQuotaExceededMessage(t *testing.T) {
-	got := chproto.AccountQuotaExceededMessage(azSigner, "bytes", 1500*time.Millisecond)
+	got := sicore.AccountQuotaExceededMessage(azSigner, "bytes", 1500*time.Millisecond)
 	want := "storage_integrity: account " + azSigner + " exceeded its write quota (bytes); retry in 2s (retryable)"
 	if got != want {
 		t.Fatalf("message = %q, want %q", got, want)

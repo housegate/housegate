@@ -10,6 +10,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/housegate/housegate/pkg/chproto"
+	sicore "github.com/housegate/housegate/pkg/storageintegrity"
 )
 
 // AccountQuotaMode selects what the per-account write quota does with a
@@ -266,7 +267,7 @@ func secondsUntil(deficit, rate float64) time.Duration {
 func (r *QuotaRefusal) clientError() error {
 	return &chproto.ClientError{
 		Code:       chproto.CodeQuotaExceeded,
-		Message:    chproto.AccountQuotaExceededMessage(r.Account, r.Dimension, r.RetryAfter),
+		Message:    sicore.AccountQuotaExceededMessage(r.Account, r.Dimension, r.RetryAfter),
 		SeqUnspent: true,
 	}
 }

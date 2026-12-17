@@ -11,6 +11,7 @@ import (
 	"github.com/housegate/housegate/pkg/log"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/registry"
+	"github.com/housegate/housegate/pkg/storageintegrity"
 )
 
 // Replica failover reasons, the reason label of
@@ -97,7 +98,7 @@ func (f *ReplicaFailover) replicaProxy(ctx context.Context, id uint64) (registry
 }
 
 // Reason classifies a failure. At FailoverAtRead only an Exception that
-// chproto.IsIndexerQuarantinedReadMessage matches fails over
+// storageintegrity.IsIndexerQuarantinedReadMessage matches fails over
 // (owner_quarantined); every other Exception of a read reaches the client
 // unchanged. In either phase a failure without an Exception (dial, EOF,
 // reset, read error) is owner_unreachable, and so is any Exception at
@@ -108,7 +109,7 @@ func (f *ReplicaFailover) Reason(phase plugin.FailoverPhase, cause error, exc *c
 		return FailoverReasonOwnerUnreachable, true
 	case exc != nil && phase == plugin.FailoverAtHello:
 		return FailoverReasonOwnerUnreachable, true
-	case exc != nil && phase == plugin.FailoverAtRead && chproto.IsIndexerQuarantinedReadMessage(exc.Message):
+	case exc != nil && phase == plugin.FailoverAtRead && storageintegrity.IsIndexerQuarantinedReadMessage(exc.Message):
 		return FailoverReasonOwnerQuarantined, true
 	}
 	return "", false

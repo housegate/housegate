@@ -174,7 +174,7 @@ func runQueryThroughRelay(t *testing.T, ctx context.Context, chain *plugin.Plugi
 	if err := sess.BindUpstream(context.Background(), up); err != nil {
 		t.Fatalf("BindUpstream: %v", err)
 	}
-	r := &Relay{sess: sess, hooks: chain}
+	r := withIngressRefusalHooks(&Relay{sess: sess, hooks: chain})
 	loopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	loopDone := make(chan error, 1)

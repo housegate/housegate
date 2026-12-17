@@ -198,7 +198,7 @@ func newSynthesizedHarness(t *testing.T, hooks plugin.Hooks, rev int, chunked, t
 	if err := sess.BindUpstream(context.Background(), up); err != nil {
 		t.Fatalf("BindUpstream: %v", err)
 	}
-	r := &Relay{sess: sess, hooks: hooks}
+	r := withIngressRefusalHooks(&Relay{sess: sess, hooks: hooks})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	h := &deferredHarness{clientProxy: clientProxy, proxyClient: proxyClient, upstreamProxy: upstreamProxy, proxyUpstream: proxyUpstream, relay: r, loopErr: make(chan error, 2), cancel: cancel}
 	go func() { h.loopErr <- r.clientToUpstream(ctx) }()
@@ -1066,7 +1066,7 @@ func newSynthesizedBarrierHarness(t *testing.T, hooks plugin.Hooks, wrap func(ne
 	if err := sess.BindUpstream(context.Background(), up); err != nil {
 		t.Fatal(err)
 	}
-	relay := NewRelay(sess, hooks, obs, nil)
+	relay := withIngressRefusalHooks(NewRelay(sess, hooks, obs, nil))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	h := &deferredHarness{clientProxy: client, proxyClient: proxyClient, upstreamProxy: upstream, proxyUpstream: proxyUpstream, relay: relay, loopErr: make(chan error, 2), cancel: cancel}
 	go func() { h.loopErr <- relay.clientToUpstream(ctx) }()

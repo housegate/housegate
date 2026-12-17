@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/housegate/housegate/pkg/auth"
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/plugin"
@@ -89,7 +90,7 @@ func TestRelayAdmitsNoQueryWhileThePreviousTerminalHooksRun(t *testing.T) {
 	}
 	answer := make(chan *chproto.Exception, 1)
 	go func() {
-		c.sendQuery("q2", "SELECT 2")
+		c.sendQuery("q2", "SELECT 2", chproto.Setting{Key: auth.StatementTokenSettingKey, Value: "'tok'", Custom: true})
 		_, exc, _ := c.answer()
 		answer <- exc
 	}()
@@ -101,6 +102,9 @@ func TestRelayAdmitsNoQueryWhileThePreviousTerminalHooksRun(t *testing.T) {
 		close(hooks.release)
 		if exc == nil || !strings.Contains(exc.Message, `client sent query "q2" before upstream completed query "q1"`) {
 			t.Fatalf("q2 answered %v, want the rejection of a query sent before q1's terminal", exc)
+		}
+		if !chproto.HasSeqUnspentSuffix(exc.Message) {
+			t.Fatalf("q2 is signed and never reached OnQuery, but its refusal %q lacks the unspent marker", exc.Message)
 		}
 	case <-time.After(10 * time.Second):
 		close(hooks.release)

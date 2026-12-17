@@ -18,6 +18,7 @@ import (
 	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/plugins/sistatement"
+	"github.com/housegate/housegate/pkg/storageintegrity"
 )
 
 // The replica-failover tests (spec 2026-10-14 §11, Plan S3-C4 K46) run the
@@ -29,7 +30,7 @@ const failoverDB = "db2"
 
 // quarantinedRead is the refusal a quarantined owner's host answers for a
 // read of its table.
-var quarantinedRead = chproto.TableRefusedMessage(failoverDB+".t", "indexer_quarantined", "storage-integrity indexer 2 is quarantined")
+var quarantinedRead = storageintegrity.TableRefusedMessage(failoverDB+".t", "indexer_quarantined", "storage-integrity indexer 2 is quarantined")
 
 // fakeUpstream is a ClickHouse-like server on a loopback port; serve runs
 // once per accepted connection.
@@ -204,7 +205,7 @@ func (f *fakeFailover) Reason(phase FailoverPhase, cause error, exc *chproto.Exc
 	switch {
 	case exc == nil && cause != nil, exc != nil && phase == FailoverAtHello:
 		return "owner_unreachable", true
-	case exc != nil && phase == FailoverAtRead && chproto.IsIndexerQuarantinedReadMessage(exc.Message):
+	case exc != nil && phase == FailoverAtRead && storageintegrity.IsIndexerQuarantinedReadMessage(exc.Message):
 		return "owner_quarantined", true
 	}
 	return "", false
@@ -247,7 +248,7 @@ func startFailoverRelay(t *testing.T, owner string, f UpstreamFailover, hooks pl
 		}
 		return chproto.NewCodec(conn, chproto.DirToUpstream), nil
 	}
-	r := NewRelay(chsession.New(1, relayEnd), hooks, obs, dial)
+	r := withIngressRefusalHooks(NewRelay(chsession.New(1, relayEnd), hooks, obs, dial))
 	r.failover = f
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel)

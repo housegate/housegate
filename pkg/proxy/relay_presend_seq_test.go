@@ -28,6 +28,7 @@ import (
 	"github.com/housegate/housegate/pkg/replay/payloadexec"
 	"github.com/housegate/housegate/pkg/siauth"
 	"github.com/housegate/housegate/pkg/sinetwork"
+	"github.com/housegate/housegate/pkg/storageintegrity"
 )
 
 // Spec 2026-10-09 §6.5: a client_seq reserved by the real sistatement plugin
@@ -41,6 +42,15 @@ const (
 	presendDeferred  = "INSERT INTO shop.orders FORMAT Native"
 	presendInline    = "INSERT INTO shop.orders (id, region, amount) VALUES (1, 'eu', 1.5)"
 )
+
+// withIngressRefusalHooks gives r the refusal hooks the standalone build sets on
+// every proxy.Server. The relay tests of this package whose outcome depends on
+// either hook use them.
+func withIngressRefusalHooks(r *Relay) *Relay {
+	r.keepsSessionHook = storageintegrity.KeepsSessionOnIngressRefusal
+	r.markRefusalHook = storageintegrity.MarkUnspentIfSigned
+	return r
+}
 
 func presendSchema() payloadexec.TableSchema {
 	return payloadexec.TableSchema{
@@ -264,7 +274,7 @@ func newPresendHarness(t *testing.T, hooks plugin.Hooks, site *presendSiteHook) 
 	}
 	site.sess = &presendSession{Session: inner}
 	site.upstream = upstreamProxy
-	r := &Relay{sess: site.sess, hooks: hooks}
+	r := withIngressRefusalHooks(&Relay{sess: site.sess, hooks: hooks})
 	site.relay.Store(r)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	h := &deferredHarness{clientProxy: clientProxy, proxyClient: proxyClient, upstreamProxy: upstreamProxy, proxyUpstream: proxyUpstream, relay: r, loopErr: make(chan error, 2), cancel: cancel}
@@ -519,7 +529,7 @@ func TestRelay_DeferredInsertAfterAgentPrepareIsAnOwnershipConflict(t *testing.T
 	if err := sess.BindUpstream(context.Background(), up); err != nil {
 		t.Fatalf("BindUpstream: %v", err)
 	}
-	r := NewRelay(sess, hooks, nil, nil)
+	r := withIngressRefusalHooks(NewRelay(sess, hooks, nil, nil))
 	client := chproto.NewCodec(clientPeer, chproto.DirToUpstream)
 	client.SetRevision(rev)
 	run := make(chan error, 1)

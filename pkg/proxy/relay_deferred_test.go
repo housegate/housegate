@@ -240,7 +240,7 @@ func newDeferredHarness(t *testing.T, hooks plugin.Hooks) *deferredHarness {
 	if err := sess.BindUpstream(context.Background(), up); err != nil {
 		t.Fatalf("BindUpstream: %v", err)
 	}
-	r := &Relay{sess: sess, hooks: hooks}
+	r := withIngressRefusalHooks(&Relay{sess: sess, hooks: hooks})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	h := &deferredHarness{clientProxy: clientProxy, proxyClient: proxyClient, upstreamProxy: upstreamProxy, proxyUpstream: proxyUpstream, relay: r, loopErr: make(chan error, 2), cancel: cancel}
 	go func() { h.loopErr <- r.clientToUpstream(ctx) }()
@@ -265,7 +265,7 @@ func newDeferredWriteFailHarness(t *testing.T, hooks plugin.Hooks) (*deferredHar
 	if err := sess.BindUpstream(context.Background(), up); err != nil {
 		t.Fatalf("BindUpstream: %v", err)
 	}
-	r := &Relay{sess: sess, hooks: hooks}
+	r := withIngressRefusalHooks(&Relay{sess: sess, hooks: hooks})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	h := &deferredHarness{clientProxy: clientProxy, proxyClient: proxyClient, upstreamProxy: upstreamProxy, proxyUpstream: proxyUpstream, relay: r, loopErr: make(chan error, 2), cancel: cancel}
 	go func() { h.loopErr <- r.clientToUpstream(ctx) }()
@@ -294,7 +294,7 @@ func newDeferredWriteBlockHarness(t *testing.T, hooks plugin.Hooks) (*deferredHa
 	if err := sess.BindUpstream(context.Background(), up); err != nil {
 		t.Fatalf("BindUpstream: %v", err)
 	}
-	r := &Relay{sess: sess, hooks: hooks}
+	r := withIngressRefusalHooks(&Relay{sess: sess, hooks: hooks})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	h := &deferredHarness{clientProxy: clientProxy, proxyClient: proxyClient, upstreamProxy: upstreamProxy, proxyUpstream: proxyUpstream, relay: r, loopErr: make(chan error, 2), cancel: cancel}
 	go func() { h.loopErr <- r.clientToUpstream(ctx) }()
@@ -355,7 +355,7 @@ func newDeferredTCPHarness(t *testing.T, hooks plugin.Hooks) *deferredHarness {
 	if err := sess.BindUpstream(context.Background(), up); err != nil {
 		t.Fatalf("BindUpstream: %v", err)
 	}
-	r := &Relay{sess: sess, hooks: hooks}
+	r := withIngressRefusalHooks(&Relay{sess: sess, hooks: hooks})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	h := &deferredHarness{clientProxy: clientProxy, proxyClient: proxyClient, upstreamProxy: upstreamProxy, proxyUpstream: proxyUpstream, relay: r, loopErr: make(chan error, 2), cancel: cancel}
 	go func() { h.loopErr <- r.clientToUpstream(ctx) }()

@@ -20,6 +20,7 @@ go_library(
         "//pkg/network",
         "//pkg/plugin",
         "//pkg/registry",
+        "//pkg/storageintegrity",
     ],
 )
 
@@ -50,6 +51,7 @@ go_test(
         "//pkg/proxy",
         "//pkg/registry",
         "//pkg/replay/payloadexec",
+        "//pkg/storageintegrity",
         "@com_github_clickhouse_ch_go//proto",
         "@com_github_prometheus_client_golang//prometheus",
     ],
