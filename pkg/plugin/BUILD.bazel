@@ -7,6 +7,7 @@ go_library(
         "context.go",
         "forward_aware.go",
         "hooks.go",
+        "manifest.go",
         "plugin.go",
         "query_only_host.go",
         "upstream_failover.go",
@@ -27,6 +28,7 @@ go_test(
     srcs = [
         "chain_test.go",
         "hooks_test.go",
+        "manifest_test.go",
         "query_only_host_test.go",
         "synthesized_insert_test.go",
     ],

@@ -517,16 +517,8 @@ type builtServer struct {
 // the proxy's request-path; the cmd binary and any library host both
 // reach the same chain through this function.
 //
-// Plugin order in the resulting chain:
-//
-//	HelloPlugins:  route strip → credential inject → state track → rewrite (if any)
-//	QueryPlugins:  JWS validate → usage check → concurrency limit (if enabled) →
-//	               rewrite (if any) → relay sign → metrics
-//
-// The concurrency limiter is wired in right after auth+usage so cheap
-// rejections short-circuit before we acquire a permit, but ahead of
-// state-tracking and rewriting so we don't spend a gRPC rewrite call
-// on a query that will be quota-rejected.
+// It registers the plugins that the configuration asks for; serverManifest
+// decides the order in which they run.
 //
 // opts.Config must be non-nil; New validates this before calling.
 func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
@@ -707,12 +699,13 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 	if siOptions.Enabled && rwFactory == nil {
 		return nil, fmt.Errorf("storage_integrity.enabled requires an available SQL rewriter; refusing fail-open startup")
 	}
-	// refuseRewriter refuses startup over the rewriter itself and closes what
-	// has been built so far — at this point the rewriter factory built from
-	// config (an injected factory is never in the stack: the host owns it) —
-	// so a library host that retries New does not accumulate gRPC connections
-	// or loaded engines.
-	refuseRewriter := func(err error) (*builtServer, error) {
+	// refuseStartup returns err and closes what has been built so far — the
+	// rewriter factory, the cluster manager and the runtime consumer, as far as
+	// this build made them (the host owns an injected one, which is never in
+	// the stack) — so a library host that retries New does not accumulate gRPC
+	// connections or loaded engines. The rewriter probes and the chain assembly
+	// use it.
+	refuseStartup := func(err error) (*builtServer, error) {
 		for i := len(teardownStack) - 1; i >= 0; i-- {
 			teardownStack[i]()
 		}
@@ -729,20 +722,20 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 	if rwFactory != nil {
 		prober, ok := rwFactory.(rewriter.TableReferenceProbeFactory)
 		if !ok {
-			return refuseRewriter(fmt.Errorf("the SQL rewriter must implement rewriter.TableReferenceProbeFactory; refusing unverified startup (spec 2026-09-26 T13)"))
+			return refuseStartup(fmt.Errorf("the SQL rewriter must implement rewriter.TableReferenceProbeFactory; refusing unverified startup (spec 2026-09-26 T13)"))
 		}
 		probeCtx, cancelProbe := context.WithTimeout(context.Background(), probeTimeout)
 		err := prober.ProbeTableReferencePolicy(probeCtx)
 		cancelProbe()
 		if err != nil {
-			return refuseRewriter(err)
+			return refuseStartup(err)
 		}
 		log.Info("rewriter table-reference policy verified")
 	}
 	if siOptions.Enabled {
 		capable, ok := rwFactory.(rewriter.StorageIntegrityCapableFactory)
 		if !ok || capable.StorageIntegrityContractVersion() != rewriter.StorageIntegrityContractV2 {
-			return refuseRewriter(fmt.Errorf("storage_integrity.enabled requires a storage-integrity contract V2 capable SQL rewriter; refusing fail-open startup"))
+			return refuseStartup(fmt.Errorf("storage_integrity.enabled requires a storage-integrity contract V2 capable SQL rewriter; refusing fail-open startup"))
 		}
 		// Contract V2 proves only that the backend understood the request; old
 		// engines can acknowledge it while missing the Spec I fail-closed
@@ -750,13 +743,13 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		// same behavioral conformance probe before an SI surface can start.
 		prober, ok := rwFactory.(rewriter.StorageIntegrityProbeFactory)
 		if !ok {
-			return refuseRewriter(fmt.Errorf("storage_integrity.enabled requires a SQL rewriter implementing rewriter.StorageIntegrityProbeFactory; refusing unverified startup"))
+			return refuseStartup(fmt.Errorf("storage_integrity.enabled requires a SQL rewriter implementing rewriter.StorageIntegrityProbeFactory; refusing unverified startup"))
 		}
 		probeCtx, cancelProbe := context.WithTimeout(context.Background(), probeTimeout)
 		err := prober.ProbeStorageIntegrityBuild(probeCtx)
 		cancelProbe()
 		if err != nil {
-			return refuseRewriter(err)
+			return refuseStartup(err)
 		}
 		log.Infow("storage-integrity rewriter build verified", "table_state", storageIntegrityTableStateLabel(siStatic))
 	}
@@ -870,19 +863,22 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		}
 	}
 
-	// ---- plugin chain (verbatim from cmd/serve.go serveServer) ----
+	// ---- plugin chain ----
+	// A registration names every event its plugin joins; the order of the
+	// registrations does not matter. A plugin that is off is not registered.
 	obs := proxy.NewMetricsObserver()
-	metrics := metricsplugin.New(obs)
-
-	queryPlugins := []plugin.QueryPlugin{
-		&authplugin.Plugin{Validator: validator, Access: reg},
-		&usage.Plugin{Client: usageClient},
+	regs := []plugin.Registration{
+		{Name: "metrics", Plugin: metricsplugin.New(obs), Events: []plugin.Event{
+			plugin.EventConn, plugin.EventHandshakeComplete, plugin.EventQuery, plugin.EventException,
+		}},
+		{Name: "auth", Plugin: &authplugin.Plugin{Validator: validator, Access: reg}, Events: []plugin.Event{plugin.EventQuery}},
+		{Name: "usage", Plugin: &usage.Plugin{Client: usageClient}, Events: []plugin.Event{plugin.EventQuery}},
 	}
 	if siOptions.Enabled {
-		queryPlugins = append(queryPlugins, &sireserved.Plugin{
+		regs = append(regs, plugin.Registration{Name: "sireserved", Plugin: &sireserved.Plugin{
 			ReservedDatabases:   reservedns.Databases(),
 			ReservedRowIDColumn: rewriter.DefaultReservedRowIDColumn,
-		})
+		}, Events: []plugin.Event{plugin.EventQuery}})
 		log.Info("storage-integrity reserved-name guard enabled")
 	}
 	// Spec 2026-10-09 §6.3: on the SI host, a peer-trusted read that names the
@@ -891,7 +887,11 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 	// exist.
 	if siOptions.Enabled {
 		if physical := cfg.Rewriter.PhysicalDatabase; physical != "" {
-			queryPlugins = append(queryPlugins, &sipeerguard.Plugin{PhysicalDatabase: physical, TableState: siState})
+			regs = append(regs, plugin.Registration{
+				Name:   "sipeerguard",
+				Plugin: &sipeerguard.Plugin{PhysicalDatabase: physical, TableState: siState},
+				Events: []plugin.Event{plugin.EventQuery},
+			})
 			log.Infow("storage-integrity peer guard enabled", "physical_database", physical)
 		} else {
 			log.Infow("storage-integrity peer guard off: rewriter.physical_database is empty, so no ordinary physical SI table can exist",
@@ -899,18 +899,18 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		}
 	}
 	// Spec 2026-09-26 T9: the lexical table-reference guard runs on ordinary
-	// sessions before forward and rewrite on every server that forwards to
-	// ClickHouse, whether or not a rewriter was built: under
-	// rewriter.fail_open_on_unavailable it is the only policy layer left.
-	// Router-only servers (no shard, upstream or cluster) forward to peers
-	// and get none. The internal listener shares this chain, but its sessions
-	// are peer-trusted and the guard skips those. The empty mode enforces.
+	// sessions on every server that forwards to ClickHouse, whether or not a
+	// rewriter was built: under rewriter.fail_open_on_unavailable it is the
+	// only policy layer left. Router-only servers (no shard, upstream or
+	// cluster) forward to peers and get none. The internal listener shares this
+	// chain, but its sessions are peer-trusted and the guard skips those. The
+	// empty mode enforces.
 	if cfg.Shard != nil || cfg.Upstream != "" || clusterIface != nil {
-		queryPlugins = append(queryPlugins, &tablerefguard.Plugin{
+		regs = append(regs, plugin.Registration{Name: "tablerefguard", Plugin: &tablerefguard.Plugin{
 			PhysicalDatabase:  cfg.Rewriter.PhysicalDatabase,
 			ReservedDatabases: reservedns.Databases(),
 			Mode:              tablerefguard.Mode(cfg.TableRefGuard.Mode),
-		})
+		}, Events: []plugin.Event{plugin.EventQuery}})
 		if warning := tableRefGuardPhysicalDatabaseWarning(cfg); warning != "" {
 			log.Warnw(warning)
 		}
@@ -918,25 +918,21 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 			"mode", guardModeLabel(cfg.TableRefGuard.Mode),
 			"rewriter_configured", rwFactory != nil)
 		// Spec 2026-09-26 §9.7: R5 settings in the native Query packet never
-		// reach the rewriter; refuse them here, after auth sets the session
-		// flags and before forward and rewrite. Wired with the guard, so a
-		// fail-open server without a rewriter keeps the check too. No observe
+		// reach the rewriter; this plugin refuses them. Wired with the guard, so
+		// a fail-open server without a rewriter keeps the check too. No observe
 		// mode (plan D6).
-		queryPlugins = append(queryPlugins, &querysettings.Plugin{})
+		regs = append(regs, plugin.Registration{Name: "querysettings", Plugin: &querysettings.Plugin{}, Events: []plugin.Event{plugin.EventQuery}})
 	}
-	querySuccessPlugins := []plugin.QuerySuccessPlugin{}
-	queryCompletePlugins := []plugin.QueryCompletePlugin{}
-	closePlugins := []plugin.ClosePlugin{}
 
-	// indexing_usage is appended *after* the rewriter below so its
-	// OnQuery sees qctx.StatementType / AccessedTables populated. The
-	// plugin reports each INSERT directly to the injected sink — no
+	// The plugin reports each INSERT directly to the injected sink — no
 	// local accumulator/ticker — so sentio-node's usage.Server is the
-	// single point of per-key folding. queryPlugins / chain insertion
-	// happens further down right after rewritePlug.
-	var iuPlugin *indexingusage.Plugin
+	// single point of per-key folding.
 	if cfg.IndexingUsage.Enabled {
-		iuPlugin = indexingusage.New(opts.IndexingUsageReporter)
+		regs = append(regs, plugin.Registration{
+			Name:   "indexing_usage",
+			Plugin: indexingusage.New(opts.IndexingUsageReporter),
+			Events: []plugin.Event{plugin.EventQuery},
+		})
 		log.Infow("indexing_usage enabled",
 			"reporter_injected", opts.IndexingUsageReporter != nil,
 		)
@@ -944,17 +940,14 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 
 	if cfg.ConcurrencyLimit.Enabled && concurrencyRedis != nil {
 		lim := concurrency.NewRedisLimiter(concurrencyRedis, cfg.ConcurrencyLimit.Timeout.Duration)
-		concPlugin := &concurrency.Plugin{
+		regs = append(regs, plugin.Registration{Name: "concurrency", Plugin: &concurrency.Plugin{
 			Limiter:  lim,
 			FailOpen: cfg.ConcurrencyLimit.FailOpen,
 			Resolvers: []concurrency.DimensionResolver{
 				concurrency.UserDimension(cfg.ConcurrencyLimit.PerUser),
 				concurrency.NoneStakeLevelResolver(),
 			},
-		}
-		queryPlugins = append(queryPlugins, concPlugin)
-		queryCompletePlugins = append(queryCompletePlugins, concPlugin)
-		closePlugins = append(closePlugins, concPlugin)
+		}, Events: []plugin.Event{plugin.EventQuery, plugin.EventQueryComplete, plugin.EventClose}})
 		log.Infow("concurrency limiter enabled",
 			"per_user_quota", cfg.ConcurrencyLimit.PerUser,
 			"timeout", cfg.ConcurrencyLimit.Timeout,
@@ -962,21 +955,20 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		)
 	}
 
-	var dataPlugins []plugin.DataPlugin
-	var strictDataPlugins []plugin.StrictDataPlugin
-	var queryInputCompleteStrictPlugins []plugin.QueryInputCompleteStrictPlugin
-	var queryInputCompletePlugins []plugin.QueryInputCompletePlugin
-	var queryAbortPlugins []plugin.QueryAbortPlugin
 	if cfg.LtHash.Enabled {
-		ltPlug := lthashplugin.New(lthashplugin.DefaultRegistry)
-		queryPlugins = append(queryPlugins, ltPlug)
-		queryCompletePlugins = append(queryCompletePlugins, ltPlug)
-		closePlugins = append(closePlugins, ltPlug)
-		dataPlugins = append(dataPlugins, ltPlug)
+		regs = append(regs, plugin.Registration{
+			Name:   "lthash",
+			Plugin: lthashplugin.New(lthashplugin.DefaultRegistry),
+			Events: []plugin.Event{plugin.EventQuery, plugin.EventData, plugin.EventQueryComplete, plugin.EventClose},
+		})
 		log.Infow("lthash commitment plugin enabled (MVP)")
 	}
 
-	sessstatePlug := &sessionstate.Plugin{Config: cfg.State, PhysicalDatabase: cfg.Rewriter.PhysicalDatabase}
+	regs = append(regs, plugin.Registration{
+		Name:   "sessionstate",
+		Plugin: &sessionstate.Plugin{Config: cfg.State, PhysicalDatabase: cfg.Rewriter.PhysicalDatabase},
+		Events: []plugin.Event{plugin.EventHello},
+	})
 
 	var selfIndexerID uint64
 	if opts.GetIndexerId != nil {
@@ -1024,14 +1016,14 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		// from its member's copy stays local.
 		forwardPlug.LocalServing = sitable.Serving{State: siState}
 	}
-	queryPlugins = append(queryPlugins, forwardPlug)
-	// A forwarded USE moves the session's logical database only once it
-	// succeeds.
-	querySuccessPlugins = append(querySuccessPlugins, forwardPlug)
-	queryCompletePlugins = append(queryCompletePlugins, forwardPlug)
-	closePlugins = append(closePlugins, forwardPlug)
+	regs = append(regs, plugin.Registration{Name: "forward", Plugin: forwardPlug, Events: []plugin.Event{
+		plugin.EventHello, plugin.EventQuery,
+		// A forwarded USE moves the session's logical database only once it
+		// succeeds.
+		plugin.EventQuerySuccess,
+		plugin.EventQueryComplete, plugin.EventClose,
+	}})
 
-	var rewritePlug *rewrite.Plugin
 	if rwFactory != nil {
 		var physicalDB string
 		if rwf, ok := rwFactory.(*rewriter.SentioNetworkFactory); ok && rwf != nil {
@@ -1039,7 +1031,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		}
 		// Every rewriter rejection fails closed (spec 2026-09-26 T8); only a
 		// transport failure may fail open, and only without storage integrity.
-		rewritePlug = &rewrite.Plugin{
+		rewritePlug := &rewrite.Plugin{
 			Factory:               rwFactory,
 			PhysicalDatabase:      physicalDB,
 			Observer:              obs,
@@ -1049,30 +1041,27 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 			rewritePlug.RequiredStorageIntegrityContractVersion = rewriter.StorageIntegrityContractV2
 			rewritePlug.Extension = sirewrite.NewQueryExtension(siState)
 		}
+		regs = append(regs, plugin.Registration{Name: "rewrite", Plugin: rewritePlug, Events: []plugin.Event{
+			plugin.EventConn, plugin.EventHello, plugin.EventQuery, plugin.EventException, plugin.EventClose,
+		}})
 	}
 
-	if rewritePlug != nil {
-		queryPlugins = append(queryPlugins, rewritePlug)
-	}
-	// sitablestate reads the rewriter's classification and the query's
-	// snapshot, so it runs right after rewrite and before the SI ingress and
-	// commitgate (spec 2026-09-24 §7.1). With the host's replica-read counter
-	// it also admits each read only before the host's fence and checks it
-	// against the current snapshot of the state rewrite took the query's
-	// snapshot from, and ends it when the query completes or its session
-	// closes (spec 2026-10-14 §11).
+	// With the host's replica-read counter, sitablestate also admits each read
+	// only before the host's fence and checks it against the current snapshot of
+	// the state rewrite took the query's snapshot from, and ends it when the
+	// query completes or its session closes (spec 2026-10-14 §11). Without the
+	// counter there is no read to end.
 	if siOptions.Enabled {
 		gate := &sitablestate.Plugin{ReplicaReads: opts.StorageIntegrityReplicaReads}
-		queryPlugins = append(queryPlugins, gate)
+		events := []plugin.Event{plugin.EventQuery}
 		if opts.StorageIntegrityReplicaReads != nil {
 			gate.TableState = siState
-			queryCompletePlugins = append(queryCompletePlugins, gate)
-			closePlugins = append(closePlugins, gate)
+			events = append(events, plugin.EventQueryComplete, plugin.EventClose)
 		}
+		regs = append(regs, plugin.Registration{Name: "sitablestate", Plugin: gate, Events: events})
 		log.Infow("storage-integrity table-state gate enabled", "table_state", storageIntegrityTableStateLabel(siStatic))
 	}
 
-	var storageIntegrityIngress *storageintegrity.Plugin
 	var storageIntegrityMergeGuard *StorageIntegrityMergeSupervisor
 	var storageIntegrityRuntime *StorageIntegrityIngress
 	if cfg.StorageIntegrity.Ingress.Enabled {
@@ -1146,7 +1135,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		if err != nil {
 			return nil, fmt.Errorf("storage_integrity.ingress.account_quota: %w", err)
 		}
-		storageIntegrityIngress = storageintegrity.New(storageintegrity.Config{
+		storageIntegrityIngress := storageintegrity.New(storageintegrity.Config{
 			Enabled:           true,
 			AuthValidator:     siauth.NewValidator(ingressValidator),
 			Purpose:           auth.QueryPurpose,
@@ -1165,12 +1154,10 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 			ClientLanesEnabled:   opts.StorageIntegrityClientLanes,
 			AccountQuota:         accountQuota,
 		})
-		queryPlugins = append(queryPlugins, storageIntegrityIngress)
-		strictDataPlugins = append(strictDataPlugins, storageIntegrityIngress)
-		queryInputCompleteStrictPlugins = append(queryInputCompleteStrictPlugins, storageIntegrityIngress)
-		queryInputCompletePlugins = append(queryInputCompletePlugins, storageIntegrityIngress)
-		queryAbortPlugins = append(queryAbortPlugins, storageIntegrityIngress)
-		closePlugins = append(closePlugins, storageIntegrityIngress)
+		regs = append(regs, plugin.Registration{Name: "si_ingress", Plugin: storageIntegrityIngress, Events: []plugin.Event{
+			plugin.EventQuery, plugin.EventStrictData, plugin.EventQueryInputCompleteStrict,
+			plugin.EventQueryInputComplete, plugin.EventQueryAbort, plugin.EventClose,
+		}})
 		log.Infow("storage_integrity ingress enabled",
 			"network_id", ingressCfg.NetworkID,
 			"requires_table_snapshot", storageIntegrityIngress.RequiresTableSnapshot(),
@@ -1186,72 +1173,41 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		)
 	}
 
-	// indexing_usage runs *after* the rewriter so it can read the
-	// classified StatementType + AccessedTables it populates.
-	if iuPlugin != nil {
-		queryPlugins = append(queryPlugins, iuPlugin)
-	}
-
-	var cgPlug *commitgate.Plugin
 	if len(opts.CommitGateObservers) > 0 {
-		cgPlug = commitgate.NewPlugin(opts.CommitGateObservers)
-		queryPlugins = append(queryPlugins, cgPlug)
-		querySuccessPlugins = append(querySuccessPlugins, cgPlug)
-		queryCompletePlugins = append(queryCompletePlugins, cgPlug)
+		cgPlug := commitgate.NewPlugin(opts.CommitGateObservers)
+		regs = append(regs, plugin.Registration{Name: "commitgate", Plugin: cgPlug, Events: []plugin.Event{
+			plugin.EventQuery, plugin.EventException, plugin.EventQuerySuccess, plugin.EventQueryComplete,
+		}})
 		log.Infow("commitgate enabled",
 			"observers", len(opts.CommitGateObservers),
 			"subscribed_types", cgPlug.SubscribedTypes(),
 		)
 	}
 
-	queryPlugins = append(queryPlugins,
-		&routeplugin.Signer{Signer: routeRelaySigner(opts.Signer, relaySigner, peerSigner), Observer: obs},
-		metrics,
-	)
-
-	connLifecycle := []plugin.ConnLifecyclePlugin{metrics}
-	exceptionPlugins := []plugin.ExceptionPlugin{}
-	if rewritePlug != nil {
-		connLifecycle = append(connLifecycle, rewritePlug)
-		closePlugins = append(closePlugins, rewritePlug)
-		exceptionPlugins = append(exceptionPlugins, rewritePlug)
-	}
-	if cgPlug != nil {
-		exceptionPlugins = append(exceptionPlugins, cgPlug)
-	}
-	exceptionPlugins = append(exceptionPlugins, metrics)
-
-	helloPlugins := []plugin.HelloPlugin{
+	regs = append(regs,
+		plugin.Registration{
+			Name:   "route_signer",
+			Plugin: &routeplugin.Signer{Signer: routeRelaySigner(opts.Signer, relaySigner, peerSigner), Observer: obs},
+			Events: []plugin.Event{plugin.EventQuery},
+		},
 		// Stripper refuses any route whose target is not an advertised peer
 		// housegate or whose inner user is not one this proxy emits: a
 		// routed session skips credential replacement and auth.
-		routeStripper(reg, credProvider, peerSigner, opts.GetIndexerId, cfg.IndexerID),
-		&credential.Plugin{
+		plugin.Registration{
+			Name:   "route_stripper",
+			Plugin: routeStripper(reg, credProvider, peerSigner, opts.GetIndexerId, cfg.IndexerID),
+			Events: []plugin.Event{plugin.EventHello},
+		},
+		plugin.Registration{Name: "credential", Plugin: &credential.Plugin{
 			Provider:         credProvider,
 			PeerValidator:    peerValidator,
 			GetSelfIndexerID: opts.GetIndexerId,
-		},
-		forwardPlug,
-		sessstatePlug,
-	}
-	if rewritePlug != nil {
-		helloPlugins = append(helloPlugins, rewritePlug)
-	}
+		}, Events: []plugin.Event{plugin.EventHello}},
+	)
 
-	chain := &plugin.PluginChain{
-		ConnLifecyclePlugins:            connLifecycle,
-		HandshakeCompletePlugins:        []plugin.HandshakeCompletePlugin{metrics},
-		HelloPlugins:                    helloPlugins,
-		QueryPlugins:                    queryPlugins,
-		StrictDataPlugins:               strictDataPlugins,
-		QueryInputCompleteStrictPlugins: queryInputCompleteStrictPlugins,
-		DataPlugins:                     dataPlugins,
-		QueryCompletePlugins:            queryCompletePlugins,
-		QueryInputCompletePlugins:       queryInputCompletePlugins,
-		QueryAbortPlugins:               queryAbortPlugins,
-		QuerySuccessPlugins:             querySuccessPlugins,
-		ClosePlugins:                    closePlugins,
-		ExceptionPlugins:                exceptionPlugins,
+	chain, err := plugin.Assemble(serverManifest, regs)
+	if err != nil {
+		return refuseStartup(fmt.Errorf("server plugin chain: %w", err))
 	}
 
 	selfPort := selfListenPort(cfg.Listen)
@@ -1521,23 +1477,12 @@ func buildAgentWithBuilders(
 	}
 
 	obs := proxy.NewMetricsObserver()
-	metrics := metricsplugin.New(obs)
-
-	// materialize runs first in the query chain (before the statement and agent
-	// signers)
-	// so that, when enabled, the signed and forwarded SQL are identical —
-	// non-deterministic functions are already resolved to constants by
-	// the time either JWS binds the query body.
-	queryPlugins := []plugin.QueryPlugin{}
-	var helloPlugins []plugin.HelloPlugin
-	var strictDataPlugins []plugin.StrictDataPlugin
-	var inputCompleteStrictPlugins []plugin.QueryInputCompleteStrictPlugin
-	var abortPlugins []plugin.QueryAbortPlugin
-	var successPlugins []plugin.QuerySuccessPlugin
-	var completePlugins []plugin.QueryCompletePlugin
-	var closePlugins []plugin.ClosePlugin
-	var handshakePlugins []plugin.HandshakeCompletePlugin
-	exceptionPlugins := []plugin.ExceptionPlugin{metrics}
+	// agentManifest decides the order in which the registered plugins run.
+	regs := []plugin.Registration{
+		{Name: "metrics", Plugin: metricsplugin.New(obs), Events: []plugin.Event{
+			plugin.EventConn, plugin.EventHandshakeComplete, plugin.EventQuery, plugin.EventException,
+		}},
+	}
 	var materializerClose func()
 	var evaluatorClose func()
 	// siClose releases the client_seq counter's flock: on a failed build and
@@ -1584,7 +1529,7 @@ func buildAgentWithBuilders(
 				// review I3). An explicit materialize.enabled rewrites all.
 				mp.Scope = sistatement.IsInlineValuesCandidate
 			}
-			queryPlugins = append(queryPlugins, mp)
+			regs = append(regs, plugin.Registration{Name: "materialize", Plugin: mp, Events: []plugin.Event{plugin.EventQuery}})
 			scope := "every query"
 			if cfg.Materialize.Implicit {
 				scope = "inline VALUES INSERTs"
@@ -1596,10 +1541,15 @@ func buildAgentWithBuilders(
 	// Read-mode injection is independent of the SI statement lane (F20): it
 	// only adds the owned setting to SELECT/WITH statements that lack one.
 	if mode := cfg.StorageIntegrity.Agent.ReadMode; mode != "" {
-		queryPlugins = append(queryPlugins, &sistatement.ReadModeInjector{Mode: mode})
+		regs = append(regs, plugin.Registration{
+			Name:   "si_read_mode",
+			Plugin: &sistatement.ReadModeInjector{Mode: mode},
+			Events: []plugin.Event{plugin.EventQuery},
+		})
 		log.Infow("agent read mode injected on SELECTs", "read_mode", mode)
 	}
 	agentPlug := &agent.Plugin{Signer: signer, Observer: obs, Owner: cfg.Agent.Owner, IsDriver: cfg.Agent.Driver}
+	agentEvents := []plugin.Event{plugin.EventQuery}
 
 	// Construct the session selector once, before constructing inline evaluation.
 	// Selection remains per session; a helper reconnects to that selected endpoint.
@@ -1612,15 +1562,13 @@ func buildAgentWithBuilders(
 		return nil, err
 	}
 
-	// The SI statement plugin runs after materialization so it signs the final
-	// SQL, and before agentPlug so both tokens bind the same body. The
-	// statement id is not final when OnQuery mints SQL_x_auth_token: the SI
+	// The statement id is not final when OnQuery mints SQL_x_auth_token: the SI
 	// plugin reserves client_seq and writes the statement id only at the
 	// strict input-complete boundary (spec 2026-10-09 D16), and the auth token
 	// does not bind the query id. Deferred payload collection can outlive the
 	// auth token's max age, so the same agentPlug instance also refreshes that
-	// token at the strict input-complete boundary, after the SI plugin. siPlug
-	// also joins the exception chain to recycle a seq the server proved unspent.
+	// token at the strict input-complete boundary. siPlug also joins the
+	// exception chain to recycle a seq the server proved unspent.
 	if cfg.StorageIntegrity.Agent.Enabled {
 		stmtSigner, err := siauth.StatementSignerFor(signer)
 		if err != nil {
@@ -1675,16 +1623,15 @@ func buildAgentWithBuilders(
 		// The plugin owns the eager counter and every counter its lazy opener
 		// hands out.
 		siClose = func() { _ = siPlug.Close() }
-		helloPlugins = append(helloPlugins, &sessionstate.Plugin{})
-		queryPlugins = append(queryPlugins, siPlug)
-		strictDataPlugins = append(strictDataPlugins, siPlug)
-		inputCompleteStrictPlugins = append(inputCompleteStrictPlugins, siPlug, agentPlug)
-		abortPlugins = append(abortPlugins, siPlug)
-		successPlugins = append(successPlugins, siPlug)
-		completePlugins = append(completePlugins, siPlug)
-		closePlugins = append(closePlugins, siPlug)
-		handshakePlugins = append(handshakePlugins, siPlug)
-		exceptionPlugins = append([]plugin.ExceptionPlugin{siPlug}, exceptionPlugins...)
+		agentEvents = append(agentEvents, plugin.EventQueryInputCompleteStrict)
+		regs = append(regs,
+			plugin.Registration{Name: "sessionstate", Plugin: &sessionstate.Plugin{}, Events: []plugin.Event{plugin.EventHello}},
+			plugin.Registration{Name: "sistatement", Plugin: siPlug, Events: []plugin.Event{
+				plugin.EventHandshakeComplete, plugin.EventQuery, plugin.EventStrictData, plugin.EventException,
+				plugin.EventQueryInputCompleteStrict, plugin.EventQueryAbort, plugin.EventQuerySuccess,
+				plugin.EventQueryComplete, plugin.EventClose,
+			}},
+		)
 		log.Infow("storage_integrity agent statement plugin enabled",
 			"network_id", cfg.StorageIntegrity.Agent.NetworkID,
 			"discovery", siOpts.Discovery != nil,
@@ -1695,23 +1642,11 @@ func buildAgentWithBuilders(
 			"upstream_switch", siOpts.Hosting != nil && !siOpts.PinnedUpstream,
 			"max_payload_bytes", cfg.StorageIntegrity.Agent.MaxPayloadBytes)
 	}
-	queryPlugins = append(queryPlugins,
-		agentPlug,
-		metrics,
-	)
+	regs = append(regs, plugin.Registration{Name: "agent", Plugin: agentPlug, Events: agentEvents})
 
-	chain := &plugin.PluginChain{
-		ConnLifecyclePlugins:            []plugin.ConnLifecyclePlugin{metrics},
-		HelloPlugins:                    helloPlugins,
-		HandshakeCompletePlugins:        append(handshakePlugins, metrics),
-		QueryPlugins:                    queryPlugins,
-		StrictDataPlugins:               strictDataPlugins,
-		QueryInputCompleteStrictPlugins: inputCompleteStrictPlugins,
-		QueryAbortPlugins:               abortPlugins,
-		QuerySuccessPlugins:             successPlugins,
-		QueryCompletePlugins:            completePlugins,
-		ExceptionPlugins:                exceptionPlugins,
-		ClosePlugins:                    closePlugins,
+	chain, err := plugin.Assemble(agentManifest, regs)
+	if err != nil {
+		return nil, fmt.Errorf("agent plugin chain: %w", err)
 	}
 
 	srv := proxy.NewServerWithObserver(chain, dialer, obs)
