@@ -12,11 +12,15 @@ import (
 
 // fakeBackend scripts the rewrite transport, so the tests run without a gRPC
 // server or the FFI library. It answers every Rewrite with resp and err and
-// keeps the last request.
+// keeps the last request; a snapshot-query call without its function fails.
 type fakeBackend struct {
 	resp    *pb.RewriteSQLResponse
 	err     error
 	lastReq *pb.RewriteSQLRequest
+
+	analyzeFn func(context.Context, *pb.AnalyzeSnapshotQueryRequest) (*pb.AnalyzeSnapshotQueryResponse, error)
+	prepareFn func(context.Context, *pb.PrepareSnapshotQueryRequest) (*pb.PrepareSnapshotQueryResponse, error)
+	closeFn   func() error
 }
 
 func (f *fakeBackend) Rewrite(_ context.Context, req *pb.RewriteSQLRequest) (*pb.RewriteSQLResponse, error) {
@@ -32,15 +36,26 @@ func (*fakeBackend) MaterializeSQL(context.Context, *pb.MaterializeSQLRequest) (
 	return nil, errors.New("not scripted")
 }
 
-func (*fakeBackend) AnalyzeSnapshotQuery(context.Context, *pb.AnalyzeSnapshotQueryRequest) (*pb.AnalyzeSnapshotQueryResponse, error) {
-	return nil, errors.New("not scripted")
+func (f *fakeBackend) AnalyzeSnapshotQuery(ctx context.Context, req *pb.AnalyzeSnapshotQueryRequest) (*pb.AnalyzeSnapshotQueryResponse, error) {
+	if f.analyzeFn == nil {
+		return nil, errors.New("not scripted")
+	}
+	return f.analyzeFn(ctx, req)
 }
 
-func (*fakeBackend) PrepareSnapshotQuery(context.Context, *pb.PrepareSnapshotQueryRequest) (*pb.PrepareSnapshotQueryResponse, error) {
-	return nil, errors.New("not scripted")
+func (f *fakeBackend) PrepareSnapshotQuery(ctx context.Context, req *pb.PrepareSnapshotQueryRequest) (*pb.PrepareSnapshotQueryResponse, error) {
+	if f.prepareFn == nil {
+		return nil, errors.New("not scripted")
+	}
+	return f.prepareFn(ctx, req)
 }
 
-func (*fakeBackend) Close() error { return nil }
+func (f *fakeBackend) Close() error {
+	if f.closeFn == nil {
+		return nil
+	}
+	return f.closeFn()
+}
 
 var _ rewriter.Backend = (*fakeBackend)(nil)
 
