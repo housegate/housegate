@@ -502,11 +502,10 @@ var AdmissionCodeCopiesBackpressure = pb.AdmissionCode_ADMISSION_CODE_COPIES_BAC
 
 // AdmissionCodeAccountBudgetExceeded is the arbiter's refusal of a statement
 // that would exceed its signer's or the network-wide write budget of the
-// committed account_budget parameter (sentioxyz/arbiter#143 layer C,
-// returned only with the budget enforced). The FSM changed nothing, so the
-// coordinate is unspent; the ingress removes the prepared parts through the
-// terminal-submit path and answers the client with a retryable,
-// session-preserving QUOTA_EXCEEDED.
+// committed account_budget parameter (returned only with the budget enforced).
+// The FSM changed nothing, so the coordinate is unspent; the ingress removes the
+// prepared parts through the terminal-submit path and answers the client with a
+// retryable, session-preserving QUOTA_EXCEEDED.
 var AdmissionCodeAccountBudgetExceeded = pb.AdmissionCode_ADMISSION_CODE_ACCOUNT_BUDGET_EXCEEDED.String()
 
 // SubmitOutcomeFromSequencedAck maps Arbiter's application-level admission

@@ -40,9 +40,8 @@ func sentioDriverConnSettings() clickhouse.Settings {
 }
 
 // TestTableReference_SentioDriverPhysicalHelloDatabase is the C1 regression
-// of the 2026-10-01 final review. The deployed Sentio indexer driver
-// (production charts/sentio-node: housegate_dsn
-// clickhouse://default@<sidecar>/<physicalDatabase>) connects through the
+// of the 2026-10-01 final review. The Sentio indexer driver
+// (clickhouse://default@<sidecar>/<physicalDatabase>) connects through the
 // co-located agent sidecar (agent.driver: true) with the ClientHello
 // database equal to rewriter.physical_database, and builds every statement
 // from qualified logical names (chx.Controller.FullLogicName) plus

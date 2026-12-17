@@ -49,7 +49,7 @@ Measured on 2026-09-30 through HouseGate's own rewriter client with storage inte
 | `SELECT#x\n 1` | accepted | accepted | refused (SyntaxError) | refused (SyntaxError) |
 | `SELECT 1; SELECT 2` | refused (SyntaxError) | refused (SyntaxError) | refused (SyntaxError) | refused (SyntaxError) |
 
-`<VT>` is a vertical tab. The C++ columns come from rewriter-grpc 0.11.0, a stand-in: devnet2 indexer-b runs rewriter-grpc 0.14.0, whose image could not be pulled for this measurement. Re-run the list against 0.14.0 before rolling out there.
+`<VT>` is a vertical tab. The C++ columns come from rewriter-grpc 0.11.0. Before a rollout, run the list again against the rewriter-grpc version that is deployed.
 
 Notes on shapes that are accepted but still do not work:
 

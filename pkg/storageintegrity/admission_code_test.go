@@ -133,7 +133,7 @@ func TestCopiesBackpressureIsATerminalRejectWithItsCode(t *testing.T) {
 }
 
 // TestAccountBudgetExceededIsATerminalRejectWithItsCode pins
-// sentioxyz/arbiter#143 layer C: with the arbiter's account_budget enforced,
+// the arbiter's consensus write budget: with its account_budget enforced,
 // a statement over its signer's or the network-wide budget gets
 // ADMISSION_CODE_ACCOUNT_BUDGET_EXCEEDED with the arbiter's state unchanged,
 // so the outcome is a coded terminal reject that removes the prepared parts

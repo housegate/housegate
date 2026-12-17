@@ -24,8 +24,7 @@
 //     (AccessedTables[0]). The host maps the database to a processor and
 //     the table to a SKU, and drops non-processor / non-billable ones.
 //   - LogComment: the raw, unparsed `log_comment` setting value (the
-//     driver sets it per commit in sentioxyz/sentio PR #18293); empty
-//     when absent. The host parses out the `watching` flag.
+//     driver sets it per commit); empty when absent. The host parses out the `watching` flag.
 //   - Units: hard-coded to 1 per INSERT (see TODO below).
 //
 // TODO(row-count): swap the 1-unit-per-INSERT placeholder for actual
@@ -57,9 +56,7 @@ import (
 )
 
 // LogCommentSettingKey is the ClickHouse session setting the driver
-// uses to ship per-commit context (a JSON object string). See
-// sentioxyz/sentio PR #18293 (driver/controller/startup/startup.go::
-// buildCommitCtx). The plugin forwards this value to the host unparsed;
+// uses to ship per-commit context (a JSON object string). The plugin forwards this value to the host unparsed;
 // the host extracts the `watching` flag from it.
 const LogCommentSettingKey = "log_comment"
 
@@ -119,9 +116,9 @@ func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error {
 			"original_table", target.OriginalTable)
 		return nil
 	}
-	// Raw log_comment setting value (the driver sets it per commit in
-	// sentio PR #18293). Passed through unparsed — the host extracts the
-	// `watching` flag. Empty when the setting is absent.
+	// Raw log_comment setting value (the driver sets it per commit). Passed
+	// through unparsed — the host extracts the `watching` flag. Empty when the
+	// setting is absent.
 	logComment := ""
 	if qctx.Query != nil {
 		for _, s := range qctx.Query.Settings {
