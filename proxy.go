@@ -61,8 +61,8 @@ type Proxy interface {
 	// MetricsRegistry returns the dedicated Prometheus registry holding the
 	// downstream-metrics Collector's series (ClickHouse + host + Go runtime),
 	// or nil when collection is disabled or in agent mode. Hosts gather it
-	// merged with the default registry to expose /metrics; the standalone
-	// binary does this in startMetricsServer.
+	// merged with the default registry to expose /metrics, as
+	// metricshttp.Start does for the standalone binary.
 	MetricsRegistry() *prometheus.Registry
 }
 

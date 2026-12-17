@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"flag"
@@ -12,26 +12,27 @@ import (
 // secretSubcommand dispatches the "secret-*" CLI verbs to pkg/secretsload.
 // Returns (handled, exitCode). handled=false means the caller should fall
 // through to normal proxy startup. We keep this deliberately tiny so it can
-// run before flag.Parse() without interacting with proxy-specific flags.
-func secretSubcommand() (handled bool, exit int) {
-	if len(os.Args) < 2 {
+// run before the proxy's flags are parsed without interacting with them. name
+// is the program's name in the usage texts; args do not include it.
+func secretSubcommand(name string, args []string) (handled bool, exit int) {
+	if len(args) < 1 {
 		return false, 0
 	}
-	verb := os.Args[1]
+	verb := args[0]
 	switch verb {
 	case "secret-keygen":
-		return true, runKeygen(os.Args[2:])
+		return true, runKeygen(args[1:])
 	case "secret-encrypt":
-		return true, runEncrypt(os.Args[2:])
+		return true, runEncrypt(name, args[1:])
 	case "secret-decrypt":
-		return true, runDecrypt(os.Args[2:])
+		return true, runDecrypt(name, args[1:])
 	case "secret-edit":
-		return true, runEdit(os.Args[2:])
+		return true, runEdit(name, args[1:])
 	case "help", "-h", "--help":
 		// Only intercept if the next arg names a secret verb. Otherwise
-		// leave it for the proxy's own flag.Parse to handle.
-		if len(os.Args) >= 3 && isSecretVerb(os.Args[2]) {
-			printSecretHelp()
+		// leave it for the proxy's own flag set to handle.
+		if len(args) >= 2 && isSecretVerb(args[1]) {
+			printSecretHelp(name)
 			return true, 0
 		}
 	}
@@ -46,8 +47,8 @@ func isSecretVerb(s string) bool {
 	return false
 }
 
-func printSecretHelp() {
-	fmt.Fprint(os.Stderr, `housegate secret commands:
+func printSecretHelp(name string) {
+	fmt.Fprint(os.Stderr, name+` secret commands:
 
   secret-keygen [-o <file>]
       Generate a new age identity (private+public keypair). Writes identity
@@ -112,7 +113,7 @@ type recipientFlag []string
 func (r *recipientFlag) String() string     { return fmt.Sprint([]string(*r)) }
 func (r *recipientFlag) Set(v string) error { *r = append(*r, v); return nil }
 
-func runEncrypt(args []string) int {
+func runEncrypt(name string, args []string) int {
 	fs := flag.NewFlagSet("secret-encrypt", flag.ContinueOnError)
 	var rs recipientFlag
 	fs.Var(&rs, "r", "recipient public key (age1...), may be repeated")
@@ -120,7 +121,7 @@ func runEncrypt(args []string) int {
 		return 2
 	}
 	if fs.NArg() != 2 {
-		fmt.Fprintln(os.Stderr, "usage: housegate secret-encrypt [-r age1...] <plaintext> <ciphertext>")
+		fmt.Fprintln(os.Stderr, "usage: "+name+" secret-encrypt [-r age1...] <plaintext> <ciphertext>")
 		return 2
 	}
 	src, dst := fs.Arg(0), fs.Arg(1)
@@ -150,13 +151,13 @@ func runEncrypt(args []string) int {
 	return 0
 }
 
-func runDecrypt(args []string) int {
+func runDecrypt(name string, args []string) int {
 	fs := flag.NewFlagSet("secret-decrypt", flag.ContinueOnError)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: housegate secret-decrypt <ciphertext>")
+		fmt.Fprintln(os.Stderr, "usage: "+name+" secret-decrypt <ciphertext>")
 		return 2
 	}
 	if err := secretsload.DecryptFileToStdout(fs.Arg(0), os.Stdout); err != nil {
@@ -166,7 +167,7 @@ func runDecrypt(args []string) int {
 	return 0
 }
 
-func runEdit(args []string) int {
+func runEdit(name string, args []string) int {
 	fs := flag.NewFlagSet("secret-edit", flag.ContinueOnError)
 	var rs recipientFlag
 	fs.Var(&rs, "r", "recipient public key (age1...), may be repeated")
@@ -174,7 +175,7 @@ func runEdit(args []string) int {
 		return 2
 	}
 	if fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: housegate secret-edit [-r age1...] <file>")
+		fmt.Fprintln(os.Stderr, "usage: "+name+" secret-edit [-r age1...] <file>")
 		return 2
 	}
 	target := fs.Arg(0)

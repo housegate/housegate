@@ -31,13 +31,17 @@ import (
 // Start starts the HTTP server exposing /metrics (the existing
 // init()-registered globals merged with the proxy's dedicated collector
 // registry) and, when enabled, an authenticated /debug/pprof. It runs in the
-// background and shuts down gracefully when ctx is cancelled.
-func Start(ctx context.Context, addr string, reg *prometheus.Registry, pprofCfg config.PprofConfig) {
+// background and shuts down gracefully when ctx is cancelled. After that stopped
+// is closed: the address is free again, and a request that took longer than the
+// five seconds of the shutdown may still run.
+func Start(ctx context.Context, addr string, reg *prometheus.Registry, pprofCfg config.PprofConfig) (stopped <-chan struct{}) {
 	srv := &http.Server{
 		Addr:    addr,
 		Handler: Handler(reg, pprofCfg),
 	}
+	served, done := make(chan struct{}), make(chan struct{})
 	go func() {
+		defer close(served)
 		defer func() {
 			if r := recover(); r != nil {
 				log.Errorw("metrics server panic recovered", "panic", r)
@@ -49,11 +53,14 @@ func Start(ctx context.Context, addr string, reg *prometheus.Registry, pprofCfg 
 		}
 	}()
 	go func() {
+		defer close(done)
 		<-ctx.Done()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutCtx)
+		<-served
 	}()
+	return done
 }
 
 // Handler builds the metrics/pprof HTTP handler. /metrics gathers the default

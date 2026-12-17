@@ -1,0 +1,35 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "cli",
+    srcs = [
+        "app.go",
+        "console_handler.go",
+        "fetch.go",
+        "flags.go",
+        "secret.go",
+    ],
+    importpath = "github.com/housegate/housegate/pkg/cli",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//:housegate",
+        "//pkg/config",
+        "//pkg/ffifetch",
+        "//pkg/log",
+        "//pkg/metricshttp",
+        "//pkg/secretsload",
+        "//pkg/version",
+    ],
+)
+
+go_test(
+    name = "cli_test",
+    srcs = ["app_test.go"],
+    embed = [":cli"],
+    deps = [
+        "//:housegate",
+        "//pkg/config",
+        "//pkg/log",
+        "//pkg/module",
+    ],
+)
