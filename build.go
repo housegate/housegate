@@ -1299,10 +1299,17 @@ func buildAgentWithMaterializerBuilder(
 		}
 	}
 	agentPlug := &agent.Plugin{Signer: signer, Observer: obs, Owner: cfg.Agent.Owner, IsDriver: cfg.Agent.Driver}
+	// sessionstate records the database of the client's hello. An agent that
+	// discovers its upstream needs it at hello: the dialer runs after OnHello
+	// and dials the indexer hosting that database. With a pinned upstream it
+	// joins the chain only when a module enlists it.
+	var sessionstateEvents []plugin.Event
+	if cfg.Agent.Upstream == "" {
+		sessionstateEvents = []plugin.Event{plugin.EventHello}
+	}
 	regs = append(regs,
 		plugin.Registration{Name: "agent", Plugin: agentPlug, Events: []plugin.Event{plugin.EventQuery}},
-		// Joins the chain only when a module enlists it.
-		plugin.Registration{Name: "sessionstate", Plugin: &sessionstate.Plugin{}},
+		plugin.Registration{Name: "sessionstate", Plugin: &sessionstate.Plugin{}, Events: sessionstateEvents},
 	)
 
 	// Construct the session selector once, before constructing inline evaluation.
@@ -1398,8 +1405,9 @@ func agentNetworkState(opts Options, rf *redisFactory) (registry.Registry, error
 // buildAgentDialer returns the per-session upstream dialer for agent
 // mode. When cfg.Agent.Upstream is set, every dial returns that exact
 // address. Otherwise, NetworkState is loaded once at build time and a
-// Selector picks a random permissioned peer (or any bound peer for
-// brand-new accounts) for each new session.
+// Selector picks, for each new session, the indexer that hosts the database
+// the session opened with, or else a random permissioned peer (or any bound
+// peer for brand-new accounts).
 func buildAgentDialer(opts Options, rf *redisFactory, signerAddress, routingAccount string, obs *proxy.MetricsObserver) (func(context.Context, chsession.Session) (*chproto.Codec, error), error) {
 	cfg := opts.Config
 
@@ -1438,14 +1446,25 @@ func buildAgentDialer(opts Options, rf *redisFactory, signerAddress, routingAcco
 		"network_state_source", cfg.NetworkState.Source,
 		"endpoint_tls", endpointTLS.Enabled(), "endpoint_signer_mode", endpointTLS.SignerMode())
 
-	return func(ctx context.Context, _ chsession.Session) (*chproto.Codec, error) {
+	return func(ctx context.Context, sess chsession.Session) (*chproto.Codec, error) {
+		// The dialer runs after OnHello, so the database the client opened
+		// the session with is recorded by now. No indexer relays a session
+		// to the host of its database any more: the agent dials the host.
+		database := ""
+		if sess != nil && sess.State() != nil {
+			database = sess.State().LogicalDatabaseName()
+		}
 		// One *rand.Rand per Pick keeps the lock-free path goroutine-safe;
 		// the cost is a single syscall per session — negligible against
 		// the TCP dial that follows.
 		r := rand.New(rand.NewSource(time.Now().UnixNano()))
-		choice, err := selector.Pick(r)
+		choice, err := selector.PickFor(ctx, database, r)
 		if err != nil {
 			return nil, fmt.Errorf("agent select upstream: %w", err)
+		}
+		if choice.IsHost {
+			log.Debugw("agent upstream: the indexer hosting the session's database",
+				"database", database, "indexer_id", choice.IndexerId, "addr", choice.Addr())
 		}
 		if choice.IsBootstrap {
 			log.Warnw("agent bootstrap fallback: no permissioned databases for account",

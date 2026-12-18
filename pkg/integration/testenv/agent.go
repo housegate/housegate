@@ -98,6 +98,20 @@ func WithLogicalDatabaseAt(database string, indexerId uint64) ProxyOption {
 	}
 }
 
+// WithoutLogicalDatabase removes database from the proxy's in-memory
+// NetworkState, which names the test database by default: a session that
+// selects it is then a session on a database the registry does not host, and
+// an agent picks its upstream by the tiers instead of dialing a host.
+func WithoutLogicalDatabase(database string) ProxyOption {
+	return func(_ *config.Config, opts *housegate.Options) {
+		ns, ok := opts.NetworkState.(*network.InMemoryNetworkState)
+		if !ok {
+			panic("WithoutLogicalDatabase requires the default in-memory NetworkState")
+		}
+		delete(ns.DatabaseInfos, network.Database(database))
+	}
+}
+
 // WithIndexerID sets the proxy's own indexer id. forward.Plugin compares
 // this against the resolved database's IndexerId to decide
 // local-vs-peer.

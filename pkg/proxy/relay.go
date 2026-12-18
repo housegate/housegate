@@ -797,7 +797,10 @@ func (r *Relay) handshake(ctx context.Context) error {
 		}
 		up, err := r.dialer(ctx, r.sess)
 		switch {
-		case err != nil && r.failover == nil:
+		case err != nil && (r.failover == nil || errors.Is(err, plugin.ErrUpstreamNotResolved)):
+			// Without a failover, or when no upstream was even chosen: a
+			// failover answers an owner that cannot be reached, and none was
+			// tried.
 			return fmt.Errorf("dial upstream: %w", err)
 		case err != nil:
 			dialErr = fmt.Errorf("dial upstream: %w", err)

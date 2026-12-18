@@ -2,9 +2,17 @@ package plugin
 
 import (
 	"context"
+	"errors"
 
 	"github.com/housegate/housegate/pkg/chproto"
 )
+
+// ErrUpstreamNotResolved marks a dial error that says nothing about any
+// upstream: the dialer could not tell which one to dial (a registry lookup
+// that failed, a host the registry cannot name). No owner was found
+// unreachable, so the relay does not fail such a session over: it ends with
+// this error. A dialer wraps it.
+var ErrUpstreamNotResolved = errors.New("upstream not resolved")
 
 // FailoverPhase is where an agent session's upstream failed (spec 2026-10-14
 // §11, Plan S3-C4 K46). pkg/proxy re-exports it, with the constants and the

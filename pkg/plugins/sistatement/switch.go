@@ -196,7 +196,7 @@ func (p *Plugin) maybeSwitch(ctx context.Context, sess chsession.Session, databa
 		}
 		if curHosted && curIndexer != indexerID {
 			return p.refuseSwitch(ctx, switchResultRefusedDatabase, database,
-				fmt.Errorf("storage_integrity agent: INSERT into %s must run on indexer %d, but the session database %s lives on indexer %d; use a separate connection with --database %s or USE %s first", database, indexerID, cur, curIndexer, database, database))
+				fmt.Errorf("storage_integrity agent: INSERT into %s must run on indexer %d, but the session database %s lives on indexer %d; use a separate connection with --database %s", database, indexerID, cur, curIndexer, database))
 		}
 	}
 	var hello *chproto.ClientHello

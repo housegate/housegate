@@ -327,7 +327,7 @@ func TestSwitch_SessionDatabaseRules(t *testing.T) {
 	sess.state.SetLogicalDatabase("elsewhere")
 	q := insertQctx(sess, "INSERT INTO shop.orders FORMAT Native")
 	err := p.OnQuery(context.Background(), q)
-	want := "storage_integrity agent: INSERT into shop must run on indexer 2, but the session database elsewhere lives on indexer 3; use a separate connection with --database shop or USE shop first"
+	want := "storage_integrity agent: INSERT into shop must run on indexer 2, but the session database elsewhere lives on indexer 3; use a separate connection with --database shop"
 	if err == nil || err.Error() != want || metrics.results["refused_database"] != 1 {
 		t.Fatalf("err=%v results=%v", err, metrics.results)
 	}

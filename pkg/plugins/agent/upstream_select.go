@@ -1,9 +1,12 @@
 package agent
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"math/rand"
 
+	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/registry"
 )
 
@@ -13,7 +16,16 @@ import (
 var ErrNoNetworkState = errors.New("agent selector: no network state")
 
 // Selector picks an upstream proxy address for an agent session by
-// consulting the registry. The selection is two-tier:
+// consulting the registry.
+//
+// A session that opened with a database selected goes to the indexer that
+// hosts it (PickFor). A server whose registry trusts no indexer signer
+// refuses a session that another indexer relays to it, so on such a network
+// a session that lands elsewhere is not moved to the host: the agent has to
+// choose it.
+//
+// For a session without a database, or one the registry does not know, the
+// selection is two-tier:
 //
 //  1. Permissioned tier — indexers that host at least one logical
 //     database the Account holds permissions on. Preferred because
@@ -41,18 +53,71 @@ type Selector struct {
 	Account string
 }
 
-// Choice records which indexer Pick selected and whether the choice
-// came from the bootstrap tier. Callers use IsBootstrap to decide
-// whether to emit a fallback log line + metric.
+// Choice records which indexer was selected and how. Callers use
+// IsBootstrap to decide whether to emit a fallback log line + metric.
+// IsHost marks a choice made for the session's database (PickFor): the
+// indexer hosts it, whatever the account's permissions are.
 type Choice struct {
 	IndexerId   uint64
 	Address     registry.ProxyAddress
 	IsBootstrap bool
+	IsHost      bool
 }
 
 // Addr returns "host:port" suitable for net.Dial.
 func (c Choice) Addr() string {
 	return c.Address.Addr()
+}
+
+// PickFor chooses the indexer for a session that opened with database
+// selected: the indexer hosting it. The account's permissions are not
+// consulted, so a database the account may read through a grant to everyone
+// is reached too, and a session the host will refuse is refused by the host,
+// with its own error.
+//
+// Without a database, or with one the registry does not host (a name that is
+// not a logical database, one created a moment ago, one that is being
+// deleted), it falls back to Pick.
+//
+// A lookup that fails is an error (wrapping plugin.ErrUpstreamNotResolved),
+// not a fallback and not a reason to fail over to a replica: the session named a
+// database, and on a network whose servers take no relayed session another
+// indexer cannot serve it, so a random pick would only turn a failed lookup
+// into a misleading refusal. The same holds for a database whose host is
+// unknown or advertises no housegate address. A registry that cannot tell a
+// failed lookup from a miss (no registry.DatabaseHosting) is asked with Get,
+// and what it cannot place falls back.
+func (s *Selector) PickFor(ctx context.Context, database string, r *rand.Rand) (Choice, error) {
+	if database == "" || s.Topology == nil || s.Databases == nil {
+		return s.Pick(r)
+	}
+	if hosting, ok := s.Databases.(registry.DatabaseHosting); ok {
+		addr, indexerID, hosted, err := hosting.DatabaseHosting(ctx, database)
+		if err != nil {
+			// Marked, so that the relay does not take it for an unreachable
+			// owner and move the session to a replica.
+			return Choice{}, fmt.Errorf("resolve the indexer hosting database %s: %w: %w", database, plugin.ErrUpstreamNotResolved, err)
+		}
+		if hosted {
+			return Choice{IndexerId: indexerID, Address: addr, IsHost: true}, nil
+		}
+		return s.Pick(r)
+	}
+	// A database that is being deleted is not routed to, like one that does
+	// not exist (registry.Database.PendingDelete).
+	if info, ok := s.Databases.Get(database); ok && !info.PendingDelete {
+		if addr, ok := s.Topology.ProxyByIndexerId(info.IndexerId); ok && dialable(addr) {
+			return Choice{IndexerId: info.IndexerId, Address: addr, IsHost: true}, nil
+		}
+	}
+	return s.Pick(r)
+}
+
+// dialable reports whether addr names a housegate endpoint: a host and a
+// port. An indexer that advertises a port without a host would be dialed on
+// this machine.
+func dialable(addr registry.ProxyAddress) bool {
+	return addr.Url != "" && addr.HousegatePort != 0
 }
 
 // Pick chooses an indexer per the two-tier algorithm. The supplied
@@ -86,7 +151,7 @@ func (s *Selector) Pick(r *rand.Rand) (Choice, error) {
 	}
 	var bound, permissioned []entry
 	for id, addr := range s.Topology.AllIndexers() {
-		if addr.HousegatePort == 0 {
+		if !dialable(addr) {
 			continue
 		}
 		e := entry{id: id, addr: addr}

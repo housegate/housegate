@@ -247,7 +247,7 @@ agent reuses that number, and you can simply retry.
 
 ## 7. Read
 
-Connect with `--database <db>` (or run `USE <db>`), so the session moves to the database's indexer:
+Connect with `--database <db>`: the agent dials the indexer that hosts the database the session opens with. A `USE <db>` later in a session does not move it to another indexer, so open a new connection for a database that is hosted elsewhere:
 
 ```bash
 clickhouse-client --host 127.0.0.1 --port 9000 --database mydb \
