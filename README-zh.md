@@ -738,7 +738,11 @@ func (f *ownerFlag) ValidateStandalone(cfg *config.Config) error {
 
 ## Agent 自动发现 upstream
 
-当 `agent.upstream` 留空时，[`pkg/plugins/agent.Selector`](pkg/plugins/agent/upstream_select.go) 会按 `network_state.source` 在每个 session 用一个两层算法挑 server-mode peer：
+当 `agent.upstream` 留空时，[`pkg/plugins/agent.Selector`](pkg/plugins/agent/upstream_select.go) 会按 `network_state.source` 在每个 session 挑一个 server-mode peer。
+
+**先看会话的数据库。** 会话打开时选了数据库（`clickhouse-client --database <db>`），且 network state 认识这个库、托管它的 indexer 公布了 HouseGate 端口时，agent 直接拨托管它的 indexer。这一步不看账户权限：通过公开授权可读的库同样能到达，宿主要拒绝的会话由宿主拒绝。在服务端不信任任何 indexer signer、因而不接受其他 indexer 转来的会话的网络上，这是到达正确宿主的唯一办法，所以连接时要选好数据库。会话中途的 `USE <db>` 不会迁移会话，引用其他库的表的语句也不会：那个库在别的 indexer 上时两者都会失败，需要选好数据库重新连接。刚创建的库要过几秒 network state 才认识，在那之前选它的会话按下面的两层算法挑，可能落到别处。
+
+没有数据库、network state 不认识的名字（`default`、`system`、刚创建的库）或宿主没有公布端口时，按两层算法：
 
 ```
 account = derive_address(agent.private_key_hex)

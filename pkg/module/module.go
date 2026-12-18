@@ -182,8 +182,9 @@ type AgentContribution struct {
 	// (housegate.AgentManifest), under the rules of ServerContribution.Plugins.
 	Plugins []plugin.Registration
 	// Enlist makes plugins of core join further events. The keys are the names of
-	// core plugins that this agent has, or sessionstate, which an agent has only
-	// when it is enlisted. Any other name stops the startup. An event that the
+	// core plugins that this agent has, or sessionstate, which an agent with a
+	// pinned upstream has only when it is enlisted (an agent that discovers its
+	// upstream has it at hello already). Any other name stops the startup. An event that the
 	// plugin joins already changes nothing.
 	Enlist map[string][]plugin.Event
 	// MaterializeScope selects the statements that an implicit materializer

@@ -31,6 +31,7 @@ import (
 
 	"github.com/housegate/housegate/pkg/auth"
 	"github.com/housegate/housegate/pkg/chproto"
+	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/config"
 	housegatelog "github.com/housegate/housegate/pkg/log"
 	"github.com/housegate/housegate/pkg/network"
@@ -382,3 +383,83 @@ func TestAgentAutoDiscover_ExplicitUpstreamOverride(t *testing.T) {
 // when the dialer happens to actually round-trip a handshake. Keeps
 // goimports happy without bloating the active test code.
 var _ = proto.ServerCodeHello
+
+// A session that opened with a database is dialed to the indexer that hosts
+// it. An account whose databases are on several indexers would otherwise
+// reach the right one only by chance, and a server that takes no relayed
+// session cannot move it there. The agent has no module: the core chain
+// alone records the database of the hello.
+func TestAgentAutoDiscover_SessionDatabaseDecidesTheUpstream(t *testing.T) {
+	addrA := startFakeIndexerProxy(t)
+	addrB := startFakeIndexerProxy(t)
+	addrC := startFakeIndexerProxy(t)
+
+	signer, err := auth.NewRelaySigner(testRelayKeyHex)
+	if err != nil {
+		t.Fatalf("NewRelaySigner: %v", err)
+	}
+	ns := network.NewInMemoryNetworkState()
+	ns.IndexerInfos[1] = indexerInfoForAddr(t, 1, addrA)
+	ns.IndexerInfos[2] = indexerInfoForAddr(t, 2, addrB)
+	ns.IndexerInfos[3] = indexerInfoForAddr(t, 3, addrC)
+	ns.DatabaseInfos["dbOnA"] = network.DatabaseInfo{DatabaseId: "dbOnA", IndexerId: 1}
+	ns.DatabaseInfos["dbOnB"] = network.DatabaseInfo{DatabaseId: "dbOnB", IndexerId: 2}
+	ns.DatabaseInfos["publicOnC"] = network.DatabaseInfo{DatabaseId: "publicOnC", IndexerId: 3}
+	ns.DatabasePermissions[network.AccountAddress(signer.Address())] = network.DatabasePermissions{
+		"dbOnA": registry.DbAuthOwner, "dbOnB": registry.DbAuthOwner,
+	}
+
+	bs, err := buildAgent(Options{Config: minimalAgentCfgAutoDiscover(t), NetworkState: ns, Signer: signer}, nil)
+	if err != nil {
+		t.Fatalf("buildAgent: %v", err)
+	}
+	defer bs.teardown()
+	srv := requireProxyServer(t, bs.listeners[0])
+	dialer := srv.UpstreamDialer
+
+	hits := func(database string) map[string]int {
+		t.Helper()
+		got := map[string]int{}
+		for i := 0; i < 40; i++ {
+			// What the relay does with a client's hello: the hooks of the
+			// chain this agent was built with, then the dialer. Nothing here
+			// writes the database into the session but those hooks.
+			client, server := net.Pipe()
+			sess := chsession.New(int64(i+1), server)
+			hello := &chproto.ClientHello{Database: database}
+			if err := srv.Hooks.OnHello(context.Background(), sess, hello); err != nil {
+				t.Fatalf("OnHello for %q: %v", database, err)
+			}
+			_ = client.Close()
+			_ = server.Close()
+			c, err := dialer(context.Background(), sess)
+			if err != nil {
+				t.Fatalf("dial for %q: %v", database, err)
+			}
+			got[codecRemoteAddr(c)]++
+			if conn, ok := c.Conn().(net.Conn); ok {
+				_ = conn.Close()
+			}
+		}
+		return got
+	}
+
+	for database, want := range map[string]string{
+		"dbOnA": addrA,
+		"dbOnB": addrB,
+		// A database the account holds nothing on: its host decides, not the agent.
+		"publicOnC": addrC,
+	} {
+		if got := hits(database); len(got) != 1 || got[want] != 40 {
+			t.Errorf("sessions on %s went to %v, want all on %s", database, got, want)
+		}
+	}
+	// Without a database, or with a name the registry does not know, the
+	// choice is among the indexers the account has databases on, as before.
+	for _, database := range []string{"", "nosuchdb"} {
+		got := hits(database)
+		if got[addrA] == 0 || got[addrB] == 0 || got[addrC] != 0 || got[addrA]+got[addrB] != 40 {
+			t.Errorf("sessions on %q went to %v, want both of %s and %s and no other", database, got, addrA, addrB)
+		}
+	}
+}
