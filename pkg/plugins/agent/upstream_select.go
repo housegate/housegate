@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand"
 
+	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/registry"
 )
 
@@ -78,7 +79,8 @@ func (c Choice) Addr() string {
 // not a logical database, one created a moment ago, one that is being
 // deleted), it falls back to Pick.
 //
-// A lookup that fails is an error, not a fallback: the session named a
+// A lookup that fails is an error (wrapping plugin.ErrUpstreamNotResolved),
+// not a fallback and not a reason to fail over to a replica: the session named a
 // database, and on a network whose servers take no relayed session another
 // indexer cannot serve it, so a random pick would only turn a failed lookup
 // into a misleading refusal. The same holds for a database whose host is
@@ -92,7 +94,9 @@ func (s *Selector) PickFor(ctx context.Context, database string, r *rand.Rand) (
 	if hosting, ok := s.Databases.(registry.DatabaseHosting); ok {
 		addr, indexerID, hosted, err := hosting.DatabaseHosting(ctx, database)
 		if err != nil {
-			return Choice{}, fmt.Errorf("resolve the indexer hosting database %s: %w", database, err)
+			// Marked, so that the relay does not take it for an unreachable
+			// owner and move the session to a replica.
+			return Choice{}, fmt.Errorf("resolve the indexer hosting database %s: %w: %w", database, plugin.ErrUpstreamNotResolved, err)
 		}
 		if hosted {
 			return Choice{IndexerId: indexerID, Address: addr, IsHost: true}, nil

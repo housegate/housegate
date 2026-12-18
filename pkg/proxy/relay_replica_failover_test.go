@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -486,6 +487,39 @@ func TestAgentFailsOverAtHelloWhenTheOwnerIsUnreachable(t *testing.T) {
 				t.Fatal("a session failed over at hello must stay eligible for reads")
 			}
 		})
+	}
+}
+
+// A dialer that could not tell which upstream to dial did not find an owner
+// unreachable: the session ends with its error and is not moved to a replica,
+// which would serve a session whose owner was never tried.
+func TestAgentDoesNotFailOverWhenNoUpstreamWasResolved(t *testing.T) {
+	replica := startFakeUpstream(t, replicaServes)
+	f := &fakeFailover{candidates: []string{replica.addr}}
+	clientEnd, relayEnd := net.Pipe()
+	t.Cleanup(func() { _ = clientEnd.Close() })
+	lookup := errors.New("network state unreachable")
+	dial := func(context.Context, chsession.Session) (*chproto.Codec, error) {
+		return nil, fmt.Errorf("resolve the indexer hosting database %s: %w: %w", failoverDB, plugin.ErrUpstreamNotResolved, lookup)
+	}
+	r := withRefusalHooks(NewRelay(chsession.New(1, relayEnd), plugin.NoopHooks{}, nil, dial))
+	r.failover = f
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	t.Cleanup(cancel)
+	c := &failoverClient{t: t, conn: clientEnd, codec: chproto.NewCodec(clientEnd, chproto.DirToUpstream), relay: r, done: make(chan error, 1)}
+	go func() { c.done <- r.Run(ctx) }()
+
+	if name, err := c.hello(failoverDB); err == nil {
+		t.Fatalf("the hello was answered by %q", name)
+	}
+	if err := <-c.done; !errors.Is(err, plugin.ErrUpstreamNotResolved) || !errors.Is(err, lookup) {
+		t.Fatalf("the relay ended with %v, want the lookup error", err)
+	}
+	if asked, reports := f.state(); len(asked) != 0 || len(reports) != 0 {
+		t.Fatalf("the failover was asked for %v and reported %v", asked, reports)
+	}
+	if hellos, _ := replica.seen(); len(hellos) != 0 {
+		t.Fatalf("the replica received %d hellos", len(hellos))
 	}
 }
 

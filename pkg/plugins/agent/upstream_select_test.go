@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/housegate/housegate/pkg/network"
+	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/registry"
 )
 
@@ -323,7 +324,7 @@ func TestSelector_PickFor_AFailedLookupIsAnError(t *testing.T) {
 	down := errors.New("network state unreachable")
 	failing := &failingHosting{Registry: ns, err: down}
 	got, err := (&Selector{Topology: ns, Databases: failing, Access: ns, Account: "0xalice"}).PickFor(ctx, "onA", fixedRand(1))
-	if !errors.Is(err, down) || got != (Choice{}) || failing.ctx.Value(ctxKey{}) != "handshake" {
+	if !errors.Is(err, down) || !errors.Is(err, plugin.ErrUpstreamNotResolved) || got != (Choice{}) || failing.ctx.Value(ctxKey{}) != "handshake" {
 		t.Fatalf("a failed lookup gave %+v, %v", got, err)
 	}
 	// Without a database nothing is looked up.

@@ -465,7 +465,10 @@ func TestOpenWrites_AgentSwitchesToTheHostingIndexer(t *testing.T) {
 		}),
 	)
 	records := captureLogs(t) // before connecting: the session binds its logger at accept
-	conn := openConnDB(t, agent.Addr, siTenantDB)
+	// No session database: a session that selects the tenant database is
+	// dialed at its host from the start and has nothing to switch. This one
+	// lands on indexer 1, the only indexer of the account's permissions.
+	conn := openConnDB(t, agent.Addr, "")
 	batch, err := conn.PrepareBatch(context.Background(), "INSERT INTO "+siTenantDB+".si_events")
 	if err != nil {
 		t.Fatalf("PrepareBatch: %v", err)
@@ -480,8 +483,8 @@ func TestOpenWrites_AgentSwitchesToTheHostingIndexer(t *testing.T) {
 	if len(switched) != 1 || switched[0]["database"] != siTenantDB || switched[0]["indexer_id"] != float64(2) {
 		t.Fatalf("switch log records = %v, want exactly one switch of %s to indexer 2", switched, siTenantDB)
 	}
-	if err := conn.Exec(context.Background(), "SELECT count() FROM si_events"); err != nil {
-		t.Fatalf("unqualified SELECT after the switch: %v", err)
+	if err := conn.Exec(context.Background(), "SELECT count() FROM "+siTenantDB+".si_events"); err != nil {
+		t.Fatalf("SELECT after the switch: %v", err)
 	}
 	seenOn := func(m *testenv.RewriterMock, prefix string) bool {
 		for _, sql := range m.SeenSQL() {
@@ -491,7 +494,7 @@ func TestOpenWrites_AgentSwitchesToTheHostingIndexer(t *testing.T) {
 		}
 		return false
 	}
-	if !seenOn(hostingMock, "INSERT INTO "+siTenantDB) || !seenOn(hostingMock, "SELECT count() FROM si_events") {
+	if !seenOn(hostingMock, "INSERT INTO "+siTenantDB) || !seenOn(hostingMock, "SELECT count() FROM "+siTenantDB+".si_events") {
 		t.Fatalf("hosting indexer saw %v", hostingMock.SeenSQL())
 	}
 	if seenOn(firstMock, "INSERT INTO "+siTenantDB) {

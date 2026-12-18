@@ -110,6 +110,36 @@ func TestAgent_SelectorPicksPermissioned(t *testing.T) {
 	}
 }
 
+// TestAgent_SelectorDialsTheHost: a session that opens with a database the
+// registry hosts is dialed at its host, also for an account without any
+// permission (a database readable by everyone, or one the host will refuse).
+// That is not the bootstrap tier, and the counter of it does not move.
+func TestAgent_SelectorDialsTheHost(t *testing.T) {
+	server := testenv.StartServerProxy(t, chEnv.Addr)   // auth-off, rewriter-off
+	other := testenv.StartServerProxy(t, "127.0.0.1:1") // an indexer that would answer nothing
+
+	const metric = "clickhouse_proxy_agent_bootstrap_fallback_total"
+	before := metricCounterValue(t, metric)
+
+	agentProxy := testenv.StartAgentProxyWithSelector(t, testenv.AuthTestKey1,
+		testenv.WithPeerAt(1, other),
+		testenv.WithPeerAt(2, server),
+		testenv.WithLogicalDatabaseAt(chEnv.Database, 2),
+		// No WithDatabasePermission: the tiers would pick either indexer.
+	)
+	for i := 0; i < 8; i++ {
+		conn := testenv.OpenConn(t, agentProxy.Addr)
+		var v uint8
+		if err := conn.QueryRow(context.Background(), "SELECT 1").Scan(&v); err != nil || v != 1 {
+			t.Fatalf("session %d: SELECT 1 = %d, %v; want the host of %s to answer", i, v, err, chEnv.Database)
+		}
+		_ = conn.Close()
+	}
+	if delta := metricCounterValue(t, metric) - before; delta != 0 {
+		t.Errorf("a session dialed at the host of its database bumped %s by %v", metric, delta)
+	}
+}
+
 // TestAgent_SelectorBootstrapFallback pins the tier-2 (bootstrap) path:
 // an account with NO database permissions still gets routed to a bound
 // indexer instead of erroring out, so a brand-new account can issue its
@@ -137,7 +167,10 @@ func TestAgent_SelectorBootstrapFallback(t *testing.T) {
 		testenv.WithPeerAt(1, server),
 		// NB: no WithDatabasePermission — the account has no perms, so
 		// Selector's permissioned tier is empty and the bootstrap tier
-		// fires.
+		// fires. The session's database is one the agent's registry does not
+		// host: a database it does host is dialed at its host, whatever the
+		// account's permissions are (TestAgent_SelectorDialsTheHost).
+		testenv.WithoutLogicalDatabase(chEnv.Database),
 	)
 
 	conn := testenv.OpenConn(t, agentProxy.Addr)
