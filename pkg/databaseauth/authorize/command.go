@@ -158,30 +158,38 @@ func (c Command) run(args []string) error {
 	if len(args) == 0 {
 		return usageError{"missing action"}
 	}
+	// No message repeats an argument: a key or an RPC URL with a credential in
+	// the wrong place would end up on the terminal and in logs.
 	action, ok := actions[args[0]]
 	if !ok {
-		return usageError{fmt.Sprintf("unknown action %q", args[0])}
+		return usageError{"unknown action"}
 	}
 
 	fs := flag.NewFlagSet(Name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard) // Run prints the error and the usage itself.
 	// A flag given twice would leave the first value unsigned without a word,
 	// or lengthen a life or widen a grantee that was given first.
+	// refused is the flag that did not take its value, and why. The flag
+	// package's own error quotes the value.
+	var refused string
+	add := func(name string, isBool bool, set func(string) error) {
+		fs.Var(&onceFlag{isBool: isBool, set: set, refuse: func(why string) { refused = "-" + name + ": " + why }}, name, "")
+	}
 	once := func(name string) *string {
 		v := new(string)
-		fs.Var(&onceFlag{set: func(s string) error { *v = s; return nil }}, name, "")
+		add(name, false, func(s string) error { *v = s; return nil })
 		return v
 	}
 	database := once("database")
 	table := once("table")
 	grantee := once("grantee")
 	public := new(bool)
-	fs.Var(&onceFlag{isBool: true, set: func(s string) (err error) { *public, err = strconv.ParseBool(s); return err }}, "public", "")
+	add("public", true, func(s string) (err error) { *public, err = strconv.ParseBool(s); return err })
 	privileges := once("privileges")
 	maxFee := once("max-fee")
 	expires := new(time.Duration)
 	*expires = defaultExpiry
-	fs.Var(&onceFlag{set: func(s string) (err error) { *expires, err = time.ParseDuration(s); return err }}, "expires", "")
+	add("expires", false, func(s string) (err error) { *expires, err = time.ParseDuration(s); return err })
 	network := once("network")
 	rpcURL := once("rpc-url")
 	chainID := once("chain-id")
@@ -191,10 +199,15 @@ func (c Command) run(args []string) error {
 		if errors.Is(err, flag.ErrHelp) {
 			return errHelp
 		}
+		if refused != "" {
+			return usageError{refused}
+		}
+		// A flag that is not defined, or one without its value: the text names
+		// the flag only.
 		return usageError{err.Error()}
 	}
 	if fs.NArg() != 0 {
-		return usageError{fmt.Sprintf("unexpected argument %q", fs.Arg(0))}
+		return usageError{"unexpected argument after the flags"}
 	}
 	explicit := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
@@ -369,6 +382,9 @@ func (c Command) target(explicit map[string]bool, network, rpcURL, chainID, cont
 		}
 		target.Contract = common.HexToAddress(contract)
 	}
+	if target.RPCURL != "" && !validRPCURL(target.RPCURL) {
+		return Network{}, usageError{"the RPC URL is not an http, https, ws or wss URL"}
+	}
 	if target.RPCURL == "" || target.ChainID == 0 || target.Contract == (common.Address{}) {
 		return Network{}, usageError{"-chain-id, -contract and an RPC URL (-rpc-url or $" + EnvRPCURL + ") are required without a network that has them"}
 	}
@@ -429,9 +445,11 @@ func readKeyFile(name string) ([]byte, error) {
 	return b, err
 }
 
-// onceFlag is a flag that refuses a second value. Its text is what set parsed.
+// onceFlag is a flag that refuses a second value. It reports a value it does
+// not take through refuse, without the value.
 type onceFlag struct {
 	set    func(string) error
+	refuse func(why string)
 	isBool bool
 	seen   bool
 }
@@ -442,34 +460,58 @@ func (f *onceFlag) String() string { return "" }
 func (f *onceFlag) IsBoolFlag() bool { return f.isBool }
 
 func (f *onceFlag) Set(s string) error {
+	why := ""
 	if f.seen {
-		return errors.New("the flag is given twice")
+		why = "the flag is given twice"
+	} else if f.seen = true; f.set(s) != nil {
+		why = "the value does not parse"
 	}
-	f.seen = true
-	if err := f.set(s); err != nil {
-		return errors.New("parse error")
+	if why == "" {
+		return nil
 	}
-	return nil
+	f.refuse(why)
+	return errors.New(why)
+}
+
+// validRPCURL reports whether raw is a URL the chain client can dial. Checked
+// here because the client's own error for a URL that does not parse quotes it.
+func validRPCURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	switch u.Scheme {
+	case "http", "https", "ws", "wss":
+		return true
+	}
+	return false
 }
 
 // withoutURL is the text of an error from the chain RPC without the URL, whose
-// path, query or user information can hold a credential of the endpoint.
+// path, query or user information can hold a credential of the endpoint. An
+// error text can hold the URL as it is or quoted, with its special characters
+// escaped, so each part is looked for in both forms.
 func withoutURL(err error, rawURL string) string {
 	msg := err.Error()
-	secrets := []string{rawURL}
+	parts := []string{rawURL}
 	if u, parseErr := url.Parse(rawURL); parseErr == nil {
-		secrets = append(secrets, u.String(), u.Redacted(), u.RequestURI(), u.EscapedPath(), u.Path, u.RawQuery)
+		parts = append(parts, u.String(), u.Redacted(), u.RequestURI(), u.EscapedPath(), u.Path, u.RawQuery)
 		if u.User != nil {
 			password, _ := u.User.Password()
-			secrets = append(secrets, u.User.String(), u.User.Username(), password)
+			parts = append(parts, u.User.String(), u.User.Username(), password)
+		}
+	}
+	var secrets []string
+	for _, part := range parts {
+		if len(part) > 1 {
+			quoted := strconv.Quote(part)
+			secrets = append(secrets, part, quoted[1:len(quoted)-1])
 		}
 	}
 	// Longest first, so that a part does not break up the whole.
 	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
 	for _, secret := range secrets {
-		if len(secret) > 1 {
-			msg = strings.ReplaceAll(msg, secret, "<rpc-url>")
-		}
+		msg = strings.ReplaceAll(msg, secret, "<rpc-url>")
 	}
 	return msg
 }

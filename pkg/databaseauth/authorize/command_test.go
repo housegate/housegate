@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -238,10 +239,12 @@ func TestRun_Target(t *testing.T) {
 		// An empty flag is not "not given": the preset and the environment do not fill in.
 		"an empty RPC URL": {env: map[string]string{EnvRPCURL: "http://env.invalid"}, args: []string{"-rpc-url", ""}, wantExit: 2, wantErr: "-rpc-url is empty"},
 		// The RPC does not decide what is signed for: another chain behind it is refused.
-		"the RPC serves another chain": {chain: 1, wantExit: 1, wantRPC: presetRPC, wantErr: "unexpected chain ID"},
-		"chain id zero":                {args: []string{"-chain-id", "0"}, wantExit: 2, wantErr: "-chain-id is a positive number"},
-		"no contract address":          {args: []string{"-contract", "0x12"}, wantExit: 2, wantErr: "-contract is not a contract address"},
-		"the zero contract":            {args: []string{"-contract", common.Address{}.Hex()}, wantExit: 2, wantErr: "-contract is not a contract address"},
+		"the RPC serves another chain":               {chain: 1, wantExit: 1, wantRPC: presetRPC, wantErr: "unexpected chain ID"},
+		"chain id zero":                              {args: []string{"-chain-id", "0"}, wantExit: 2, wantErr: "-chain-id is a positive number"},
+		"no contract address":                        {args: []string{"-contract", "0x12"}, wantExit: 2, wantErr: "-contract is not a contract address"},
+		"an RPC URL that is none":                    {args: []string{"-rpc-url", "rpc.invalid/token-c0ffee"}, wantExit: 2, wantErr: "the RPC URL is not an http, https, ws or wss URL"},
+		"an RPC URL of the environment that is none": {env: map[string]string{EnvRPCURL: "file:///token-c0ffee"}, wantExit: 2, wantErr: "the RPC URL is not an http, https, ws or wss URL"},
+		"the zero contract":                          {args: []string{"-contract", common.Address{}.Hex()}, wantExit: 2, wantErr: "-contract is not a contract address"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -365,9 +368,9 @@ func TestRun_RefusesArguments(t *testing.T) {
 		wantErr string
 	}{
 		"no action":                       {nil, "missing action"},
-		"an unknown action":               {[]string{"alter-table", "-database", "demo"}, `unknown action "alter-table"`},
+		"an unknown action":               {[]string{"alter-table", "-database", "demo"}, "unknown action"},
 		"an unknown flag":                 {[]string{"drop-database", "-database", "demo", "-force"}, "flag provided but not defined"},
-		"a stray argument":                {[]string{"drop-database", "-database", "demo", "now"}, `unexpected argument "now"`},
+		"a stray argument":                {[]string{"drop-database", "-database", "demo", "now"}, "unexpected argument after the flags"},
 		"no database":                     {[]string{"drop-database"}, "-database is required"},
 		"a table for a database":          {[]string{"drop-database", "-database", "demo", "-table", "foo"}, "-table is required for create-table"},
 		"create-table without a table":    {[]string{"create-table", "-database", "demo", "-max-fee", "1"}, "-table is required for create-table"},
@@ -398,12 +401,12 @@ func TestRun_RefusesArguments(t *testing.T) {
 		"no life":                         {[]string{"drop-database", "-database", "demo", "-expires", "0"}, "-expires is between"},
 		"a life too short for the lookup": {[]string{"drop-database", "-database", "demo", "-expires", "9s"}, "-expires is between 10s and 10m0s"},
 		"an empty table":                  {[]string{"create-table", "-database", "demo", "-table", "", "-max-fee", "1"}, "-table is required for create-table"},
-		"privileges given twice":          {[]string{"grant", "-database", "demo", "-grantee", g, "-privileges", "read", "-privileges", "write"}, "for flag -privileges: the flag is given twice"},
-		"a database given twice":          {[]string{"drop-database", "-database", "demo", "-database", "other"}, "for flag -database: the flag is given twice"},
-		"a life given twice":              {[]string{"drop-database", "-database", "demo", "-expires", "30s", "-expires", "10m"}, "for flag -expires: the flag is given twice"},
-		"everyone given twice":            {[]string{"grant", "-database", "demo", "-privileges", "read", "-public=false", "-grantee", g, "-public"}, "invalid boolean flag public: the flag is given twice"},
-		"a life that is no duration":      {[]string{"drop-database", "-database", "demo", "-expires", "soon"}, `invalid value "soon" for flag -expires: parse error`},
-		"everyone that is no boolean":     {[]string{"grant", "-database", "demo", "-privileges", "read", "-public=maybe"}, `invalid boolean value "maybe" for -public: parse error`},
+		"privileges given twice":          {[]string{"grant", "-database", "demo", "-grantee", g, "-privileges", "read", "-privileges", "write"}, "-privileges: the flag is given twice"},
+		"a database given twice":          {[]string{"drop-database", "-database", "demo", "-database", "other"}, "-database: the flag is given twice"},
+		"a life given twice":              {[]string{"drop-database", "-database", "demo", "-expires", "30s", "-expires", "10m"}, "-expires: the flag is given twice"},
+		"everyone given twice":            {[]string{"grant", "-database", "demo", "-privileges", "read", "-public=false", "-grantee", g, "-public"}, "-public: the flag is given twice"},
+		"a life that is no duration":      {[]string{"drop-database", "-database", "demo", "-expires", "soon"}, "-expires: the value does not parse"},
+		"everyone that is no boolean":     {[]string{"grant", "-database", "demo", "-privileges", "read", "-public=maybe"}, "-public: the value does not parse"},
 		"too long a life":                 {[]string{"drop-database", "-database", "demo", "-expires", "10m1s"}, "-expires is between"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -415,6 +418,36 @@ func TestRun_RefusesArguments(t *testing.T) {
 			}
 			if got.stdout != "" || len(got.dialed) != 0 {
 				t.Fatalf("stdout %q, dialed %v", got.stdout, got.dialed)
+			}
+		})
+	}
+}
+
+// No message repeats an argument: a value in the wrong place can be a key or
+// an RPC URL with a credential in it.
+func TestRun_MessagesRepeatNoArgument(t *testing.T) {
+	const secret = "c0ffee-secret"
+	rpc := "https://user:" + secret + "@rpc.invalid/" + secret + "?key=" + secret
+	for name, args := range map[string][]string{
+		"an RPC URL given twice":       {"drop-database", "-database", "demo", "-rpc-url", "https://rpc.invalid/first", "-rpc-url", rpc},
+		"a key file given twice":       {"drop-database", "-database", "demo", "-key-file", "one", "-key-file", secret},
+		"a key as the action":          {secret},
+		"a key after the flags":        {"drop-database", "-database", "demo", secret},
+		"an RPC URL with a line end":   {"drop-database", "-database", "demo", "-rpc-url", rpc + "\n"},
+		"an RPC URL with a control":    {"drop-database", "-database", "demo", "-rpc-url", "https://user:" + secret + "\x7f@rpc.invalid"},
+		"an RPC URL with a quote":      {"drop-database", "-database", "demo", "-rpc-url", `https://user:"` + secret + `@rpc.invalid`},
+		"an RPC URL without a scheme":  {"drop-database", "-database", "demo", "-rpc-url", "user:" + secret + "@rpc.invalid"},
+		"a life that is a secret":      {"drop-database", "-database", "demo", "-expires", secret},
+		"a chain id that is a secret":  {"drop-database", "-database", "demo", "-chain-id", secret},
+		"a contract that is a secret":  {"drop-database", "-database", "demo", "-contract", secret},
+		"a grantee that is a secret":   {"grant", "-database", "demo", "-privileges", "read", "-grantee", secret},
+		"a fee that is a secret":       {"create-database", "-database", "demo", "-max-fee", secret},
+		"privileges that are a secret": {"grant", "-database", "demo", "-grantee", grantee.Hex(), "-privileges", secret},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := exec(t, 31337, map[string]string{EnvKey: keyOne}, args...)
+			if got.exit != 2 || got.stdout != "" || len(got.dialed) != 0 || strings.Contains(got.stderr, secret) {
+				t.Fatalf("exit %d, stdout %q, dialed %v, stderr %q", got.exit, got.stdout, got.dialed, got.stderr)
 			}
 		})
 	}
@@ -441,10 +474,15 @@ func TestRun_RPCErrorsHideTheURL(t *testing.T) {
 	const rpcURL = "https://user:hunter2@rpc.invalid/v1/token-c0ffee?key=sesame"
 	failure := errors.New(`Post "` + rpcURL + `": dial tcp: lookup rpc.invalid: no such host`)
 	for name, tc := range map[string]struct {
+		rpcURL           string
 		dialErr, callErr error
 		want             string
 	}{
-		"dial":         {dialErr: failure, want: "connect to the chain RPC: Post \"<rpc-url>\": dial tcp"},
+		"dial": {dialErr: failure, want: "connect to the chain RPC: Post \"<rpc-url>\": dial tcp"},
+		// Quoted by the client, the URL has its special characters escaped.
+		"dial, a backslash in the path": {rpcURL: `https://rpc.invalid/v1/tok\en-c0ffee?key=sesame`,
+			dialErr: fmt.Errorf("Post %q: dial tcp: lookup rpc.invalid: no such host", `https://rpc.invalid/v1/tok\en-c0ffee?key=sesame`),
+			want:    "connect to the chain RPC: Post \"<rpc-url>\": dial tcp"},
 		"nonce lookup": {callErr: failure, want: "read database nonce: Post \"<rpc-url>\": dial tcp"},
 		"a contract without databaseNonce": {callErr: errors.New("execution reverted"),
 			want: "read database nonce: execution reverted (does the contract " + presetContract.Hex() + " on chain 31337 take signed actions?)"},
@@ -463,11 +501,15 @@ func TestRun_RPCErrorsHideTheURL(t *testing.T) {
 					return chain{id: 31337, asked: &asked, callErr: tc.callErr}, func() {}, nil
 				},
 			}
-			exit := cmd.Run("housegate", []string{"drop-database", "-database", "demo", "-rpc-url", rpcURL, "-chain-id", "31337", "-contract", presetContract.Hex()})
+			url := rpcURL
+			if tc.rpcURL != "" {
+				url = tc.rpcURL
+			}
+			exit := cmd.Run("housegate", []string{"drop-database", "-database", "demo", "-rpc-url", url, "-chain-id", "31337", "-contract", presetContract.Hex()})
 			if exit != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), tc.want) {
 				t.Fatalf("exit %d, stdout %q, stderr %q", exit, stdout.String(), stderr.String())
 			}
-			for _, secret := range []string{"hunter2", "token-c0ffee", "sesame", "user:"} {
+			for _, secret := range []string{"hunter2", "c0ffee", "sesame", "user:"} {
 				if strings.Contains(stderr.String(), secret) {
 					t.Fatalf("stderr shows %q: %q", secret, stderr.String())
 				}
