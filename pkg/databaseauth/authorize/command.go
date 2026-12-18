@@ -165,19 +165,23 @@ func (c Command) run(args []string) error {
 
 	fs := flag.NewFlagSet(Name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard) // Run prints the error and the usage itself.
-	// A flag given twice would leave the first value unsigned without a word.
+	// A flag given twice would leave the first value unsigned without a word,
+	// or lengthen a life or widen a grantee that was given first.
 	once := func(name string) *string {
 		v := new(string)
-		fs.Var(&onceFlag{value: v}, name, "")
+		fs.Var(&onceFlag{set: func(s string) error { *v = s; return nil }}, name, "")
 		return v
 	}
 	database := once("database")
 	table := once("table")
 	grantee := once("grantee")
-	public := fs.Bool("public", false, "")
+	public := new(bool)
+	fs.Var(&onceFlag{isBool: true, set: func(s string) (err error) { *public, err = strconv.ParseBool(s); return err }}, "public", "")
 	privileges := once("privileges")
 	maxFee := once("max-fee")
-	expires := fs.Duration("expires", defaultExpiry, "")
+	expires := new(time.Duration)
+	*expires = defaultExpiry
+	fs.Var(&onceFlag{set: func(s string) (err error) { *expires, err = time.ParseDuration(s); return err }}, "expires", "")
 	network := once("network")
 	rpcURL := once("rpc-url")
 	chainID := once("chain-id")
@@ -425,24 +429,26 @@ func readKeyFile(name string) ([]byte, error) {
 	return b, err
 }
 
-// onceFlag is a string flag that refuses a second value.
+// onceFlag is a flag that refuses a second value. Its text is what set parsed.
 type onceFlag struct {
-	value *string
-	set   bool
+	set    func(string) error
+	isBool bool
+	seen   bool
 }
 
-func (f *onceFlag) String() string {
-	if f.value == nil {
-		return ""
-	}
-	return *f.value
-}
+func (f *onceFlag) String() string { return "" }
+
+// IsBoolFlag lets a boolean flag stand without a value.
+func (f *onceFlag) IsBoolFlag() bool { return f.isBool }
 
 func (f *onceFlag) Set(s string) error {
-	if f.set {
+	if f.seen {
 		return errors.New("the flag is given twice")
 	}
-	f.set, *f.value = true, s
+	f.seen = true
+	if err := f.set(s); err != nil {
+		return errors.New("parse error")
+	}
 	return nil
 }
 

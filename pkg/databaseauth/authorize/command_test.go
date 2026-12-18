@@ -400,6 +400,10 @@ func TestRun_RefusesArguments(t *testing.T) {
 		"an empty table":                  {[]string{"create-table", "-database", "demo", "-table", "", "-max-fee", "1"}, "-table is required for create-table"},
 		"privileges given twice":          {[]string{"grant", "-database", "demo", "-grantee", g, "-privileges", "read", "-privileges", "write"}, "for flag -privileges: the flag is given twice"},
 		"a database given twice":          {[]string{"drop-database", "-database", "demo", "-database", "other"}, "for flag -database: the flag is given twice"},
+		"a life given twice":              {[]string{"drop-database", "-database", "demo", "-expires", "30s", "-expires", "10m"}, "for flag -expires: the flag is given twice"},
+		"everyone given twice":            {[]string{"grant", "-database", "demo", "-privileges", "read", "-public=false", "-grantee", g, "-public"}, "invalid boolean flag public: the flag is given twice"},
+		"a life that is no duration":      {[]string{"drop-database", "-database", "demo", "-expires", "soon"}, `invalid value "soon" for flag -expires: parse error`},
+		"everyone that is no boolean":     {[]string{"grant", "-database", "demo", "-privileges", "read", "-public=maybe"}, `invalid boolean value "maybe" for -public: parse error`},
 		"too long a life":                 {[]string{"drop-database", "-database", "demo", "-expires", "10m1s"}, "-expires is between"},
 	} {
 		t.Run(name, func(t *testing.T) {
