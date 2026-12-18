@@ -1458,7 +1458,7 @@ func buildAgentDialer(opts Options, rf *redisFactory, signerAddress, routingAcco
 		// the cost is a single syscall per session — negligible against
 		// the TCP dial that follows.
 		r := rand.New(rand.NewSource(time.Now().UnixNano()))
-		choice, err := selector.PickFor(database, r)
+		choice, err := selector.PickFor(ctx, database, r)
 		if err != nil {
 			return nil, fmt.Errorf("agent select upstream: %w", err)
 		}

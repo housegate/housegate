@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"math/rand"
 
 	"github.com/housegate/housegate/pkg/registry"
@@ -67,21 +69,41 @@ func (c Choice) Addr() string {
 }
 
 // PickFor chooses the indexer for a session that opened with database
-// selected: the indexer hosting it, when the registry knows the database and
-// that indexer advertises a housegate port. The account's permissions are not
+// selected: the indexer hosting it. The account's permissions are not
 // consulted, so a database the account may read through a grant to everyone
 // is reached too, and a session the host will refuse is refused by the host,
-// with its own error. Without a database, with one the registry does not know
-// (a name that is not a logical database, or one created a moment ago), or
-// with a host that advertises no port, it falls back to Pick.
-func (s *Selector) PickFor(database string, r *rand.Rand) (Choice, error) {
-	if database != "" && s.Topology != nil && s.Databases != nil {
-		// A database that is being deleted is not routed to, like one that
-		// does not exist (registry.Database.PendingDelete).
-		if info, ok := s.Databases.Get(database); ok && !info.PendingDelete {
-			if addr, ok := s.Topology.ProxyByIndexerId(info.IndexerId); ok && dialable(addr) {
-				return Choice{IndexerId: info.IndexerId, Address: addr, IsHost: true}, nil
-			}
+// with its own error.
+//
+// Without a database, or with one the registry does not host (a name that is
+// not a logical database, one created a moment ago, one that is being
+// deleted), it falls back to Pick.
+//
+// A lookup that fails is an error, not a fallback: the session named a
+// database, and on a network whose servers take no relayed session another
+// indexer cannot serve it, so a random pick would only turn a failed lookup
+// into a misleading refusal. The same holds for a database whose host is
+// unknown or advertises no housegate address. A registry that cannot tell a
+// failed lookup from a miss (no registry.DatabaseHosting) is asked with Get,
+// and what it cannot place falls back.
+func (s *Selector) PickFor(ctx context.Context, database string, r *rand.Rand) (Choice, error) {
+	if database == "" || s.Topology == nil || s.Databases == nil {
+		return s.Pick(r)
+	}
+	if hosting, ok := s.Databases.(registry.DatabaseHosting); ok {
+		addr, indexerID, hosted, err := hosting.DatabaseHosting(ctx, database)
+		if err != nil {
+			return Choice{}, fmt.Errorf("resolve the indexer hosting database %s: %w", database, err)
+		}
+		if hosted {
+			return Choice{IndexerId: indexerID, Address: addr, IsHost: true}, nil
+		}
+		return s.Pick(r)
+	}
+	// A database that is being deleted is not routed to, like one that does
+	// not exist (registry.Database.PendingDelete).
+	if info, ok := s.Databases.Get(database); ok && !info.PendingDelete {
+		if addr, ok := s.Topology.ProxyByIndexerId(info.IndexerId); ok && dialable(addr) {
+			return Choice{IndexerId: info.IndexerId, Address: addr, IsHost: true}, nil
 		}
 	}
 	return s.Pick(r)
