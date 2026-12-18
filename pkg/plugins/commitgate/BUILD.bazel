@@ -32,6 +32,7 @@ go_test(
         "//pkg/chproto",
         "//pkg/chsession",
         "//pkg/databaseauth",
+        "//pkg/databaseauth/authorize",
         "//pkg/ffifetch/ffitest",
         "//pkg/network",
         "//pkg/plugin",

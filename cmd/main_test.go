@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
+
 	"github.com/housegate/housegate/pkg/cli"
 	"github.com/housegate/housegate/pkg/config"
 	"github.com/housegate/housegate/pkg/siconfig"
@@ -129,4 +131,59 @@ func TestNoFlagsOutsideTheFlagSet(t *testing.T) {
 			t.Errorf("a dependency registers -%s on flag.CommandLine, which cli.Main does not parse", f.Name)
 		}
 	})
+}
+
+// database-authorize signs for the networks an agent can join by name, and for
+// the chain that the agent verifies their endpoints against.
+func TestDatabaseAuthorize_NetworksMatchTheAgentPresets(t *testing.T) {
+	cmd := databaseAuthorize()
+	presets := siconfig.SentioNetworkPresets()
+	if _, ok := cmd.Networks[cmd.DefaultNetwork]; !ok || cmd.DefaultNetwork != siconfig.DefaultNetwork {
+		t.Fatalf("default network %q has no Databases contract", cmd.DefaultNetwork)
+	}
+	for name, network := range cmd.Networks {
+		preset, ok := presets[name]
+		if !ok {
+			t.Errorf("%s is not an agent preset", name)
+			continue
+		}
+		if network.ChainID == 0 || network.ChainID != preset.EndpointChainID {
+			t.Errorf("%s: chain %d, the agent preset has %d", name, network.ChainID, preset.EndpointChainID)
+		}
+		if network.Contract == (common.Address{}) || !strings.HasPrefix(network.RPCURL, "https://") {
+			t.Errorf("%s: contract %s, RPC %q", name, network.Contract, network.RPCURL)
+		}
+	}
+	// What a signature of devnet2 is for: the `databases` entry of the network's
+	// AddressBook on chain 7892301. A change of either makes every prefix void.
+	if got := cmd.Networks["devnet2"]; got.ChainID != 7892301 || got.Contract != common.HexToAddress("0x5557d2CC6EC8138407a69019D05399EBda7B3614") {
+		t.Errorf("devnet2 signs for chain %d, contract %s", got.ChainID, got.Contract)
+	}
+}
+
+// The program has the verb: it answers for itself and does not start a proxy.
+func TestMain_DatabaseAuthorize(t *testing.T) {
+	for args, want := range map[string]struct {
+		exit           int
+		stdout, stderr string
+	}{
+		"database-authorize --help":                      {0, "usage: housegate database-authorize <action>", ""},
+		"database-authorize drop-database":               {2, "", "database-authorize: -database is required"},
+		"database-authorize drop-database -database foo": {2, "", "database-authorize: no key"},
+	} {
+		t.Run(args, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0])
+			cmd.Dir = t.TempDir()
+			cmd.Env = []string{"CMD_TEST_MAIN_ARGS=" + args, "HOME=" + t.TempDir()}
+			var stdout, stderr strings.Builder
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			_ = cmd.Run()
+			if got := cmd.ProcessState.ExitCode(); got != want.exit || !strings.Contains(stdout.String(), want.stdout) ||
+				!strings.Contains(stderr.String(), want.stderr) || (want.stdout == "" && stdout.Len() != 0) || (want.stderr == "" && strings.Contains(stderr.String(), "database-authorize")) {
+				t.Fatalf("exit %d, stdout %q, stderr %q", got, stdout.String(), stderr.String())
+			}
+		})
+	}
 }
