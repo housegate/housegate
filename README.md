@@ -520,7 +520,41 @@ With only a key and no config file the agent joins `devnet2`, discovers the netw
 
 #### Signing registry mutations
 
-When the host enforces the EIP-712 Databases contract, an agent login alone cannot authorize a registry mutation. A Go client can use [pkg/databaseauth](pkg/databaseauth/authorization.go) to approve one action locally before sending its SQL through the agent. Pin the chain ID and Databases **proxy** address from a trusted deployment. Supply an authenticated Ethereum RPC client, a context with a timeout, and the effective account's secp256k1 key. In operator mode the owner signs the action and the operator signs the query JWS.
+When the host enforces the EIP-712 Databases contract, an agent login alone cannot authorize a registry mutation: `CREATE DATABASE`, `DROP DATABASE`, `CREATE TABLE` in a user database, and `GRANT` / `REVOKE` on a database each need an authorization for that one action, signed by the account the statement runs as (the agent's account, or the owner it acts for with an operator key). The authorization is a comment in front of the statement.
+
+From a shell, `housegate database-authorize` signs one action and prints the prefix. Take the prefix first and send the statement only when signing succeeded, with nothing between the two; a statement sent without its prefix is refused, and still costs a query:
+
+```bash
+export HOUSEGATE_AGENT_KEY="$(cat ~/.config/housegate/agent.key)"   # the account that owns and pays
+sign() { housegate database-authorize "$@"; }
+ch()   { clickhouse-client --host 127.0.0.1 --port 9000 "$@"; }       # reads the statement from stdin
+
+p="$(sign create-database -database demo -max-fee 10000000000000)" &&
+  printf '%s' "${p}CREATE DATABASE demo" | ch
+# For a database that exists, select it, so that the session is on the indexer that hosts it.
+p="$(sign create-table -database demo -table events -max-fee 10000000000000)" &&
+  printf '%s' "${p}CREATE TABLE demo.events (id UInt64) ENGINE = MergeTree ORDER BY id" | ch --database demo
+p="$(sign grant -database demo -grantee 0x2222222222222222222222222222222222222222 -privileges read)" &&
+  printf '%s' "${p}GRANT SELECT ON demo.* TO \`0x2222222222222222222222222222222222222222\`" | ch --database demo
+p="$(sign revoke -database demo -grantee 0x2222222222222222222222222222222222222222 -privileges read)" &&
+  printf '%s' "${p}REVOKE SELECT ON demo.* FROM \`0x2222222222222222222222222222222222222222\`" | ch --database demo
+# Everyone may read: -public, and the zero address with all its 40 digits in the statement.
+p="$(sign grant -database demo -public -privileges read)" &&
+  printf '%s' "${p}GRANT SELECT ON demo.* TO \`0x0000000000000000000000000000000000000000\`" | ch --database demo
+p="$(sign drop-database -database demo)" &&
+  printf '%s' "${p}DROP DATABASE demo" | ch --database demo
+```
+
+- `-max-fee` is required for the two creations and is the most the creation may cost, in token base units (10^18 to a token; the example's `10000000000000` is 0.00001). The charge is the network's current price for the creation, taken from the account's Billing balance. A price above the cap refuses the statement; for a new database, a cap below the price of every indexer reads as no indexer being available. It caps nothing else: every statement is also charged as a query, as always.
+- Permissions are three bits per database and account, not ClickHouse privileges. `-privileges` is `read`, `write`, `admin` or a comma-separated list, and has to be the union of what the statement's privileges stand for: `SELECT`, `SHOW ...`, `EXISTS` and `dictGet` are read; `INSERT`, `ALTER UPDATE`, `ALTER DELETE`, `OPTIMIZE` and `TRUNCATE` are write; `CREATE TABLE`, `DROP TABLE`, `RENAME TABLE` and the other privileges that begin with `CREATE`, `DROP`, `RENAME` or `ALTER` followed by what they act on are admin; `ALL` is all three. Name a privilege in full: a bare `CREATE`, `DROP` or `ALTER` stands for none of the three and is refused. Write includes reading, and creating and dropping tables, so `GRANT INSERT` gives more than inserts, and revoking read from an account that keeps write takes nothing away. `-public` in place of `-grantee` signs for everyone (read only); the statement then names the zero address as the grantee, written out as in the example.
+- A new database name starts with a letter and has letters, digits and single underscores between them, 63 characters at most. The command refuses to sign for another one.
+- A prefix is good for one statement and for `-expires` (2 minutes by default, 10 seconds to 10 minutes), and it is a bearer authorization until then: keep it out of logs, and pass the statement on stdin as above, not as an argument, which a process listing shows. It ends with one space, which belongs to it: the shell's `$(...)` keeps it, a tool that trims whitespace does not. The signature covers the database's current nonce, so sign right before sending, one action per database at a time, and after an uncertain outcome look at the state on chain before signing again.
+- The key is read from `-key-file`, else `HOUSEGATE_DATABASE_KEY`, else `HOUSEGATE_AGENT_KEY`; never pass it as an argument. With an operator key the agent signs the query and the owner's key signs here: give it with `-key-file`, which keeps it out of the environment of the shell, and the command refuses the agent's key when `HOUSEGATE_AGENT_OWNER` names another account. No flag is given twice.
+- `-network` (default `devnet2`, also `HOUSEGATE_NETWORK`) pins the chain id and the Databases proxy that are signed for. `-chain-id` and `-contract` replace them, and both are required for a network the binary has no pin for, together with an RPC URL. `-rpc-url` (also `HOUSEGATE_CHAIN_RPC_URL`) names the chain RPC. It cannot change what is signed for, but it supplies the nonce: a wrong one yields a prefix that the host refuses now, and one for the next nonce would become good once another action of the database went through. Use an endpoint you trust.
+- The contract behind the proxy has to take signed actions. On a network whose contracts are older the command stops with `read database nonce: execution reverted`.
+- `clickhouse-client` sends the comment as it is. Another client has to keep it in front of the statement unchanged; the host refuses the statement otherwise.
+
+A Go client can use [pkg/databaseauth](pkg/databaseauth/authorization.go) directly to approve one action locally before sending its SQL through the agent. Pin the chain ID and Databases **proxy** address from a trusted deployment. Supply an authenticated Ethereum RPC client, a context with a timeout, and the effective account's secp256k1 key. In operator mode the owner signs the action and the operator signs the query JWS.
 
 ```go
 req := databaseauth.Request{

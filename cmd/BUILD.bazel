@@ -11,8 +11,10 @@ go_library(
     deps = [
         "//:housegate",
         "//pkg/cli",
+        "//pkg/databaseauth/authorize",
         "//pkg/siconfig",
         "//pkg/simodule",
+        "@com_github_ethereum_go_ethereum//common",
     ],
 )
 
@@ -37,5 +39,6 @@ go_test(
         "//pkg/cli",
         "//pkg/config",
         "//pkg/siconfig",
+        "@com_github_ethereum_go_ethereum//common",
     ],
 )

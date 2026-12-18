@@ -30,6 +30,10 @@ type App struct {
 	Modules []housegate.Module
 	// Extensions add to the command line. They are called in this order.
 	Extensions []Extension
+	// Subcommands are verbs of the program that do something else than run a
+	// proxy. Main tries them after its own (secret-*, fetch-rewriter-lib), which
+	// a Subcommand cannot replace.
+	Subcommands []Subcommand
 	// Presets are the networks that -network can name. An agent without a config
 	// file and without -network joins DefaultNetwork, or none when that is empty.
 	Presets        map[string]config.AgentNetworkPreset
@@ -37,6 +41,16 @@ type App struct {
 	// Version returns the text that -version prints. Nil stands for version.Info
 	// of pkg/version.
 	Version func() string
+}
+
+// Subcommand is one verb: `<program> <Name> <args>` calls Run with the
+// program's name and the arguments after the verb, and the process exits with
+// what Run returns. Nothing of the proxy is set up for it: it parses its own
+// arguments and writes to the standard streams itself. `<program> help <Name>`
+// calls Run with the one argument "-h".
+type Subcommand struct {
+	Name string
+	Run  func(program string, args []string) int
 }
 
 // Extension adds flags to the command line, usually those of a module.
@@ -76,6 +90,18 @@ func Main(app App) int {
 	}
 	if handled, exit := fetchSubcommand(app.Name, args); handled {
 		return exit
+	}
+	if len(args) > 0 {
+		// `help <verb>` is the verb's own help, as for the secret verbs.
+		verb, rest := args[0], args[1:]
+		if verb == "help" && len(args) > 1 {
+			verb, rest = args[1], []string{"-h"}
+		}
+		for _, sub := range app.Subcommands {
+			if sub.Name != "" && sub.Name == verb && sub.Run != nil {
+				return sub.Run(app.Name, rest)
+			}
+		}
 	}
 
 	// Install the console handler before anything logs so our slog-based

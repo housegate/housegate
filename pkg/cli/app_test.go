@@ -32,7 +32,14 @@ const testKey = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 func TestMain(m *testing.M) {
 	if args := os.Getenv("CLI_TEST_MAIN_ARGS"); args != "" {
 		os.Args = append(os.Args[:1], strings.Split(args, "|")...)
-		os.Exit(Main(App{Name: "coretest"}))
+		os.Exit(Main(App{Name: "coretest", Subcommands: []Subcommand{
+			{Name: "echo-args", Run: func(program string, args []string) int {
+				fmt.Println(program + " got " + strings.Join(args, ","))
+				return 7
+			}},
+			// A name of Main's own verbs: never reached.
+			{Name: "secret-keygen", Run: func(string, []string) int { return 9 }},
+		}}))
 	}
 	setEnv(nil) // the housegate configuration of this machine is not part of a test
 	os.Exit(m.Run())
@@ -526,6 +533,14 @@ func TestMain_ExitCodes(t *testing.T) {
 		{args: []string{"secret-edit"}, exit: 2, stderr: "usage: coretest secret-edit "},
 		{args: []string{"help", "secret-edit"}, stderr: "coretest secret commands:\n\n  secret-keygen "},
 		{args: []string{"fetch-rewriter-lib", "-tag", ""}, exit: 2, stderr: "usage: coretest fetch-rewriter-lib "},
+		// A subcommand of the app gets the arguments after its verb, flags of the
+		// proxy included, and its exit code is the program's.
+		{args: []string{"echo-args", "one", "-version"}, exit: 7, stdout: "coretest got one,-version\n"},
+		{args: []string{"echo-args"}, exit: 7, stdout: "coretest got \n"},
+		// `help <verb>` asks the verb for its help.
+		{args: []string{"help", "echo-args"}, exit: 7, stdout: "coretest got -h\n"},
+		// Only the first argument is a verb.
+		{args: []string{"-version", "echo-args"}, stdout: "housegate (devel)"},
 		{args: []string{"-state", state, "-listen", "127.0.0.1:0", "-metrics-listen", "127.0.0.1:0"}, signal: syscall.SIGTERM, stderr: "\thousegate listening\t"},
 		{args: []string{"-state", state, "-listen", "127.0.0.1:0", "-metrics-listen", "127.0.0.1:0"}, signal: os.Interrupt, stderr: "\thousegate listening\t"},
 	} {

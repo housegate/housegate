@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/housegate/housegate/pkg/databaseauth/authorize"
 	"github.com/housegate/housegate/pkg/sqlmeta"
 )
 
@@ -276,5 +277,21 @@ func TestNormalizeEthereumAddress_Errors(t *testing.T) {
 				t.Fatalf("expected error for %q, got nil", in)
 			}
 		})
+	}
+}
+
+// database-authorize signs a CREATE DATABASE only for a name that this observer
+// lets through: its copy of the rule has to say the same for every name.
+func TestArgsValidator_AgreesWithDatabaseAuthorize(t *testing.T) {
+	o := NewArgsValidatorObserver()
+	for _, name := range []string{
+		"a", "foo", "Foo", "foo123", "foo_bar", "foo_bar_baz", "a1_b2_c3", strings.Repeat("a", 63),
+		"", "1foo", "_foo", "foo_", "foo__bar", "foo-bar", "foo.bar", "foo bar", "foo$", "测试", strings.Repeat("a", 64),
+		"foo\n", "foo_1", "A", "a_", "_", "0",
+	} {
+		accepted := o.BeforeStatement(context.Background(), nameEvent(name)) == nil
+		if got := authorize.ValidNewDatabaseName(name); got != accepted {
+			t.Errorf("%q: database-authorize takes it: %v, the observer: %v", name, got, accepted)
+		}
 	}
 }
