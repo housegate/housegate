@@ -343,14 +343,16 @@ A full example block lives in [configs/local.server.yaml](configs/local.server.y
 
 ### `network_state`
 
-`network_state.source` is polymorphic, auto-detected by suffix:
+`network_state.source` is polymorphic, auto-detected by its form:
 
 - ends with `.yaml` / `.yml` → loaded as a static fixture into `InMemoryNetworkState` at startup. Schema in [pkg/network/yaml.go](pkg/network/yaml.go); example in [configs/local.network_state.yaml](configs/local.network_state.yaml).
-- anything else → Redis address for the statemirror consumer. Empty falls back to `redis_default_addr`.
+- starts with `http://` or `https://` → the JSON-RPC endpoint of a storage node that serves the network state.
+- anything else → Redis address for the statemirror consumer. Empty falls back to `redis_default_addr`. The standalone binary refuses this form at startup: only a program that embeds House Gate and passes its own network state can use it.
 
 ```yaml
 network_state: { source: "configs/local.network_state.yaml" }   # YAML mode
-network_state: { source: "redis.internal:6379" }                # Redis mode
+network_state: { source: "http://node:10003" }                  # RPC mode
+network_state: { source: "redis.internal:6379" }                # Redis mode (embedders only)
 ```
 
 Env-var fallback: `HOUSEGATE_NETWORK_STATE_SOURCE` (modern) and `HOUSEGATE_NETWORK_STATE_REDIS` (legacy, Redis-only).
@@ -595,6 +597,7 @@ All CLI flags:
 | `-endpoint-chain-id` | `0` | Chain id the indexers' endpoint certificates are bound to, required with `-endpoint-verify signer` (config `network_state.endpoint_chain_id`) |
 | `-agent-key` | (empty) | Ethereum private key for JWS signing |
 | `-agent-owner` | (empty) | Billed owner when `-agent-key` is an operator key (also `HOUSEGATE_AGENT_OWNER`) |
+| `-state` | (empty) | Network-state source: a YAML file or an `http(s)://` RPC URL (also `HOUSEGATE_NETWORK_STATE_SOURCE`, config `network_state.source`, see [§network_state](#network_state)) |
 | `-network` | `devnet2` (no config file) | Agent network preset; `devnet2` = `https://devnet2-network.sentio.xyz` with indexer endpoints verified by their registered signer (`endpoint_tls: true`, `endpoint_verify: signer`, `endpoint_chain_id: 7892301`) (also `HOUSEGATE_NETWORK`). A preset sets `network_state.endpoint_tls` unless it is configured, and `endpoint_verify` / `endpoint_chain_id` when TLS is on and neither is configured. `-state` / `HOUSEGATE_NETWORK_STATE_SOURCE` win over it. With a pinned `-agent-upstream` the preset is still used for storage-integrity table status and network-id discovery (routing stays pinned) |
 | `-si` | `auto` (no config file) | Storage-integrity signing: `auto` enables it when the network state is an RPC source (the `-network` preset counts, also with a pinned `-agent-upstream`; with a non-RPC `-state` it stays off and logs a warning naming the remedy), `on` (needs `storage_integrity.agent.network_id` without an RPC source), `off` (also `HOUSEGATE_SI`) |
 | `-si-state-dir` | per OS | Directory for the `client_seq` state (also `HOUSEGATE_SI_STATE_DIR`) |
