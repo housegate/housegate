@@ -258,14 +258,16 @@ go tool pprof heap.pprof
 
 ### `network_state`
 
-`network_state.source` 是多态字段，按后缀自动识别：
+`network_state.source` 是多态字段，按写法自动识别：
 
 - 以 `.yaml` / `.yml` 结尾 → 启动时作为静态 fixture 加载到 `InMemoryNetworkState`。schema 见 [pkg/network/yaml.go](pkg/network/yaml.go)；示例在 [configs/local.network_state.yaml](configs/local.network_state.yaml)。
-- 其它 → 视为给 statemirror 消费者用的 Redis 地址。空时回落到 `redis_default_addr`。
+- 以 `http://` 或 `https://` 开头 → 提供 network state 的存储节点的 JSON-RPC 端点。
+- 其它 → 视为给 statemirror 消费者用的 Redis 地址。空时回落到 `redis_default_addr`。独立二进制启动时会拒绝这种写法：只有嵌入 House Gate 并自行提供 network state 的程序才能用。
 
 ```yaml
 network_state: { source: "configs/local.network_state.yaml" }   # YAML 模式
-network_state: { source: "redis.internal:6379" }                # Redis 模式
+network_state: { source: "http://node:10003" }                  # RPC 模式
+network_state: { source: "redis.internal:6379" }                # Redis 模式（仅嵌入方）
 ```
 
 环境变量回落：`HOUSEGATE_NETWORK_STATE_SOURCE`（现代）和 `HOUSEGATE_NETWORK_STATE_REDIS`（旧字段，仅 Redis）。
@@ -475,6 +477,7 @@ bazel-bin/cmd/housegate_/housegate -agent -agent-upstream 10.0.0.8:9001
 | `-endpoint-chain-id` | `0` | indexer 端点证书绑定的 chain id，`-endpoint-verify signer` 时必填（配置 `network_state.endpoint_chain_id`） |
 | `-agent-key` | (空) | JWS 签名用的以太坊私钥 |
 | `-agent-owner` | (空) | `-agent-key` 是 operator key 时的计费 owner（也可用 `HOUSEGATE_AGENT_OWNER`） |
+| `-state` | (空) | network state 来源：YAML 文件或 `http(s)://` RPC URL（也可用 `HOUSEGATE_NETWORK_STATE_SOURCE`，配置 `network_state.source`，见 [§network_state](#network_state)） |
 | `-network` | `devnet2`（无配置文件时） | agent 网络预设；`devnet2` = `https://devnet2-network.sentio.xyz`，indexer 端点按注册的 signer 校验（`endpoint_tls: true`、`endpoint_verify: signer`、`endpoint_chain_id: 7892301`）（也可用 `HOUSEGATE_NETWORK`）。预设在 `network_state.endpoint_tls` 未配置时会设置它；TLS 开启且 `endpoint_verify` / `endpoint_chain_id` 都未配置时也会设置这两项。`-state` / `HOUSEGATE_NETWORK_STATE_SOURCE` 与固定的 upstream 优先于它 |
 | `-si` | `auto`（无配置文件时） | storage-integrity 签名：`auto` 在 network state 为 RPC source 时启用，另有 `on`、`off`（也可用 `HOUSEGATE_SI`） |
 | `-si-state-dir` | 按操作系统 | `client_seq` 状态目录（也可用 `HOUSEGATE_SI_STATE_DIR`） |
