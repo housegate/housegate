@@ -506,7 +506,7 @@ Shard-aware (per-replica pool + routing):
 
 #### Quick start (user agent)
 
-New users: the [user guide](docs/user-guide.md) walks from a fresh key to a safe read, including installation, funding the account's Billing balance, admitted column types, read modes and operator keys.
+New users: the [user guide](docs/user-guide.md) walks from a fresh key to a safe read, including installation, funding the account's Billing balance, the daily usage credit, signed database and table creation, admitted column types, read modes and operator keys.
 
 ```bash
 export HOUSEGATE_AGENT_KEY=0xYOUR_PRIVATE_KEY
