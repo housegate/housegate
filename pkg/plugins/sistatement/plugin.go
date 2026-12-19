@@ -389,7 +389,8 @@ func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) (result
 	// table is signed; every other INSERT passes through unchanged and the
 	// server decides. A target this parser cannot resolve keeps today's
 	// classification below.
-	target, targetErr := sicore.ResolveInsertTarget(sql, p.sessionDatabase(qctx.Session))
+	sessionDB := p.sessionDatabase(qctx.Session)
+	target, targetErr := sicore.ResolveInsertTarget(sql, sessionDB)
 	var (
 		schema       payloadexec.TableSchema
 		schemaHash   string
@@ -436,9 +437,11 @@ func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) (result
 	if qctx.Query.Compression == proto.CompressionEnabled {
 		return errors.New("storage_integrity agent rejects compressed INSERT payloads; retry with ClickHouse query compression disabled; clickhouse-client compresses by default only for non-local hosts — connect to 127.0.0.1 or pass --compression 0")
 	}
-	// clickhouse-client 26.8+ sends --compression=0 as compression=false;
-	// it restates the uncompressed packet, so it is dropped, not refused.
-	qctx.Query.Settings = dropNoCompressionSetting(qctx.Query.Settings)
+	// clickhouse-client 26.8+ sends --compression=0 as compression=false and
+	// --database as database=<name>. The first restates the uncompressed
+	// packet and the second the session database the target was resolved
+	// in, so they are dropped, not refused.
+	qctx.Query.Settings = dropRestatedClientSettings(qctx.Query.Settings, sessionDB)
 	keys := make([]string, 0, len(qctx.Query.Settings))
 	for _, s := range qctx.Query.Settings {
 		keys = append(keys, s.Key)
@@ -1029,17 +1032,23 @@ var (
 	_ plugin.ExceptionPlugin                = (*Plugin)(nil)
 )
 
-// dropNoCompressionSetting removes the client's compression=false setting
-// (sicore.IsNoCompressionClientSetting) and keeps every other setting in
-// order. It returns the input slice when there is nothing to remove.
-func dropNoCompressionSetting(settings []chproto.Setting) []chproto.Setting {
+// dropRestatedClientSettings removes the client settings that only restate
+// what the lane already holds (sicore.IsNoCompressionClientSetting, and
+// sicore.IsSessionDatabaseClientSetting for sessionDatabase) and keeps every
+// other setting in order. It returns the input slice when there is nothing to
+// remove.
+func dropRestatedClientSettings(settings []chproto.Setting, sessionDatabase string) []chproto.Setting {
+	restated := func(s chproto.Setting) bool {
+		return sicore.IsNoCompressionClientSetting(s.Key, s.Value) ||
+			sicore.IsSessionDatabaseClientSetting(s.Key, s.Value, s.Custom, sessionDatabase)
+	}
 	for i, s := range settings {
-		if !sicore.IsNoCompressionClientSetting(s.Key, s.Value) {
+		if !restated(s) {
 			continue
 		}
 		kept := append([]chproto.Setting(nil), settings[:i]...)
 		for _, rest := range settings[i+1:] {
-			if !sicore.IsNoCompressionClientSetting(rest.Key, rest.Value) {
+			if !restated(rest) {
 				kept = append(kept, rest)
 			}
 		}
