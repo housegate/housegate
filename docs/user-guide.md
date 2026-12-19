@@ -1,8 +1,8 @@
 # User guide: from a fresh key to a safe read
 
 This guide is for people who store and query data on the Sentio Network through a local HouseGate
-agent. It covers installation, the account key, funding, creating a database and tables, writing,
-reading, and operator keys. Operators running server-mode HouseGate should read the
+agent. It covers installation, the account key, funding and the daily usage credit, creating a
+database and tables, writing, reading, and operator keys. Operators running server-mode HouseGate should read the
 [README](../README.md) instead.
 
 The examples use **devnet2**, the network a key-only agent joins by default.
@@ -18,15 +18,19 @@ The examples use **devnet2**, the network a key-only agent joins by default.
 ## How it fits together
 
 `clickhouse-client` talks to the agent on `127.0.0.1:9000`. The agent signs every query with your
-key and forwards it to the indexer that hosts the database. Writes to storage-integrity (SI) tables
+key and forwards it to the indexer that hosts the database. An indexer admits a statement only
+against the usage credit your account has set on chain for the current epoch (§3), and a change of
+the database registry (`CREATE DATABASE`, `CREATE TABLE`, `GRANT`, ...) needs an authorization signed
+for that one action (§5). Writes to storage-integrity (SI) tables
 go through a signed statement lane: the network orders them, replicates them and later promotes them
 to the verified ("safe") copy. Your address is your account: it owns the databases you create and
 pays for the statements you run.
 
 ## 1. Install
 
-You need the `housegate` binary and `clickhouse-client` **26.3 or newer** (older clients cannot send
-inline `INSERT ... VALUES`; see §6).
+You need `housegate` **v0.39.0 or newer** (older releases do not dial the indexer that hosts a
+database; the signing command of §5 came with v0.38.0) and `clickhouse-client` **26.3 or newer**
+(older clients cannot send inline `INSERT ... VALUES`; see §6).
 
 ```bash
 # Homebrew (macOS / Linux)
@@ -39,7 +43,8 @@ brew install housegate
 docker pull ghcr.io/housegate/housegate:latest
 ```
 
-`foundry`'s `cast` is handy for the on-chain checks below but not required to use the agent.
+`foundry`'s `cast` sends the on-chain transactions below (the usage credit of §3, operators in §8)
+and reads the chain. Any wallet that can call a contract does the same.
 
 ## 2. Create a key
 
@@ -57,8 +62,9 @@ rm ~/.config/housegate/new-wallet.json
 cat ~/.config/housegate/agent.address        # your account address
 ```
 
-The on-chain transactions below (§3, §8) are optional. To send them, import the same key once into
-foundry's encrypted keystore (paste the key at the prompt, then choose a password) and sign with
+Your account sends a few transactions itself: the usage credit of §3, once per epoch, and the
+optional deposit (§3) and operators (§8). To send them, import the same key once into foundry's
+encrypted keystore (paste the key at the prompt, then choose a password) and sign with
 `--account housegate`:
 
 ```bash
@@ -69,12 +75,25 @@ cast wallet import housegate --interactive
 
 ## 3. Funding an account
 
+Two things have to be in place before a statement is admitted: a balance in the **Billing**
+contract, which pays, and a **usage credit**, which says how much each indexer may charge the
+account in the current epoch. The commands of this guide use these variables:
+
+```bash
+rpc=https://sentio-devnet.test-rpc.sentio.xyz
+ab=0xb7e9E56DFC27bcfA63698F2F5890e186426A0123          # AddressBook
+billing=0x29308290173F324b7Fdb0596A94665144Df17C9b
+```
+
+### Billing balance
+
 Every statement is charged to the paying account's balance in the **Billing** contract, not to its
 plain token balance:
 
-- each query is one unit, each `INSERT` one unit (two for an inline `INSERT ... VALUES`), charged
-  also when the statement is refused;
-- each `CREATE DATABASE` and each `CREATE TABLE` is a one-time charge.
+- each query is one unit, each `INSERT` one unit (two for an inline `INSERT ... VALUES`). A
+  statement that was admitted is charged also when it is refused afterwards, for example for a
+  missing authorization (§5); a refusal with `INSUFFICIENT_BALANCE` costs nothing;
+- each `CREATE DATABASE` and each `CREATE TABLE` that succeeds is a one-time charge on top.
 
 A new account's Billing balance is zero, so its first statement fails with:
 
@@ -82,14 +101,13 @@ A new account's Billing balance is zero, so its first statement fails with:
 INSUFFICIENT_BALANCE (code=1003): Insufficient balance: payer=0x… signer=0x…; fund the payer's Billing balance, …
 ```
 
-**On devnet2, contact the Sentio Network team with your account address to get credit.** Credit is a
-deposit into your Billing balance; you do not need ST of your own to query or create databases.
+**On devnet2, contact the Sentio Network team with your account address.** They deposit into your
+Billing balance, which pays for your statements, and send a little ST, which pays the gas of the
+transactions your account sends itself (the usage credit below).
 
 If you hold ST yourself, deposit it directly (`amount` in wei, and `--value` must equal it):
 
 ```bash
-rpc=https://sentio-devnet.test-rpc.sentio.xyz
-billing=0x29308290173F324b7Fdb0596A94665144Df17C9b
 cast send $billing 'deposit(uint256)' 10000000000000000 --value 10000000000000000 \
   --rpc-url $rpc --account housegate
 ```
@@ -101,7 +119,56 @@ cast call $billing 'balances(address)(uint256)' "$(cat ~/.config/housegate/agent
 ```
 
 `depositTo(account, amount)` funds another account the same way, and `withdraw(amount)` returns
-unspent credit as ST.
+an unspent balance as ST.
+
+<a id="usage-credit"></a>
+
+### Usage credit
+
+An indexer admits a statement only against a usage credit: the most units and the most tokens it
+may charge the paying account in the current epoch. The paying account sets it itself, on chain,
+for each indexer it sends statements to; nobody can set it for another account, an operator key
+included (§8).
+
+An epoch is one day on devnet2. A credit ends with its epoch and cannot be set ahead, so **set it
+again after every epoch change**, before the next statement. The block is complete on its own, for
+a new shell on another day:
+
+```bash
+rpc=https://sentio-devnet.test-rpc.sentio.xyz
+ab=0xb7e9E56DFC27bcfA63698F2F5890e186426A0123
+usage=$(cast call $ab 'getAddress(string)(address)' usage_tracker --rpc-url $rpc)
+epochs=$(cast call $ab 'getAddress(string)(address)' epoch_controller --rpc-url $rpc)
+epoch=$(cast call $epochs 'currentEpoch()(uint256)' --rpc-url $rpc)
+epoch=${epoch%% *}
+for indexer in 0 1 2; do
+  cast send $usage 'setUsageCredit(uint256,uint64,string,string,bool,uint256,uint256)' \
+    "$epoch" "$indexer" query '' false 1000 1000000000000000 --rpc-url $rpc --account housegate
+done
+```
+
+Each transaction has to report `status 1 (success)`. The last two arguments are the most units and
+the most tokens (wei) that indexer may charge in this epoch. On devnet2 a unit costs 1e12 wei, so
+1000 units and 1e15 wei are a day of light use. Sending it again replaces the two limits; what was
+used so far still counts, so a credit that is used up needs higher limits, not the same ones. `0 0`
+revokes the credit at once. The indexers that serve devnet2 today are 0, 1 and 2: a credit on each
+of them needs no lookup of which one hosts a database. An indexer that joins later needs a credit of
+its own.
+
+When the epoch ends, and what is left of a credit on one indexer (`0` below; the answer is most
+units, most tokens, used units, used tokens):
+
+```bash
+cast call $epochs 'currentEpochEndAt()(uint256)' --rpc-url $rpc        # unix time
+cast call $usage 'usageCredit(address,uint256,uint64,string,string,bool)(uint256,uint256,uint256,uint256)' \
+  "$(cat ~/.config/housegate/agent.address)" "$epoch" 0 query '' false --rpc-url $rpc
+```
+
+Without a credit that covers the statement, on the indexer that serves it and for the current
+epoch, the statement fails with the same `INSUFFICIENT_BALANCE (code=1003)` as an empty Billing
+balance: its text speaks of the Billing balance in both cases. Between the end of an epoch and the
+start of the next one nothing is admitted and `setUsageCredit` reverts: wait until `currentEpoch()`
+has gone up, then set the credit for the new epoch.
 
 ## 4. Start the agent
 
@@ -113,19 +180,43 @@ housegate        # agent mode, devnet2, listening on 127.0.0.1:9000
 With only a key and no config file the agent joins devnet2, discovers the network and table state
 itself and keeps its write sequence counters on disk (see the README's agent section for the
 location). Run one agent per key at a time. For verified reads by default, start it with
-`-si-read-mode safe` (see §7).
+`-si-read-mode safe` (see §7). Leave it running and use another terminal for the steps below.
 
 ## 5. Create a database and a table
 
+`CREATE DATABASE`, `DROP DATABASE`, `CREATE TABLE` in your database, `GRANT` and `REVOKE` change
+the on-chain database registry. Each needs an authorization for that one action, signed by the
+account the statement runs as: your agent's account, or the owner it acts for with an operator key
+(§8). `housegate database-authorize` signs it and prints a prefix that goes in front of the
+statement. A database name is unique on the whole network, so choose your own in place of `mydb`:
+
 ```bash
-clickhouse-client --host 127.0.0.1 --port 9000 --query 'CREATE DATABASE mydb'
-clickhouse-client --host 127.0.0.1 --port 9000 \
-  --query 'CREATE TABLE mydb.events (id UInt64, kind String, ts DateTime64(3)) ENGINE = MergeTree ORDER BY id'
+sign() { housegate database-authorize "$@" -key-file ~/.config/housegate/agent.key; }
+ch()   { clickhouse-client --host 127.0.0.1 --port 9000 "$@"; }       # reads the statement from stdin
+
+p="$(sign create-database -database mydb -max-fee 10000000000000)" &&
+  printf '%s' "${p}CREATE DATABASE mydb" | ch
+p="$(sign create-table -database mydb -table events -max-fee 10000000000000)" &&
+  printf '%s' "${p}CREATE TABLE mydb.events (id UInt64, kind String, ts DateTime64(3)) ENGINE = MergeTree ORDER BY id" \
+    | ch --database mydb
 ```
 
-The database is created on the indexer your session lands on and registered on chain with you as
-its Owner. A new table starts *pending*: writes to it are refused with the retryable code 733
-`... is pending activation (retryable)` until it turns active, usually within a minute.
+Take the prefix first and send the statement only when signing succeeded, with nothing between the
+two. A prefix is good for one statement and for two minutes, and until then anyone who holds it can
+use it: sign right before sending, and pass the statement on stdin as above, not as an argument.
+`-max-fee` is the most the creation may cost, in wei, from your Billing balance. A statement without
+its prefix is refused with `... missing or invalid EIP-712 database authorization` and still costs a
+query. A prefix that has expired or was used before is refused as well, not always with that text.
+After an outcome you are not sure of, look at the state on chain before you sign again. The
+README's [Signing registry mutations](../README.md#signing-registry-mutations) has every action and
+flag.
+
+The network assigns a new database to one of its indexers and registers it on chain with you as its
+Owner. From then on connect with `--database mydb`, so that the session is on the indexer that
+hosts it. It may take a few seconds until the agent knows the host of a new database: if the first
+session fails right after the creation, try it again. A new table starts *pending*: writes to it
+are refused with the retryable code 733 `... is pending activation (retryable)` until it turns
+active, usually within a minute.
 
 **Admitted column types.** Which types a table may declare is decided by the network's table
 admission rules version, a consensus parameter.
@@ -203,17 +294,25 @@ tell the database's owner.
 
 ### Granting access
 
-As Owner (or Admin) you grant other accounts with ordinary `GRANT` statements; addresses are quoted
-identifiers:
+As Owner (or Admin) you grant other accounts with ordinary `GRANT` statements, each with its signed
+prefix (`sign` and `ch` as above); addresses are quoted identifiers, and the two below stand for
+the accounts you grant:
 
 ```bash
-clickhouse-client --host 127.0.0.1 --port 9000 --database mydb \
-  --query 'GRANT INSERT ON mydb.* TO `0x1111111111111111111111111111111111111111`'   # writer (implies read)
-clickhouse-client --host 127.0.0.1 --port 9000 --database mydb \
-  --query 'GRANT SELECT ON mydb.* TO `0x2222222222222222222222222222222222222222`'   # reader
+# writer (implies read)
+p="$(sign grant -database mydb -grantee 0x1111111111111111111111111111111111111111 -privileges write)" &&
+  printf '%s' "${p}GRANT INSERT ON mydb.* TO \`0x1111111111111111111111111111111111111111\`" | ch --database mydb
+# reader
+p="$(sign grant -database mydb -grantee 0x2222222222222222222222222222222222222222 -privileges read)" &&
+  printf '%s' "${p}GRANT SELECT ON mydb.* TO \`0x2222222222222222222222222222222222222222\`" | ch --database mydb
 ```
 
-The grantee then runs its own agent with its own key.
+`-privileges` names what the statement's privileges stand for: `SELECT` is `read`, `INSERT` is
+`write`. `write` is more than inserts: it includes reading, and creating and dropping tables.
+`REVOKE` takes the action `revoke` with the same flags.
+
+The grantee then runs its own agent with its own key and pays for its own statements: it needs a
+Billing balance and a usage credit of its own (§3).
 
 ## 6. Write
 
@@ -235,6 +334,10 @@ Client-side constraints on SI writes:
   query setting `compression=false`, which the lane accepts and drops; `--compression=1` is
   refused);
 - no other query settings on an SI `INSERT` (including `async_insert`);
+- name the table as `<db>.<table>` and leave `--database` out of an SI `INSERT`: a 26.8 or newer
+  client sends that option as the query setting `database`, which the lane refuses like any other.
+  The agent moves the `INSERT` to the indexer that hosts an active table by itself; while a new
+  table is still pending it does not, so wait for the table before the first write;
 - `INSERT ... SELECT` is not supported;
 - a 25.x `clickhouse-client` sends inline `VALUES` in a shape the lane refuses: upgrade, or use
   `FORMAT Values` with the rows on stdin;
@@ -280,6 +383,7 @@ gives each service its own key.
    needs a little ST for gas:
 
    ```bash
+   rpc=https://sentio-devnet.test-rpc.sentio.xyz
    ab=0xb7e9E56DFC27bcfA63698F2F5890e186426A0123
    perms=$(cast call $ab 'getAddress(string)(address)' permissions --rpc-url $rpc)
    cast send $perms 'addOperator(address)' <operator address> \
@@ -297,6 +401,12 @@ gives each service its own key.
    Its queries are billed to the owner, and its writes to the owner's databases are admitted as the
    owner's. `removeOperator(address)` revokes it.
 
+Two things stay with the owner's key. The usage credit (§3) is set by the paying account, which is
+the owner: an operator cannot renew it. And the authorizations of §5 are signed by the owner's key,
+while the operator's agent signs the query: give `housegate database-authorize` the owner's key
+file with `-key-file` (the `sign` helper of §5 names the agent's key file, and a flag is not given
+twice, so change the helper or call the command directly).
+
 A query that names a payer whose operator list does not include the signing key fails with
 `UNAUTHORIZED_SIGNER (code=1002)`.
 
@@ -304,9 +414,11 @@ A query that names a payer whose operator list does not include the signing key 
 
 | Error | Meaning | What to do |
 |---|---|---|
-| `INSUFFICIENT_BALANCE (code=1003)` | the payer's Billing balance is zero | §3 |
+| `INSUFFICIENT_BALANCE (code=1003)` | the payer's Billing balance is zero, or the payer has no usage credit that covers the statement on that indexer in the current epoch (the text names the Billing balance either way) | §3: check the balance, then the credit of the current epoch on that indexer; set it if the epoch has changed, raise its limits if it is used up |
+| `... missing or invalid EIP-712 database authorization` | a `CREATE DATABASE`, `DROP DATABASE`, `CREATE TABLE`, `GRANT` or `REVOKE` came without a signed prefix the indexer accepts: none, expired, or not signed by the account the statement runs as | sign it with `housegate database-authorize` right before sending (§5). A prefix that was used before, or that was signed for another action, table or privilege, passes this check and is refused by the contract instead, with the error of the creation or permission transaction |
+| `Connection reset by peer` on a session without `--database` | the indexer the agent chose did not answer; an account that has no database yet is sent to any registered indexer | run the statement again; with a database, connect with `--database <db>` |
 | `UNAUTHORIZED_SIGNER (code=1002)` | the signer is not an operator of the named payer | §8 |
-| `QUERY_REJECTED (code=1001)` | the balance or operator check could not complete | retry |
+| `QUERY_REJECTED (code=1001)` | the balance, credit or operator check could not complete | retry |
 | 733 `... (retryable)` | the table is pending, or a source is restarting | retry shortly |
 | 497 `... is not a writer of database <db>` | your key has no Owner or Write grant on `<db>` | ask its Owner for `GRANT INSERT` |
 | 392 `... was refused: ...` | the table uses a type outside the admitted set | `DROP TABLE` and create it with admitted types (§5) |
