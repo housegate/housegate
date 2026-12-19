@@ -237,6 +237,26 @@ func TestOpenWrites_WriterInsertsAndOthersAre497(t *testing.T) {
 		}
 		requireSelfWrite(t, adm, records)
 	})
+	t.Run("writer CLI --database", func(t *testing.T) {
+		bin := testenv.ClickHouseCLI(t)
+		records := captureLogs(t)
+		consumer := &capturingConsumer{}
+		agent := openWritesPair(t, testenv.AuthTestKey1, consumer, writerGrant, nil, nil)
+		// A 26.8 or newer CLI copies --database into the Query setting
+		// database; it names the session database, so the lane drops it
+		// instead of refusing the write. An older CLI sends no setting. The
+		// target stays qualified: the mock rewriter does not resolve an
+		// unqualified name.
+		out, err := testenv.RunCLIStdin(t, bin, agent.Addr, siTenantDB, "INSERT INTO "+siTenantDB+".si_events FORMAT CSV", "1,eu\n2,us\n")
+		if err != nil {
+			t.Fatalf("a writer must insert through the CLI with --database: %v\nout: %s", err, out)
+		}
+		adm := waitAdmissions(t, consumer, 1)[0]
+		if adm.Payload.Encoding != sicore.PayloadEncodingClickHouseNativeData {
+			t.Fatalf("CLI FORMAT CSV stored encoding %q", adm.Payload.Encoding)
+		}
+		requireSelfWrite(t, adm, records)
+	})
 	t.Run("writer inline VALUES", func(t *testing.T) {
 		lib := testenv.RequireNativeLib(t)
 		records := captureLogs(t)

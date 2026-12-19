@@ -754,6 +754,108 @@ func TestPlugin_ClientCompressionOffSettingIsDroppedNotRefused(t *testing.T) {
 	}
 }
 
+// clickhouse-client 26.8 sends `--database shop` as the query setting
+// database=shop on every query; 26.3 and older send nothing. It names the
+// session database the unqualified target is resolved in, so the statement
+// takes the SI lane and the setting does not travel on.
+func TestPlugin_ClientSessionDatabaseSettingIsDroppedNotRefused(t *testing.T) {
+	ns := network.NewInMemoryNetworkState()
+	declareSchema(t, ns, testSchema())
+	p, _ := newTestPlugin(t, ns, t.TempDir())
+	payer := chproto.Setting{Key: "SQL_x_payer", Value: "'0xabc'", Custom: true}
+	for i, tc := range []struct {
+		name     string
+		sql      string
+		settings []chproto.Setting
+	}{
+		{"unqualified target", "INSERT INTO orders FORMAT Native", []chproto.Setting{payer, {Key: "database", Value: "shop"}}},
+		{"qualified target", "INSERT INTO shop.orders FORMAT Native", []chproto.Setting{{Key: "database", Value: "shop"}, payer}},
+		{"with --compression=0", "INSERT INTO orders FORMAT Native", []chproto.Setting{{Key: "compression", Value: "false"}, payer, {Key: "database", Value: "shop"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := insertQctx(newSession(int64(70+i), "shop"), tc.sql)
+			q.Query.Settings = tc.settings
+			if err := p.OnQuery(context.Background(), q); err != nil {
+				t.Fatalf("OnQuery: %v", err)
+			}
+			if q.DeferredInsert == nil {
+				t.Fatal("statement must take the SI lane")
+			}
+			payerKept := false
+			for _, s := range q.Query.Settings {
+				if s.Key == "database" || s.Key == "compression" {
+					t.Fatalf("restated client setting must not be forwarded: %+v", q.Query.Settings)
+				}
+				payerKept = payerKept || s.Key == "SQL_x_payer"
+			}
+			if !payerKept {
+				t.Fatalf("other settings must be kept: %+v", q.Query.Settings)
+			}
+		})
+	}
+}
+
+func TestPlugin_ClientDatabaseSettingNamingAnotherDatabaseIsRefused(t *testing.T) {
+	ns := network.NewInMemoryNetworkState()
+	declareSchema(t, ns, testSchema())
+	p, _ := newTestPlugin(t, ns, t.TempDir())
+	for i, tc := range []struct{ session, value, sql string }{
+		{"shop", "other", "INSERT INTO shop.orders FORMAT Native"},
+		{"shop", "", "INSERT INTO shop.orders FORMAT Native"},
+		{"other", "shop", "INSERT INTO shop.orders FORMAT Native"},
+		{"", "shop", "INSERT INTO shop.orders FORMAT Native"},
+	} {
+		q := insertQctx(newSession(int64(80+i), tc.session), tc.sql)
+		q.Query.Settings = []chproto.Setting{{Key: "database", Value: tc.value}}
+		err := p.OnQuery(context.Background(), q)
+		if err == nil || !strings.Contains(err.Error(), `client query setting "database"`) {
+			t.Fatalf("session %q, database=%q: err = %v, want the setting refused by name", tc.session, tc.value, err)
+		}
+		if q.DeferredInsert != nil {
+			t.Fatal("refused query must not carry a deferred plan")
+		}
+	}
+	// The key in an inline SETTINGS clause has no admitted form.
+	q := insertQctx(newSession(90, "shop"), "INSERT INTO shop.orders SETTINGS database='shop' FORMAT Native")
+	if err := p.OnQuery(context.Background(), q); err == nil || !strings.Contains(err.Error(), `"database"`) {
+		t.Fatalf("inline SETTINGS database: err = %v", err)
+	}
+}
+
+// The setting is matched against the database a succeeded USE moved the
+// session to, the one the target is resolved in, not the Hello database.
+func TestPlugin_ClientDatabaseSettingFollowsUse(t *testing.T) {
+	ns := network.NewInMemoryNetworkState()
+	declareSchema(t, ns, testSchema())
+	p, _ := newTestPlugin(t, ns, t.TempDir())
+	sess := newSession(95, "other")
+	use := insertQctx(sess, "USE shop")
+	use.Query.ID = "use-1"
+	if err := p.OnQuery(context.Background(), use); err != nil {
+		t.Fatalf("USE: %v", err)
+	}
+	p.OnQuerySuccess(context.Background(), sess, use.Query.ID)
+
+	stale := insertQctx(sess, "INSERT INTO orders FORMAT Native")
+	stale.Query.Settings = []chproto.Setting{{Key: "database", Value: "other"}}
+	if err := p.OnQuery(context.Background(), stale); err == nil || !strings.Contains(err.Error(), `client query setting "database"`) {
+		t.Fatalf("database=<Hello database> after USE: err = %v, want the setting refused by name", err)
+	}
+	both := insertQctx(sess, "INSERT INTO orders FORMAT Native")
+	both.Query.Settings = []chproto.Setting{{Key: "database", Value: "shop"}, {Key: "database", Value: "other"}}
+	if err := p.OnQuery(context.Background(), both); err == nil || !strings.Contains(err.Error(), `client query setting "database"`) {
+		t.Fatalf("a second database setting naming another database: err = %v, want it refused by name", err)
+	}
+	q := insertQctx(sess, "INSERT INTO orders FORMAT Native")
+	q.Query.Settings = []chproto.Setting{{Key: "database", Value: "shop"}}
+	if err := p.OnQuery(context.Background(), q); err != nil {
+		t.Fatalf("database=<USE database>: %v", err)
+	}
+	if q.DeferredInsert == nil || len(q.Query.Settings) != 0 {
+		t.Fatalf("statement must take the SI lane without the setting: %+v", q.Query.Settings)
+	}
+}
+
 func TestPlugin_ClientCompressionSettingWithAnyOtherValueIsRefused(t *testing.T) {
 	ns := network.NewInMemoryNetworkState()
 	declareSchema(t, ns, testSchema())

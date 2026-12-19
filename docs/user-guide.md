@@ -62,8 +62,8 @@ rm ~/.config/housegate/new-wallet.json
 cat ~/.config/housegate/agent.address        # your account address
 ```
 
-Your account sends a few transactions itself: the usage credit of §3, once per epoch, and the
-optional deposit (§3) and operators (§8). To send them, import the same key once into foundry's
+Your account sends a few transactions itself: the deposit and the usage credit of §3, the
+latter once per epoch, and optionally operators (§8). To send them, import the same key once into foundry's
 encrypted keystore (paste the key at the prompt, then choose a password) and sign with
 `--account housegate`:
 
@@ -101,11 +101,12 @@ A new account's Billing balance is zero, so its first statement fails with:
 INSUFFICIENT_BALANCE (code=1003): Insufficient balance: payer=0x… signer=0x…; fund the payer's Billing balance, …
 ```
 
-**On devnet2, contact the Sentio Network team with your account address.** They deposit into your
-Billing balance, which pays for your statements, and send a little ST, which pays the gas of the
-transactions your account sends itself (the usage credit below).
+**On devnet2 you bring your own ST**, the chain's native token. Your account needs it twice: as a
+deposit in your Billing balance, which pays for your statements, and as a little left on the
+account itself, which pays the gas of the transactions it sends (the deposit and the usage credit
+below).
 
-If you hold ST yourself, deposit it directly (`amount` in wei, and `--value` must equal it):
+Deposit directly (`amount` in wei, and `--value` must equal it):
 
 ```bash
 cast send $billing 'deposit(uint256)' 10000000000000000 --value 10000000000000000 \
@@ -334,9 +335,12 @@ Client-side constraints on SI writes:
   query setting `compression=false`, which the lane accepts and drops; `--compression=1` is
   refused);
 - no other query settings on an SI `INSERT` (including `async_insert`);
-- name the table as `<db>.<table>` and leave `--database` out of an SI `INSERT`: a 26.8 or newer
-  client sends that option as the query setting `database`, which the lane refuses like any other.
-  The agent moves the `INSERT` to the indexer that hosts an active table by itself; while a new
+- `--database <db>` is fine on an SI `INSERT` from the release after v0.39.0 on: recent 26.8 and
+  newer clients send that option, or a `<database>` from their configuration file, as the query
+  setting `database`, which the lane accepts and drops when it names the session's database. An
+  agent of v0.39.0 or older refuses it like any other setting: there, name the table as
+  `<db>.<table>`, leave `--database` out and remove `<database>` from the client configuration.
+- the agent moves the `INSERT` to the indexer that hosts an active table by itself; while a new
   table is still pending it does not, so wait for the table before the first write;
 - `INSERT ... SELECT` is not supported;
 - a 25.x `clickhouse-client` sends inline `VALUES` in a shape the lane refuses: upgrade, or use

@@ -123,3 +123,41 @@ func TestIsNoCompressionClientSettingAdmitsOnlyTheDisabledValue(t *testing.T) {
 		t.Fatal("a bare compression key (value unknown, e.g. inline SETTINGS) stays rejected")
 	}
 }
+
+func TestIsSessionDatabaseClientSettingAdmitsOnlyTheSessionDatabase(t *testing.T) {
+	// clickhouse-client 26.8 copies --database into the query setting
+	// `database` (the server gained a setting of that name). Only the value
+	// naming the database the lane resolved the target in is admitted.
+	if !IsSessionDatabaseClientSetting("database", "shop", false, "shop") {
+		t.Fatal("database=<session database> must be admitted")
+	}
+	if !IsSessionDatabaseClientSetting("database", "'shop'", true, "shop") {
+		t.Fatal("the quoted Field dump of a custom setting must be admitted")
+	}
+	for _, tc := range []struct {
+		key, value string
+		custom     bool
+		session    string
+	}{
+		{"database", "other", false, "shop"},
+		{"database", "Shop", false, "shop"},
+		{"database", "", false, "shop"},
+		{"database", "", false, ""},
+		{"database", "shop", false, ""},
+		{"database", "'shop'", false, "shop"},
+		{"database", "'other'", true, "shop"},
+		{"database", `'a'b'`, true, `a'b`},
+		{"Database", "shop", false, "shop"},
+		{"default_database", "shop", false, "shop"},
+	} {
+		if IsSessionDatabaseClientSetting(tc.key, tc.value, tc.custom, tc.session) {
+			t.Fatalf("%s=%q (custom=%v, session %q) must not be admitted", tc.key, tc.value, tc.custom, tc.session)
+		}
+	}
+	if IsHousegateOwnedSettingKey("database") {
+		t.Fatal("database is a client setting, not a housegate-owned key")
+	}
+	if err := RejectUserSettings([]string{"database"}); err == nil {
+		t.Fatal("a bare database key (value unknown, e.g. inline SETTINGS) stays rejected")
+	}
+}

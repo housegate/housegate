@@ -3,6 +3,7 @@ package storageintegrity
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/housegate/housegate/pkg/auth"
 )
@@ -90,4 +91,32 @@ const NoCompressionSettingKey = "compression"
 // clause, remains a user setting and is rejected by RejectUserSettings.
 func IsNoCompressionClientSetting(key, value string) bool {
 	return key == NoCompressionSettingKey && (value == "false" || value == "0")
+}
+
+// SessionDatabaseSettingKey is the ClickHouse query setting clickhouse-client
+// 26.8 and newer send for their own --database option (or a configured
+// database): the server gained a setting of that name, which sets the current
+// database for the query like USE, so the client now copies the option into
+// it on every query and follows each interactive USE. Older clients send
+// nothing.
+const SessionDatabaseSettingKey = "database"
+
+// IsSessionDatabaseClientSetting reports whether a client query setting is
+// the database setting with sessionDatabase, the database the lane resolves
+// an unqualified INSERT target in, as its value. It then restates what the
+// session already holds, so the lane drops it before signing and forwarding
+// instead of refusing the client, and settings_hash stays the empty-set
+// digest. Any other value would name a database the signed target was not
+// resolved in, and the key in an inline SETTINGS clause has no value to
+// compare; both remain user settings and are rejected by RejectUserSettings.
+// The value is the plain string a known setting is sent as, or the quoted
+// Field dump of a custom one.
+func IsSessionDatabaseClientSetting(key, value string, custom bool, sessionDatabase string) bool {
+	if key != SessionDatabaseSettingKey || sessionDatabase == "" {
+		return false
+	}
+	if value == sessionDatabase {
+		return true
+	}
+	return custom && !strings.ContainsAny(sessionDatabase, `'\\`) && value == "'"+sessionDatabase+"'"
 }
