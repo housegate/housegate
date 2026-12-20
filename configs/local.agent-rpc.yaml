@@ -16,8 +16,11 @@
 #   export HOUSEGATE_AGENT_KEY=0xYOUR_PRIVATE_KEY_HEX
 #   ./housegate -config ./configs/local.agent-rpc.yaml
 #
-# Without a config file, `HOUSEGATE_AGENT_KEY=… housegate` gives the same agent against the
-# devnet2 preset; see README §1.2.
+# The source below is an example: put the network-state RPC of the network the
+# agent joins there, with the chain id that its indexers' endpoint certificates
+# are bound to. housegate knows no network by name; the flags -state,
+# -endpoint-tls, -endpoint-verify and -endpoint-chain-id give the same agent
+# without a config file.
 
 listen: "127.0.0.1:10005"
 metrics_listen: "127.0.0.1:10095"
@@ -35,10 +38,10 @@ agent:
 
 network_state:
   # http(s):// scheme triggers the RpcNetworkState backend.
-  source: "https://devnet2-network.sentio.xyz"
+  source: "https://network-state.example.com"
   endpoint_tls: true
   endpoint_verify: "signer"
-  endpoint_chain_id: 7892301
+  endpoint_chain_id: 31337
 
 logging:
   queries: false

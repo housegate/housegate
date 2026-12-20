@@ -65,7 +65,8 @@ const EngineVersionUnknown = "unknown"
 // caller's own (NewSentioNetworkFactoryWithBackend), as the storage-integrity
 // tests do with a scripted one, and calling AnalyzeSnapshotQuery and
 // PrepareSnapshotQuery, which nothing in this package calls, on a transport
-// from NewSnapshotQueryBackend, as pkg/sirewrite's snapshot-query analyzer does.
+// from NewSnapshotQueryBackend, as the snapshot-query analyzer of the storage-integrity module (its sirewrite
+// package) does.
 type Backend interface {
 	Rewrite(ctx context.Context, req *pb.RewriteSQLRequest) (*pb.RewriteSQLResponse, error)
 	RewriteErrorMessage(ctx context.Context, req *pb.RewriteErrorMessageRequest) (*pb.RewriteErrorMessageResponse, error)

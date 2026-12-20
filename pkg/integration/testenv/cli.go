@@ -144,7 +144,8 @@ func RunCLICompressedMultiquery(t *testing.T, bin, proxyAddr, database, query st
 
 // RunCLIMultiqueryIgnoreError runs several semicolon-separated statements in
 // one client process and keeps going after a server exception. Compression
-// stays off because the storage-integrity lanes capture raw Native blocks.
+// stays off for the tests of the storage-integrity module, which use these
+// helpers from their own repository: its lanes capture raw Native blocks.
 //
 // When input is supplied, each semicolon-separated statement is passed as a
 // distinct --query argument and input becomes the command's stdin. This is the
@@ -172,7 +173,8 @@ func RunCLIMultiqueryIgnoreError(t *testing.T, bin, proxyAddr, database, query s
 
 // RunCLIStdin runs one streaming INSERT whose rows arrive on the client's
 // stdin, which is how every INSERT form other than a bare VALUES list is
-// spelled. Compression stays off because the storage-integrity lanes capture
+// spelled. Compression stays off for the tests of the storage-integrity
+// module, which use these helpers from their own repository: its lanes capture
 // raw Native blocks and refuse compressed payloads.
 func RunCLIStdin(t *testing.T, bin, proxyAddr, database, query, input string) (string, error) {
 	t.Helper()
@@ -227,8 +229,9 @@ func buildCLIArgs(host, port, database string, queries []string, extraArgs ...st
 	// here. --host/--port override the localhost:9000 default — the
 	// proxy binds an ephemeral port per test. An empty database deliberately
 	// leaves the ClientHello database unset; this is useful for fully-qualified
-	// SI queries because ClickHouse 25.8 copies --database into Query settings
-	// for multi-query stdin and the signed lane correctly rejects that setting.
+	// queries of the storage-integrity module's tests, because ClickHouse 25.8
+	// copies --database into Query settings for multi-query stdin and the
+	// module's signed lane rejects that setting.
 	args := []string{
 		"client",
 		"--host", host,

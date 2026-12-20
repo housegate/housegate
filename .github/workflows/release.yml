@@ -265,6 +265,13 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           body: |
+            HouseGate is the base proxy: a server in front of ClickHouse and an agent that signs
+            and forwards queries. The storage-integrity module and the presets of the Sentio
+            Network are part of the Sentio distribution, `sentio-housegate`
+            (https://github.com/sentioxyz/sentio-network); `v0.40.0` is the last release of
+            `housegate` that contains them. This binary refuses a storage-integrity setting
+            and a network name at start.
+
             ### Install
 
             **Homebrew (macOS / Linux):**

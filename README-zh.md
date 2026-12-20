@@ -9,7 +9,7 @@
 - [前置依赖](#前置依赖)
 - [快速开始](#快速开始)
 - [构建](#构建)
-- [用户指南（agent 用户）](docs/user-guide.md)
+- [Sentio Network 用户指南（已迁移）](docs/user-guide.md)
 - **Part 1 — 配置**
   - [配置文件](#配置文件)
   - [完整参数参考](#完整参数参考)
@@ -138,7 +138,7 @@ HOUSEGATE_AGE_IDENTITY_FILE=~/.housegate.age \
 
 rewriter 是物理/逻辑数据库映射的唯一权威。连接上的每条 SQL 都会过它一遍。后端由 `rewriter.engine` 选择：`grpc`（默认）调用外部 `sql-rewriter` 服务；`native` 通过 FFI 在进程内运行 rewriter-go 引擎。要点：
 
-- **每条语句调一次引擎。** 每条语句只发给后端一次，附带一个由 network state 构造的 `RewriteTableDynamicArgs`（鉴权过滤后的 `database_map`、`known_physical_databases`，以及绑定到其它 indexer 的 logical 对应的 `remote_upstreams`）；由后端解析表名并对语句分类。开启 storage integrity 且读模式为 `unsafe_latest` 时，会再调第二次，带上已 promote 的 part 排除列表。
+- **每条语句调一次引擎。** 每条语句只发给后端一次，附带一个由 network state 构造的 `RewriteTableDynamicArgs`（鉴权过滤后的 `database_map`、`known_physical_databases`，以及绑定到其它 indexer 的 logical 对应的 `remote_upstreams`）；由后端解析表名并对语句分类。模块可以通过 rewrite 插件的 query extension 再调第二次（storage-integrity 模块在 `unsafe_latest` 读时这样做）。
 - **权限敏感的 `database_map`。** 只包含连接 account 拥有读/写/admin 权限的数据库；不可访问的数据库下的表不可寻址。
 - **每次拒绝都 fail-closed。** rewriter 的任何非 `Success` 应答（包括 `UnsupportedStatement`），以及 rewriter 收到语句之后发生的任何失败，都会以 Exception 返回给客户端，不向 upstream 转发任何内容；是否开启 storage integrity 都一样。启动时无法构建 rewriter，或请求无法送达 rewriter，同样分别是启动失败 / 返回 Exception，除非在关闭 storage integrity 的前提下设置了 `rewriter.fail_open_on_unavailable: true`：此时启动会在没有 rewrite 插件的情况下继续，或把该 query 的原始 SQL 转发出去，并打 warn 日志。Router-only server（没有 `shard`、没有 `upstream`、也没有宿主注入的 cluster）从不构建 rewriter，不受影响。开启 storage integrity 时，启动要求后端支持 contract V2（native 需 rewriter-go v0.22.0+，gRPC 需 rewriter-grpc v0.19.0+）。详见 [docs/rewriter-fail-closed.md](docs/rewriter-fail-closed.md)。
 - **错误反向映射。** 当 upstream 返回的 `Exception` 引用了被重写的库表名时，同一个每连接 Rewriter 通过 `RewriteErrorMessage` 把消息映射回客户端实际使用的名字。
@@ -155,28 +155,11 @@ rewriter 是物理/逻辑数据库映射的唯一权威。连接上的每条 SQL
 | `rewriter.timeout` | duration | 否 | `5s` | 单次 gRPC 超时 |
 | `rewriter.physical_database` | string | 否 | `` | 本部署中承载所有 logical database 的那个唯一物理 ClickHouse 数据库。空 = 同时关闭 `database_map` 和 `hello.Database` 替换 |
 | `rewriter.delimiter` | string | 否 | `_` | `<logical>` 与 `<original_table>` 之间的分隔符 |
-| `rewriter.fail_open_on_unavailable` | bool | 否 | `false` | 启动时无法构建 rewriter，或某条 query 的请求无法送达 rewriter 时，不拒绝，而是在没有 rewriter 的情况下运行 / 转发原始 SQL，并打 warn 日志。对引擎的拒绝、以及引擎收到语句之后的失败一律不生效；与 `storage_integrity.enabled` 同时设置会被判为非法配置 |
+| `rewriter.fail_open_on_unavailable` | bool | 否 | `false` | 启动时无法构建 rewriter，或某条 query 的请求无法送达 rewriter 时，不拒绝，而是在没有 rewriter 的情况下运行 / 转发原始 SQL，并打 warn 日志。对引擎的拒绝、以及引擎收到语句之后的失败一律不生效；有模块开启 storage integrity 时，这个设置会被判为非法配置 |
 
-### `storage_integrity` — 受保护表的读写策略
+### `storage_integrity`、`lthash` — Sentio 发行版
 
-完整参数、动态表状态与读模式见英文版 [README.md](README.md#storage_integrity--protected-table-read-policy)。这里只列出 SI 表写入权限的要点。
-
-**谁可以写。** 签名 ingress 接受目标数据库的所有 writer：indexer signer，或在该库上持有 Owner 或 Write 的账户（只有 Admin、以及 address(0) 的授权都不算）。`storage_integrity.ingress.denied_addresses`（小写地址；改动需重启）会拒绝列表中的 signer 或解析出的 owner；`allowed_addresses` 可选，设置后仍然限制 signer。拒绝使用 497 错误码（`ACCESS_DENIED`）：`storage_integrity: signer 0x… is not permitted to write storage-integrity tables`、`storage_integrity: owner 0x… is not permitted to write storage-integrity tables`、`storage_integrity: 0x… is not an operator of 0x…`、`storage_integrity: 0x… is not a writer of database <db>`。如果拒绝明确没有消耗该语句的 `client_seq`，错误消息以 ` [client_seq unspent]` 结尾，agent 随后会复用这个 seq。peer-trusted 的读取如果指向受治理表的普通物理表，会被拒绝，错误码 392：`storage_integrity: table <db>.<t> is governed by storage integrity and must be read through its host indexer; connect with --database <db> or USE <db>`。
-
-**按账户的写入配额。** `storage_integrity.ingress.account_quota` 用两个 token bucket 限制单个账户经本 ingress 的签名写入，按 principal（校验过的 owner，否则 signer）计：语句数（`statements_per_second`、`statement_burst`，默认 20 和 200）和 payload 字节数（`bytes_per_second`、`byte_burst`，默认 8 MiB 和 256 MiB，`byte_burst` 不得小于 `max_payload_bytes`）。只有字节桶没有欠账时才接纳语句；接纳时扣一个语句 token，并从字节桶预留 `max_payload_bytes`，输入结束时按实际 payload 长度结算，语句提前结束则退回预留。所以同一账户的并发会话不能凭同一份余额全部通过：一个账户同时提交的量不超过 `byte_burst + max_payload_bytes`，同时在接收输入的语句约不超过 `byte_burst / max_payload_bytes + 1` 条。`mode` 为 `off`（默认）、`dry_run`（全部放行，只在 `storage_integrity_ingress_account_quota_total{decision="would_refuse"}` 计数）或 `enforce`（在读 payload 之前以 201 `QUOTA_EXCEEDED` 拒绝：`storage_integrity: account 0x… exceeded its write quota (statements|bytes); retry in <n>s (retryable)`，会话保留，`client_seq` 不消耗）。计数只在本 ingress 内存里，重启清零，indexer 之间不共享。上线时先用 `dry_run`，指标确认预算合适后再切 `enforce`。
-
-**全网写入预算。** Arbiter 还可以在共识层执行一份任何 ingress 都绕不过去的预算：每个 signer 一个漏桶，全网再一个，按 Arbiter table-registry cursor 的 L2 块回补（Arbiter 的 `account_budget` 参数）。超出任一个桶的语句在输入暂存之后被 Arbiter 以 `ACCOUNT_BUDGET_EXCEEDED` 拒绝；ingress 清掉已准备的 part，以 201 `QUOTA_EXCEEDED` 回复 `storage_integrity: account 0x… exceeded its network write budget (statements|bytes); retry in <n>s (retryable)`，全网总量耗尽时回复 `storage_integrity: the network write budget is exhausted (statements|bytes); retry in <n>s (retryable)`。会话保留（relay 只认这两种格式），`client_seq` 不消耗。Arbiter 按 L2 块计数，所以重试提示是固定值：`storage_integrity.ingress.account_budget_retry_after`（默认 `60s`）。拒绝数见 `storage_integrity_account_budget_refusals_total{scope="account|total",dimension}`。Arbiter 开启 enforce 之前，所有 indexer 都要先换上这个版本：旧版 ingress 会把这个错误码当作结果未知处理。
-
-```yaml
-storage_integrity:
-  ingress:
-    enabled: true
-    network_id: devnet2-si
-    allowed_addresses: []          # 可选；为空则接受所有数据库 writer
-    denied_addresses: []           # 在 SI 通道上被拒绝的小写 signer/owner 地址
-    account_quota:
-      mode: off                    # off | dry_run | enforce
-```
+这两个配置段属于 storage-integrity 模块。该模块不在本仓库里：它是 House Gate 的 Sentio 发行版 `sentio-housegate`（[github.com/sentioxyz/sentio-network](https://github.com/sentioxyz/sentio-network)）的一部分，两个配置段的文档也在那里。`housegate` 启动时会拒绝包含其中任一段的配置（空段 `{}` 也算；值为 `null` 的段视为不存在）、每一个 `-si*` flag，以及每一个 `HOUSEGATE_SI` / `HOUSEGATE_SI_*` 环境变量，错误信息里会写明该发行版。`v0.40.0` 是最后一个包含该模块的 `housegate` release。
 
 ### `agent` — Agent 模式设置
 
@@ -280,7 +263,7 @@ network_state: { source: "redis.internal:6379" }                # Redis 模式�
 | `true` | TLS 客户端，按公布的主机名校验证书并作为 SNI 发送 | `https://` |
 | `false` | 明文 | `http://` |
 
-"拨公布的 housegate 地址"包括 agent 选 upstream 和副本读 failover，以及 server 的 forward pivot、route target 和 router-only 选点。本地 ClickHouse upstream 或 shard 从不走 TLS。`network_state.tls_ca_file` 用一个 PEM bundle 取代系统根证书，作用于所有 TLS 拨号和 https storage RPC 调用。证书校验不能关闭。环境变量：`HOUSEGATE_NETWORK_STATE_ENDPOINT_TLS`（`true`/`false`）、`HOUSEGATE_NETWORK_STATE_TLS_CA_FILE`；flag：`-endpoint-tls`、`-tls-ca-file`。
+"拨公布的 housegate 地址"包括 agent 选 upstream、模块添加的 upstream failover，以及 server 的 forward pivot、route target 和 router-only 选点。本地 ClickHouse upstream 或 shard 从不走 TLS。`network_state.tls_ca_file` 用一个 PEM bundle 取代系统根证书，作用于所有 TLS 拨号和 https storage RPC 调用。证书校验不能关闭。环境变量：`HOUSEGATE_NETWORK_STATE_ENDPOINT_TLS`（`true`/`false`）、`HOUSEGATE_NETWORK_STATE_TLS_CA_FILE`；flag：`-endpoint-tls`、`-tls-ca-file`。
 
 **Signer 校验。** 设置 `network_state.endpoint_verify: signer`（默认 `hostname`）后，拨公布端点的 TLS 连接不校验证书链和主机名，而是接受 indexer 的自签证书，前提是证书绑定到 network state 为该 indexer 登记的 `signer`（按拨号的主机和端口找 indexer：housegate、storage RPC 或 compute RPC 端口）。indexer 启动时生成临时 P-256 key，用 signer key 对 `keccak256("housegate endpoint signer v1\0" || uint64be(chain id) || sha256(SubjectPublicKeyInfo))` 签名，签名放在 URI SAN `urn:housegate:endpoint-signer:v1:<chain id>:<0x 签名>` 里（`endpointtls.NewSignerCertificate`）。所以 indexer 不需要域名，也不需要 CA 签发的证书。必须设置 `network_state.endpoint_chain_id`，且要和证书一致。绑定到别的 signer 或 chain 的证书、没有登记 signer 的 indexer、没有 indexer 公布的地址，都会被拒绝。`source` 本身（bootstrap 入口）和固定的 `agent.upstream` 仍按主机名校验；RPC source 下对各 indexer 的 storage RPC 调用走 signer 校验。环境变量：`HOUSEGATE_NETWORK_STATE_ENDPOINT_VERIFY`、`HOUSEGATE_NETWORK_STATE_ENDPOINT_CHAIN_ID`；flag：`-endpoint-verify`、`-endpoint-chain-id`。
 
@@ -407,17 +390,19 @@ Shard 感知（每副本连接池 + 路由）：
 
 #### 快速开始（用户 agent）
 
-新用户请先看 [用户指南](docs/user-guide.md)（英文）：从新建私钥到 safe 读的完整流程，包括安装、给账户的 Billing 余额充值、允许的列类型、读模式和 operator 私钥。
+只要有私钥和一个 server-mode House Gate 的地址，agent 不需要配置文件：
 
 ```bash
 export HOUSEGATE_AGENT_KEY=0xYOUR_PRIVATE_KEY
-housegate                                # agent 模式，devnet2，127.0.0.1:9000
+housegate -agent-upstream 10.0.0.8:9001  # agent 模式，监听 127.0.0.1:9000
 clickhouse-client --host 127.0.0.1 --port 9000
 ```
 
-交互式 `clickhouse-client` 启动时会打印一次 `Cannot load data for command line suggestions`：HouseGate 拒绝 `system.completions`，因为它会列出所有账户的库、表和列。关键字补全不受影响；加 `-A` 可跳过加载（[table-reference-hardening.md](docs/table-reference-hardening.md#metadata-tables)）。
+只给私钥、不带配置文件即进入 agent 模式。`housegate` 不按名字加入任何网络：不给 `-agent-upstream` 时，用 `-state <yaml 文件或 http(s):// RPC URL>` 提供 network state，让 agent 按 session 发现 upstream（[§Agent 自动发现 upstream](#agent-自动发现-upstream)），并按网络的要求加上 `-endpoint-tls`、`-endpoint-verify signer` 和 `-endpoint-chain-id <id>`（[§network_state](#network_state)）。两者都不给时 agent 启动即被拒绝（`agent.upstream is required, ...`）。
 
-只给私钥、不带配置文件时，agent 会加入 `devnet2`，从承载各数据库的 indexer 发现 network id 与表状态；`client_seq` 计数器保存在 `<base>/si/<network_id>/<signer>/` 下，其中 `<base>` 在 Linux 上是 `$XDG_STATE_HOME/housegate`（`XDG_STATE_HOME` 为绝对路径时），否则是 `~/.local/state/housegate`，在 macOS 上是 `~/Library/Application Support/housegate`；在 linux/amd64 和 darwin/arm64 上自动拉取 inline `VALUES` 所需的 native 引擎；SI INSERT 会把 session 切换到承载该库的 indexer。读取不会被切换：读 SI 表请用 `--database <db>` 连接。计费：每条 INSERT 计 1 个 query 单位（inline `VALUES` 计 2 个），被拒绝时同样计费。自动 native materializer（`-si-inline-values auto` 或 `on`）只在 inline `INSERT ... VALUES` 语句（即签名 inline `VALUES` 通道认领的形状）里把 `now()`、`rand()`、`generateUUIDv4()` 替换为字面常量；其他 query（包括 `SELECT` 和 `INSERT ... SELECT`）原样发往服务端，保留逐行不同的取值。配置文件里显式写 `materialize.enabled: true` 时会改写 agent 上的每一条 query，此时 `SELECT rand() FROM numbers(10)` 会返回十个相同的值。
+要使用 Sentio Network，请运行 `sentio-housegate`，即 House Gate 的 Sentio 发行版（[github.com/sentioxyz/sentio-network](https://github.com/sentioxyz/sentio-network)）：它按名字加入网络，并包含 storage-integrity 模块。它的用户指南在哪里，见 [docs/user-guide.md](docs/user-guide.md)（英文）。
+
+交互式 `clickhouse-client` 启动时会打印一次 `Cannot load data for command line suggestions`：HouseGate 拒绝 `system.completions`，因为它会列出所有账户的库、表和列。关键字补全不受影响；加 `-A` 可跳过加载（[table-reference-hardening.md](docs/table-reference-hardening.md#metadata-tables)）。
 
 #### 配置式 agent
 
@@ -471,19 +456,14 @@ bazel-bin/cmd/housegate_/housegate -agent -agent-upstream 10.0.0.8:9001
 | `-agent` | `false` | 启用 agent 模式（覆盖 `agent.mode`） |
 | `-agent-upstream` | (空) | server-side proxy 地址 |
 | `-agent-upstream-tls` | `false` | 用 TLS 连接 `-agent-upstream`（也可用 `HOUSEGATE_AGENT_UPSTREAM_TLS`，配置 `agent.upstream_tls`） |
-| `-endpoint-tls` | (不设) | 网络公布的端点走 TLS（配置 `network_state.endpoint_tls`，见 [§network_state](#network_state)）；优先于 `-network` 预设 |
+| `-endpoint-tls` | (不设) | 网络公布的端点走 TLS（配置 `network_state.endpoint_tls`，见 [§network_state](#network_state)）；优先于 `-network` 预设（如果发行版提供了预设） |
 | `-tls-ca-file` | (空) | 取代系统根证书的 PEM CA bundle（配置 `network_state.tls_ca_file`） |
 | `-endpoint-verify` | (空：`hostname`) | `signer` 按 indexer 登记的 signer 校验公布的端点（配置 `network_state.endpoint_verify`） |
 | `-endpoint-chain-id` | `0` | indexer 端点证书绑定的 chain id，`-endpoint-verify signer` 时必填（配置 `network_state.endpoint_chain_id`） |
 | `-agent-key` | (空) | JWS 签名用的以太坊私钥 |
 | `-agent-owner` | (空) | `-agent-key` 是 operator key 时的计费 owner（也可用 `HOUSEGATE_AGENT_OWNER`） |
 | `-state` | (空) | network state 来源：YAML 文件或 `http(s)://` RPC URL（也可用 `HOUSEGATE_NETWORK_STATE_SOURCE`，配置 `network_state.source`，见 [§network_state](#network_state)） |
-| `-network` | `devnet2`（无配置文件时） | agent 网络预设；`devnet2` = `https://devnet2-network.sentio.xyz`，indexer 端点按注册的 signer 校验（`endpoint_tls: true`、`endpoint_verify: signer`、`endpoint_chain_id: 7892301`）（也可用 `HOUSEGATE_NETWORK`）。预设在 `network_state.endpoint_tls` 未配置时会设置它；TLS 开启且 `endpoint_verify` / `endpoint_chain_id` 都未配置时也会设置这两项。`-state` / `HOUSEGATE_NETWORK_STATE_SOURCE` 与固定的 upstream 优先于它 |
-| `-si` | `auto`（无配置文件时） | storage-integrity 签名：`auto` 在 network state 为 RPC source 时启用，另有 `on`、`off`（也可用 `HOUSEGATE_SI`） |
-| `-si-state-dir` | 按操作系统 | `client_seq` 状态目录（也可用 `HOUSEGATE_SI_STATE_DIR`） |
-| `-si-lanes` | (空) | `client_seq` lane（也可用 `HOUSEGATE_SI_LANES`，配置项 `storage_integrity.agent.lanes`）：`auto`（默认）在网络报告已启用 client lane 后改用 client lane 签名，`off` 保持旧式 statement id（driver sidecar）。`storage_integrity.agent.max_inflight_per_lane`（默认 16）限制单个 client lane 上同时在途的 SI 语句数，旧式 lane 不受限。显式设置 `state_dir` 时，client lane 位于 `<state_dir>/<network_id>/<signer>/lanes/` |
-| `-si-read-mode` | (空) | 在 SELECT 上注入 `SQL_x_read_mode`：`safe` 或 `unsafe_latest`（也可用 `HOUSEGATE_SI_READ_MODE`） |
-| `-si-inline-values` | `auto`（无配置文件时） | 带签名的 inline `INSERT ... VALUES`：`auto`、`on`、`off`（也可用 `HOUSEGATE_SI_INLINE_VALUES`） |
+| `-network` | (空) | agent 网络预设（也可用 `HOUSEGATE_NETWORK`）。`housegate` 不认识任何网络，给出名字会被拒绝（`unknown -network "<name>": this program knows no network`）；发行版用 `cli.App.Presets` 和 `cli.App.DefaultNetwork` 添加预设和默认网络。预设在 `network_state.source` 未配置时设置它（`-state` / `HOUSEGATE_NETWORK_STATE_SOURCE` 优先于预设），在 `network_state.endpoint_tls` 未配置时设置它；TLS 开启且 `endpoint_verify` / `endpoint_chain_id` 都未配置时也会设置这两项 |
 | `-listen` | agent 模式且无配置文件时为 `127.0.0.1:9000`，否则 `:9001` | proxy 监听地址 |
 | `-metrics-listen` | `:9091` | Prometheus metrics 地址 |
 | `-dial-timeout` | `5s` | upstream dial 超时 |
@@ -515,7 +495,6 @@ import (
 
     "github.com/housegate/housegate"
     "github.com/housegate/housegate/pkg/config"
-    "github.com/housegate/housegate/pkg/simodule"
 )
 
 cfg := /* 你的 *config.Config — 从文件加载或代码构造 */
@@ -544,15 +523,9 @@ p, err := housegate.New(housegate.Options{
     //   RedisClients        map[string]*redis.Client
     //   Logger              *slog.Logger  // 任意 slog.Logger；nil → pkg/log 默认
 
-    // proxy 的可选部分。没有 storage-integrity 模块时，只要配置里启用了
-    // storage_integrity 的某一部分、lthash 或隐式 materializer，New 就会拒绝启动。
-    Modules: []housegate.Module{
-        simodule.New(simodule.Options{
-            // 可选：host 自己的端口，例如
-            //   AdmissionConsumer、Runtime、ReadState、TableSchemas、
-            //   TableState、ReplicaReads、ClientLanes、WriteMeter
-        }),
-    },
+    // 可选：本进程的模块（pkg/module）。nil → 没有模块。
+    //
+    //   Modules             []housegate.Module
 })
 if err != nil { return err }
 
@@ -574,19 +547,7 @@ if err := p.Run(ctx); err != nil { return err }
 
 **所有权规则。** 你传进 `Options` 的非 nil 字段，由你负责在 `Run` 返回后 close。`New` 自行从配置构造的依赖，由 proxy 在反向构造序中销毁。没有单独的 `Close` 方法 — `Run` / `RunWith` 就是生命周期范围。
 
-**Storage integrity 是一个模块。** `cmd/housegate` 传入 `simodule.New(simodule.Options{})`；library host 需要自己传入这个模块，并在配置需要时提供自己的端口。不带这个模块的 host 不运行任何 storage-integrity 代码，同时也少了模块在 storage integrity 关闭时仍然提供的三件事：上游 housegate 较晚返回 storage-integrity 拒绝后 session 保持打开；已签名的语句在读取数据之前被拒绝时会标记为未消耗，agent 可以重新使用它的序号；没有固定 `agent.upstream` 的 agent 在使用 RPC `network_state.source`，或注入的 registry 知道副本 host 时，把读请求切换到副本 host。这样的进程也没有 `storage_integrity_*` 指标。因此即使关闭 storage integrity 也应传入这个模块，除非该进程与使用它的网络无关。
-
-**模块拥有自己的配置段。** `storage_integrity` 和 `lthash` 的类型在 `pkg/siconfig` 里，`pkg/simodule` 会链接它。用这个包读取和修改 `config.Config` 里的这两段：
-
-```go
-cfg := config.Default()
-siconfig.Update(&cfg, func(si *siconfig.StorageIntegrityConfig) {
-    si.Tables = []string{"tenant.events"}
-})
-tables := siconfig.Of(&cfg).Tables
-```
-
-没有链接 `pkg/siconfig` 的程序会拒绝任何包含这两段之一的配置，即使该段是空的（`{}`）；值为 `null` 的段视为不存在。
+**模块。** proxy 的可选部分是模块：host 通过 `housegate.Options.Modules` 传入，接口定义在 [pkg/module](pkg/module/module.go)。storage-integrity 模块是 Go 包 `github.com/sentioxyz/sentio-network/si/simodule`。没有它时，`New` 会拒绝要求 storage integrity 的配置，错误信息里写明是哪个设置以及这个包。
 
 适合用 library 模式的场景：
 - 把 House Gate 嵌入到一个更大的服务里，复用其中已经存在的 Redis pool、network-state mirror 或 ckh-manager。
@@ -597,7 +558,7 @@ tables := siconfig.Of(&cfg).Tables
 
 ## 3. 自己的发行版
 
-`pkg/cli` 是 standalone 二进制的完整命令行：flag、环境变量、配置文件、子命令、日志输出、metrics server 和信号处理。你可以在自己的仓库里写一个 `main` 包，构建带有其他模块、flag、agent 网络和版本文本的 housegate。`cmd/housegate` 本身就是这样一个 `main` 包。
+`pkg/cli` 是 standalone 二进制的完整命令行：flag、环境变量、配置文件、子命令、日志输出、metrics server 和信号处理。你可以在自己的仓库里写一个 `main` 包，构建带有其他模块、flag、agent 网络和版本文本的 housegate。[cmd/](cmd/main.go) 是最小的这样一个程序，`sentio-housegate` 就是用这种方式构建的发行版。
 
 ```go
 package main
@@ -607,18 +568,15 @@ import (
 	"flag"
 	"os"
 
-	"github.com/housegate/housegate"
 	"github.com/housegate/housegate/pkg/cli"
 	"github.com/housegate/housegate/pkg/config"
-	"github.com/housegate/housegate/pkg/simodule"
 	"github.com/housegate/housegate/pkg/version"
 )
 
 func main() {
 	os.Exit(cli.Main(cli.App{
 		Name:       "my-housegate",
-		Modules:    []housegate.Module{simodule.New(simodule.Options{})},
-		Extensions: []cli.Extension{&simodule.CLI{}, &ownerFlag{}},
+		Extensions: []cli.Extension{&ownerFlag{}},
 		Presets: map[string]config.AgentNetworkPreset{
 			"mynet": {Source: "https://network.example.com", EndpointTLS: true},
 		},
@@ -646,11 +604,9 @@ func (f *ownerFlag) ValidateStandalone(cfg *config.Config) error {
 }
 ```
 
-`Extension` 可以增加 flag，用它们设置 agent 的选项（`Quickstart`），并拒绝该程序无法运行的配置（`ValidateStandalone`）。`&simodule.CLI{}` 提供 `-si` 系列 flag。如果不需要 storage integrity，把模块和它的 extension 一起去掉。其他包注册在全局 `flag.CommandLine` 上的 flag 不会被解析；需要的 flag 由 extension 注册。
+`Extension` 可以增加 flag，用它们设置 agent 的选项（`Quickstart`），并拒绝该程序无法运行的配置（`ValidateStandalone`）。模块放进 `App.Modules`（`[]housegate.Module`），通常各自带一个提供其 flag 的 extension。其他包注册在全局 `flag.CommandLine` 上的 flag 不会被解析；需要的 flag 由 extension 注册。
 
 `cli.Main` 返回退出码：正常结束为 0，参数无法解析为 2，其他错误为 1。测试可以调用 `cli.Run(ctx, app, args)`，它会返回 error。它读取进程的环境变量并修改默认 logger，所以一次只能运行一个。如果模块需要某个 flag 的值，让它和 extension 共用一个指针：`App.Modules` 在解析 flag 之前构造，而模块的 `BeginServer` 或 `BeginAgent` 在解析之后运行。
-
-**`cmd/housegate-core`** 是不带 storage integrity 的 housegate：没有模块，没有 `-si` 系列 flag，也没有 `-network` 预设。配置文件包含 `storage_integrity` 或 `lthash` 段，或设置了 `HOUSEGATE_SI*` 环境变量时，它拒绝启动。它用来证明 core 包可以独立构建和运行；release 和镜像只包含 `cmd/housegate`。构建命令：`bazel build //cmd/housegate-core`。
 
 ---
 

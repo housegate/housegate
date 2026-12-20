@@ -162,24 +162,45 @@ func captureOutput(t *testing.T, file **os.File, f func()) string {
 	return <-done
 }
 
+// A flag of the storage-integrity module is refused with the place where the
+// module is, in every form the flag package reads, and with the usage text. A
+// flag that no program has stays what the flag package says about it, and the
+// value of another flag is not taken for a flag.
 func TestRun_CoreAppRejectsSIFlag(t *testing.T) {
+	const pointer = " is a flag of the storage-integrity module, which this binary does not include: it needs the Sentio distribution sentio-housegate (github.com/sentioxyz/sentio-network)"
+	for _, name := range []string{"si", "si-state-dir", "si-lanes", "si-read-mode", "si-inline-values"} {
+		for _, args := range [][]string{{"-" + name, "on"}, {"--" + name + "=on"}, {"-agent", "-log-level", "info", "-" + name}} {
+			var err error
+			out := captureOutput(t, &os.Stderr, func() { err = runApp(App{Name: "coretest"}, args, nil) })
+			var usage usageError
+			if err == nil || err.Error() != "-"+name+pointer || !errors.As(err, &usage) || exitCode(err) != 2 {
+				t.Errorf("%v: Run = %v", args, err)
+			}
+			if !strings.HasPrefix(out, "-"+name+pointer+"\nUsage of coretest:\n  -agent\n") {
+				t.Errorf("%v: stderr = %s", args, out)
+			}
+		}
+	}
 	var err error
-	out := captureOutput(t, &os.Stderr, func() {
-		err = runApp(App{Name: "coretest"}, []string{"-si", "on"}, nil)
-	})
-	if err == nil || err.Error() != "flag provided but not defined: -si" {
-		t.Errorf("Run = %v", err)
+	out := captureOutput(t, &os.Stderr, func() { err = runApp(App{Name: "coretest"}, []string{"-sign", "on"}, nil) })
+	if err == nil || err.Error() != "flag provided but not defined: -sign" || !strings.HasPrefix(out, "flag provided but not defined: -sign\nUsage of coretest:\n  -agent\n") {
+		t.Errorf("Run = %v, stderr = %s", err, out)
 	}
-	if !strings.HasPrefix(out, "flag provided but not defined: -si\nUsage of coretest:\n  -agent\n") {
-		t.Errorf("stderr = %s", out)
+	// "-si" as the value of -agent-upstream, and after the end of the flags.
+	for _, args := range [][]string{{"-agent-upstream", "-si", "-version"}, {"-version", "--", "-si"}, {"-version", "rest", "-si"}} {
+		if out := captureOutput(t, &os.Stdout, func() { err = runApp(App{Name: "coretest"}, args, nil) }); err != nil || out == "" {
+			t.Errorf("%v: Run = %v, stdout %q", args, err, out)
+		}
 	}
+	// A program that has the flag is not refused for it.
+	record(t, App{Extensions: []Extension{siFlag{}}}, &recorder{}, []string{"-agent-key", testKey, "-agent-upstream", "127.0.0.1:1", "-listen", "127.0.0.1:0", "-si", "on"}, nil)
 }
 
 func TestRun_CoreAppRefusesStorageIntegrityConfig(t *testing.T) {
 	for _, section := range []string{"storage_integrity", "lthash"} {
 		path := writeFile(t, "config.json", `{"upstream": "127.0.0.1:1", "network_state": {"source": "n.yaml"}, "`+section+`": {}}`)
 		err := runApp(App{}, []string{"-config", path}, nil)
-		want := section + " is configured, but this binary does not include the storage-integrity module (pkg/simodule)"
+		want := section + " is configured, but this binary does not include the storage-integrity module: it needs the Sentio distribution sentio-housegate (github.com/sentioxyz/sentio-network)"
 		if err == nil || !strings.HasPrefix(err.Error(), "config validation failed: ") || !strings.Contains(err.Error(), want) {
 			t.Errorf("Run = %v, want %q", err, want)
 		}
@@ -495,7 +516,7 @@ func TestRun_RefusesStorageIntegrityVariables(t *testing.T) {
 	args := []string{"-agent-key", testKey, "-agent-upstream", "127.0.0.1:1", "-listen", "127.0.0.1:0"}
 	for _, name := range []string{"HOUSEGATE_SI", "HOUSEGATE_SI_STATE_DIR", "HOUSEGATE_SI_LANES", "HOUSEGATE_SI_READ_MODE", "HOUSEGATE_SI_INLINE_VALUES", "HOUSEGATE_SI_LATER"} {
 		err := runApp(App{}, args, map[string]string{name: "safe"})
-		if err == nil || err.Error() != "agent options: "+name+" is set, but this binary does not include the storage-integrity module (pkg/simodule)" {
+		if err == nil || err.Error() != "agent options: "+name+" is set, but this binary does not include the storage-integrity module: it needs the Sentio distribution sentio-housegate (github.com/sentioxyz/sentio-network)" {
 			t.Errorf("%s: Run = %v", name, err)
 		}
 		record(t, App{Extensions: []Extension{siFlag{}}}, &recorder{}, args, map[string]string{name: "safe"})

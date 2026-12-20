@@ -10,15 +10,13 @@ rather than on internal state.
 ## Running
 
 ```bash
-bazel test //pkg/integration:integration_test                          # core
+bazel test //pkg/integration:integration_test                          # whole suite
 bazel test //pkg/integration:integration_test --test_filter='TestAuth' # subset
-bazel test //pkg/integration/siintegration:siintegration_test          # storage integrity
 ```
 
-The storage-integrity tests are a package of their own,
-[siintegration/](siintegration/): every test file that imports a
-storage-integrity package or starts a proxy with `storage_integrity` or
-`lthash` enabled. This README lists the core tests only.
+The storage-integrity tests are not in this repository: they are with the
+storage-integrity module in `github.com/sentioxyz/sentio-network`, and use the
+helpers of [testenv/](testenv/).
 
 Requirements:
 
@@ -33,11 +31,9 @@ Requirements:
   it they are skipped too, and the target still reports PASSED.
 
 The shared ClickHouse container is started once in `TestMain`
-([smoke_test.go](smoke_test.go),
-[siintegration/main_test.go](siintegration/main_test.go)) and reused
+([smoke_test.go](smoke_test.go)) and reused
 across every test in the package; per-test isolation is achieved through
-per-test databases / signers, not per-test containers. The two packages
-never share a container.
+per-test databases / signers, not per-test containers.
 
 ## Test Inventory
 

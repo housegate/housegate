@@ -151,8 +151,9 @@ type Config struct {
 
 	// --- Sections whose types belong to the storage-integrity module ---
 	//
-	// pkg/siconfig reads and changes them. A binary that does not link it
-	// refuses a configuration that has one of them.
+	// The module (si/siconfig of github.com/sentioxyz/sentio-network) reads and
+	// changes them. A binary that does not link it refuses a configuration that
+	// has one of them.
 
 	LtHash           Section[lthashKey]           `json:"lthash"            yaml:"lthash"`
 	StorageIntegrity Section[storageIntegrityKey] `json:"storage_integrity" yaml:"storage_integrity"`

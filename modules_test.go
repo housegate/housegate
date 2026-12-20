@@ -992,7 +992,7 @@ func TestNew_RefusesConfigurationThatNoModuleHonours(t *testing.T) {
 		{"a module enables it by itself", false, none, enabled, nil, `with the plugin "sireserved"`},
 		{"no args source", false, none, &rewriter.StorageIntegrityOptions{Enabled: true}, nil, "without RewriterOptions.Args"},
 		{"typed-nil args source", false, none, &rewriter.StorageIntegrityOptions{Enabled: true, Args: (*pointerArgs)(nil)}, nil, "without RewriterOptions.Args"},
-		{"insert lane, no ingress", false, none, lane, nil, `RewriterOptions.InsertLaneEnabled is set, but no module in Options.Modules provides it: it needs the module "storage-integrity" of pkg/simodule, with the plugin "si_ingress"`},
+		{"insert lane, no ingress", false, none, lane, nil, `RewriterOptions.InsertLaneEnabled is set, but no module in Options.Modules provides it: it needs the module "storage-integrity" of the Go package github.com/sentioxyz/sentio-network/si/simodule, with the plugin "si_ingress"`},
 		{"insert lane", false, none, lane, []string{"si_ingress"}, ""},
 		{"ingress, no insert lane", false, ingress, nil, []string{"si_ingress"}, "storage_integrity.ingress.enabled is set"},
 		{"ingress, no plugin", false, ingress, lane, nil, "storage_integrity.ingress.enabled is set"},
@@ -1063,7 +1063,7 @@ func TestNew_RefusesStorageIntegrityConfigWithoutModule(t *testing.T) {
 			if err == nil {
 				bs.teardown()
 			}
-			if want := tc.want + `, but no module in Options.Modules provides it: it needs the module "storage-integrity" of pkg/simodule`; err == nil || !strings.HasPrefix(err.Error(), want) {
+			if want := tc.want + `, but no module in Options.Modules provides it: it needs the module "storage-integrity" of the Go package github.com/sentioxyz/sentio-network/si/simodule`; err == nil || !strings.HasPrefix(err.Error(), want) {
 				t.Fatalf("err = %v, want %q", err, want)
 			}
 		})

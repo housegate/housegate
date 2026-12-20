@@ -133,7 +133,7 @@ bazel test //pkg/rewriter:rewriter_test --test_env=POLYGLOT_SQL_FFI_PATH=<printe
 The Bazel sandbox does not inherit the docker socket — pass it explicitly. Find it with `docker context ls` (OrbStack on macOS: `unix://$HOME/.orbstack/run/docker.sock`):
 
 ```bash
-bazel test //pkg/integration:integration_test //pkg/integration/siintegration:siintegration_test //pkg/integration/testenv:testenv_test --test_output=errors --test_env=DOCKER_HOST=<socket-from-docker-context-ls> --test_env=HOME --test_env=POLYGLOT_SQL_FFI_PATH=<printed-path>
+bazel test //pkg/integration:integration_test //pkg/integration/testenv:testenv_test --test_output=errors --test_env=DOCKER_HOST=<socket-from-docker-context-ls> --test_env=HOME --test_env=POLYGLOT_SQL_FFI_PATH=<printed-path>
 ```
 
 Without `POLYGLOT_SQL_FFI_PATH` the tests on the native engine skip and the target still passes.

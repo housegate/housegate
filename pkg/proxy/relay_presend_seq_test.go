@@ -26,7 +26,8 @@ import (
 // left (QueryContext.UpstreamQueryUnsent); once the write started, it carries
 // none. What sistatement does with the proof, releasing or burning the
 // client_seq it reserved, is tested with the real plugin through a real relay
-// in pkg/plugins/sistatement/relay_presend_seq_test.go.
+// in the storage-integrity module (relay_presend_seq_test.go of its
+// plugins/sistatement package).
 
 // presendSession hides its upstream once drop is set, the shape of a session
 // whose upstream went away between the strict hook and the forward.

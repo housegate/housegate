@@ -187,7 +187,8 @@ func ownerQuarantined(c *fakeConn) {
 
 // fakeFailover fails over a hello whatever ended it, a read whose connection
 // broke, and a read refused with quarantinedRead. The classification of the
-// agent's policy is sinetwork.ReplicaFailover's, tested in pkg/sinetwork.
+// agent's policy is sinetwork.ReplicaFailover's, tested with the
+// storage-integrity module.
 type fakeFailover struct {
 	candidates []string
 

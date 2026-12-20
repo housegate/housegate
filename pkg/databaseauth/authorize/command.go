@@ -532,7 +532,7 @@ the statement runs as, and prints the prefix to put in front of the SQL
 statement, unchanged and followed by nothing but the statement. Send the
 statement only when signing succeeded:
 
-  p="$(%[1]s %[2]s create-database -database mydb -max-fee 10000000000000)" &&
+  p="$(%[1]s %[2]s create-database -database mydb -max-fee 10000000000000%[10]s)" &&
     printf '%%s' "${p}CREATE DATABASE mydb" | clickhouse-client --port 9000
 
 For a database that exists, select it (--database mydb), so that the session is
@@ -576,12 +576,22 @@ flags:
                          (also $%[9]s); use one you trust
   -chain-id <id>         chain id that is signed for
   -contract <address>    Databases contract (its proxy) that is signed for
-`, program, Name, defaultExpiry, maxExpiry, EnvKey, EnvAgentKey, EnvNetwork, c.networksHelp(), EnvRPCURL)
+`, program, Name, defaultExpiry, maxExpiry, EnvKey, EnvAgentKey, EnvNetwork, c.networksHelp(), EnvRPCURL, c.targetExample())
+}
+
+// targetExample is what the example of the usage text needs besides the
+// action: nothing in a program that signs for a network by default, else the
+// three values that say what is signed for and which RPC is asked.
+func (c Command) targetExample() string {
+	if _, ok := c.Networks[c.DefaultNetwork]; ok {
+		return ""
+	}
+	return " \\\n      -chain-id <id> -contract <address> -rpc-url <url>"
 }
 
 func (c Command) networksHelp() string {
 	if len(c.Networks) == 0 {
-		return ""
+		return "; this program knows none: give -chain-id, -contract and -rpc-url"
 	}
 	names := make([]string, 0, len(c.Networks))
 	for name := range c.Networks {

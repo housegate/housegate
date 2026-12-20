@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/housegate/housegate/pkg/config"
@@ -52,8 +54,8 @@ func loadConfigWithOverrides(app App, program string, args []string) (*config.Co
 		ext.RegisterFlags(fs)
 	}
 
-	if err := fs.Parse(args); err != nil {
-		return nil, usageError{err}
+	if err := parseFlags(fs, args); err != nil {
+		return nil, err
 	}
 
 	if *showVersion {
@@ -204,6 +206,34 @@ func loadConfigWithOverrides(app App, program string, args []string) (*config.Co
 	return &cfg, nil
 }
 
+// storageIntegrityFlags are the flags of the storage-integrity module. A program
+// without the module names where they are instead of calling them undefined.
+var storageIntegrityFlags = []string{"si", "si-state-dir", "si-lanes", "si-read-mode", "si-inline-values"}
+
+// parseFlags is fs.Parse, with one text of its own: a flag of the
+// storage-integrity module that fs does not have is refused with the place
+// where the module is, and with the usage text as for any flag that is not
+// defined. The flag package decides what is a flag and which one is refused
+// first; only what it printed for that case is replaced.
+func parseFlags(fs *flag.FlagSet, args []string) error {
+	out := fs.Output()
+	var printed bytes.Buffer
+	fs.SetOutput(&printed)
+	err := fs.Parse(args)
+	fs.SetOutput(out)
+	if err != nil {
+		if name, ok := strings.CutPrefix(err.Error(), "flag provided but not defined: -"); ok && slices.Contains(storageIntegrityFlags, name) {
+			err = fmt.Errorf("-%s is a flag of the storage-integrity module, which this binary does not include: it needs %s", name, config.StorageIntegrityDistribution)
+			fmt.Fprintln(out, err)
+			fs.Usage()
+			return usageError{err}
+		}
+		err = usageError{err}
+	}
+	_, _ = out.Write(printed.Bytes())
+	return err
+}
+
 // refuseStorageIntegrityEnv refuses HOUSEGATE_SI and every HOUSEGATE_SI_ variable
 // in a program that does not have the -si flags. An operator who turned on signing or safe reads
 // must not get an agent that does neither. A config file is refused for the same
@@ -215,7 +245,7 @@ func refuseStorageIntegrityEnv(fs *flag.FlagSet) error {
 	for _, entry := range os.Environ() {
 		name, value, _ := strings.Cut(entry, "=")
 		if value != "" && (name == "HOUSEGATE_SI" || strings.HasPrefix(name, "HOUSEGATE_SI_")) {
-			return &failure{"agent options", fmt.Errorf("%s is set, but this binary does not include the storage-integrity module (pkg/simodule)", name)}
+			return &failure{"agent options", fmt.Errorf("%s is set, but this binary does not include the storage-integrity module: it needs %s", name, config.StorageIntegrityDistribution)}
 		}
 	}
 	return nil

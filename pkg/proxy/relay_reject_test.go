@@ -20,7 +20,8 @@ import (
 // session for exactly these messages under their codes, so the deferred tests
 // below show that the relay hands its hook the Exception as it arrived. That
 // the hook of a storage-integrity build recognises the same bytes is pinned
-// through a real relay in pkg/storageintegrity/refusal_hooks_relay_test.go.
+// through a real relay in the tests of the storage-integrity module
+// (refusal_hooks_relay_test.go of its storageintegrity package).
 const (
 	backpressureRefusal          = "storage_integrity: back-pressure: retry later"
 	tableActivatingRefusal       = "storage_integrity: table db1.t is being activated; retry shortly (retryable)"

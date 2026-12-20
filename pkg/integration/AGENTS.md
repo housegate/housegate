@@ -1,33 +1,29 @@
 # INTEGRATION GUIDE
 
 ## OVERVIEW
-`pkg/integration` is the docker/testcontainers ClickHouse suite. It proves whole-proxy behavior and ClickHouse-specific replay/storage behavior that unit tests cannot cover.
+`pkg/integration` is the docker/testcontainers ClickHouse suite. It proves whole-proxy behavior that unit tests cannot cover. The storage-integrity integration tests are in `github.com/sentioxyz/sentio-network`, which imports `testenv`.
 
 ## STRUCTURE
 ```
 pkg/integration/
-|-- *_test.go        # core: end-to-end proxy, routing, auth, rewriter, metrics
-|-- siintegration/   # storage integrity: agent, ingress, reads, replay, lthash, storage probes
-|-- sipressurescale/ # storage integrity: parts-pressure guard over 300k parts, runs alone
+|-- *_test.go        # end-to-end proxy, routing, auth, rewriter, metrics
 `-- testenv/         # shared ClickHouse/proxy/client fixtures and helpers
 ```
 
 ## WHERE TO LOOK
 | Task | Location | Notes |
 |------|----------|-------|
-| Shared ClickHouse startup | `smoke_test.go`, `siintegration/main_test.go`, `testenv/clickhouse.go` | The `TestMain` of each package starts one shared container. |
+| Shared ClickHouse startup | `smoke_test.go`, `testenv/clickhouse.go` | `TestMain` starts one shared container for the package. |
 | Proxy fixture | `testenv/proxy.go`, `testenv/internal_port.go`, `testenv/native_rewriter.go` | Builds configs, injects network state, runs `housegate.New`. |
-| Connections, signer keys, auth options | `testenv/conn.go`, `testenv/auth.go` | Helpers both packages use. |
+| Connections, signer keys, auth options | `testenv/conn.go`, `testenv/auth.go` | Helpers the tests here and the storage-integrity module's tests use. |
 | Rewriter mock | `testenv/rewriter_mock.go` | Mock service and fail-open rewrite scenarios. |
 | ClickHouse CLI gating | `testenv/cli.go` | Skips when `tests/bin/clickhouse` is absent. |
-| Storage promotion probe | `siintegration/storage_promotion_mvp_test.go` | Opt-in with `HOUSEGATE_RUN_STORAGE_PROMOTION_MVP=1`. |
-| ClickHouse replay materializer | `siintegration/chreplay_test.go` | Docker-bound replay equivalence/fraud tests. |
 
 ## CONVENTIONS
-- A test file belongs in `siintegration` when it imports a storage-integrity package (`tools/importrule/si_packages.txt`) or starts a proxy with `storage_integrity` or `lthash` enabled; every other file stays in `pkg/integration`. Split a file that holds both kinds. A proxy of `siintegration` gets the storage-integrity module from `withStorageIntegrity(simodule.Options{...})`, exactly once; a proxy of `pkg/integration` runs without it. The storage promotion probe starts no proxy; it is in `siintegration` because it tests the storage-integrity promotion path.
-- A helper both packages use is exported by `testenv`, which must not import a storage-integrity package. A helper only one package uses stays there, unexported.
+- A proxy of `pkg/integration` runs without a module. A test that needs the storage-integrity module, or starts a proxy with `storage_integrity` or `lthash` enabled, belongs in `github.com/sentioxyz/sentio-network`.
+- `testenv` is imported from that repository too: it must not import a storage-integrity package, and a change of an exported helper must be checked against it. A helper only this package uses stays here, unexported.
 - Integration targets are Bazel `manual` and `requires-docker`; `bazel test //...` does not run all of them by default.
-- The ClickHouse image is pinned to `clickhouse/clickhouse-server:25.8` in testenv/CI.
+- testenv starts `clickhouse/clickhouse-server:25.8` unless `HOUSEGATE_CH_IMAGE` names another image. CI runs the whole suite on `25.8` and on `26.8.37.168`; run both before calling a change version-independent.
 - CLI-dependent cases skip if `tests/bin/clickhouse` is missing.
 - When diagnosing failures, compare against a clean `main` run before calling it a regression.
 - Keep exact ClickHouse outcome evidence in fragile storage tests; log attach/replace errors and row counts.
@@ -42,9 +38,7 @@ pkg/integration/
 ```bash
 bazel test //pkg/integration:integration_test --test_output=errors
 bazel test //pkg/integration:integration_test --test_filter='TestAuth' --test_output=errors
-bazel test //pkg/integration/siintegration:siintegration_test --test_output=errors
 bazel test //pkg/integration/testenv:testenv_test --test_output=errors
-HOUSEGATE_RUN_STORAGE_PROMOTION_MVP=1 bazel test //pkg/integration/siintegration:siintegration_test --test_filter=TestStoragePromotionMVP_hardlinkUnsafePartIntoPromoteTable --test_env=HOUSEGATE_RUN_STORAGE_PROMOTION_MVP=1 --test_output=errors
 ```
 
 ## NOTES
