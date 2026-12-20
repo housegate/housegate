@@ -270,7 +270,9 @@ jobs:
             Network are part of the Sentio distribution, `sentio-housegate`
             (https://github.com/sentioxyz/sentio-network); `v0.40.0` is the last release of
             `housegate` that contains them. This binary refuses a storage-integrity setting
-            and a network name at start.
+            and a network name at start. The release with the module stays installable next
+            to this one: `brew install housegate/housegate/housegate@0.40`, then
+            `"$(brew --prefix housegate@0.40)/bin/housegate"`.
 
             ### Install
 
