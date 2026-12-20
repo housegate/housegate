@@ -511,21 +511,21 @@ p, err := housegate.New(housegate.Options{
     // 调用方掌握）。nil → New 从 Config 自行构造，并在 Run 返回时
     // 销毁。
     //
-    //   NetworkState        network.State
-    //   CkhManager          ckhmanager.Manager
-    //   Validator           auth.Validator
-    //   Rewriter            rewriter.Factory
-    //   CredProvider        credentials.CredentialProvider
-    //   Signer              auth.Signer
-    //   UsageClient         billing.UsageClient
-    //   Cluster             cluster.Cluster
-    //   CommitGateObservers []commitgate.Observer
-    //   RedisClients        map[string]*redis.Client
-    //   Logger              *slog.Logger  // 任意 slog.Logger；nil → pkg/log 默认
+    //   NetworkState          registry.Registry
+    //   Validator             auth.Validator
+    //   Rewriter              rewriter.Factory
+    //   CredProvider          credentials.CredentialProvider
+    //   Signer                auth.Signer
+    //   UsageClient           billing.UsageClient
+    //   IndexingUsageReporter billing.IndexingUsageReporter
+    //   Cluster               cluster.Cluster
+    //   CommitGateObservers   []commitgate.Observer
+    //   RedisClients          map[string]*redis.Client
+    //   Logger                *slog.Logger  // 任意 slog.Logger；nil → pkg/log 默认
 
     // 可选：本进程的模块（pkg/module）。nil → 没有模块。
     //
-    //   Modules             []housegate.Module
+    //   Modules               []housegate.Module
 })
 if err != nil { return err }
 
@@ -544,13 +544,14 @@ if err := p.Run(ctx); err != nil { return err }
 | `RunWith(ctx, ln) error` | 同 `Run`，但 listener 由调用方拥有 |
 | `Addr() net.Addr` | 已绑定的 listener 地址；Run/RunWith 绑定前为 nil，绑定后稳定 |
 | `IndexerId() uint64` | 每次调用都从 `GetIndexerId` getter 取值（没有 getter 时返回 0） |
+| `MetricsRegistry() *prometheus.Registry` | proxy 自己的 collector 所在的 registry（ClickHouse、主机和 Go runtime 的指标）；关闭采集或处于 agent 模式时为 nil。宿主把它和默认 registry 一起 gather 来提供 `/metrics`，独立二进制也是这样做的 |
 
 **所有权规则。** 你传进 `Options` 的非 nil 字段，由你负责在 `Run` 返回后 close。`New` 自行从配置构造的依赖，由 proxy 在反向构造序中销毁。没有单独的 `Close` 方法 — `Run` / `RunWith` 就是生命周期范围。
 
 **模块。** proxy 的可选部分是模块：host 通过 `housegate.Options.Modules` 传入，接口定义在 [pkg/module](pkg/module/module.go)。storage-integrity 模块是 Go 包 `github.com/sentioxyz/sentio-network/si/simodule`。没有它时，`New` 会拒绝要求 storage integrity 的配置，错误信息里写明是哪个设置以及这个包。
 
 适合用 library 模式的场景：
-- 把 House Gate 嵌入到一个更大的服务里，复用其中已经存在的 Redis pool、network-state mirror 或 ckh-manager。
+- 把 House Gate 嵌入到一个更大的服务里，复用其中已经存在的 Redis pool、network-state mirror 或 credential provider。
 - 测试场景需要 `:0` 端口的 proxy，搭配自定义的 `Validator` / `NetworkState` / `Rewriter` fake。
 - indexer id 不是静态的（运行时链上注册）— 把 `GetIndexerId` 接到 registry 上。
 

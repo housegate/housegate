@@ -617,21 +617,21 @@ p, err := housegate.New(housegate.Options{
     // verbatim (the caller owns its lifetime). Nil → New builds it
     // from Config and tears it down when Run returns.
     //
-    //   NetworkState        network.State
-    //   CkhManager          ckhmanager.Manager
-    //   Validator           auth.Validator
-    //   Rewriter            rewriter.Factory
-    //   CredProvider        credentials.CredentialProvider
-    //   Signer              auth.Signer
-    //   UsageClient         billing.UsageClient
-    //   Cluster             cluster.Cluster
-    //   CommitGateObservers []commitgate.Observer
-    //   RedisClients        map[string]*redis.Client
-    //   Logger              *slog.Logger  // any slog.Logger; nil → pkg/log default
+    //   NetworkState          registry.Registry
+    //   Validator             auth.Validator
+    //   Rewriter              rewriter.Factory
+    //   CredProvider          credentials.CredentialProvider
+    //   Signer                auth.Signer
+    //   UsageClient           billing.UsageClient
+    //   IndexingUsageReporter billing.IndexingUsageReporter
+    //   Cluster               cluster.Cluster
+    //   CommitGateObservers   []commitgate.Observer
+    //   RedisClients          map[string]*redis.Client
+    //   Logger                *slog.Logger  // any slog.Logger; nil → pkg/log default
 
     // Optional: the modules of this process (pkg/module). Nil → none.
     //
-    //   Modules             []housegate.Module
+    //   Modules               []housegate.Module
 })
 if err != nil { return err }
 
@@ -650,13 +650,14 @@ The `Proxy` interface:
 | `RunWith(ctx, ln) error` | Like `Run` but the caller owns the listener. |
 | `Addr() net.Addr` | Bound listener address; nil before Run/RunWith has bound, stable thereafter. |
 | `IndexerId() uint64` | Resolves the `GetIndexerId` getter on every call (returns 0 when no getter was supplied). |
+| `MetricsRegistry() *prometheus.Registry` | The registry with the proxy's own collector (ClickHouse, host and Go runtime series), or nil when collection is off or in agent mode. A host gathers it together with the default registry to serve `/metrics`, as the standalone binary does. |
 
 **Ownership rules.** Any dep you pass in (non-nil field on `Options`) is yours to close after `Run` returns. Anything `New` built from the config is closed by the proxy itself in reverse construction order. There is no separate `Close` method — `Run` / `RunWith` is the lifecycle scope.
 
 **Modules.** Optional parts of the proxy are modules: a host passes them in `housegate.Options.Modules`, and [pkg/module](pkg/module/module.go) defines the interface. The storage-integrity module is the Go package `github.com/sentioxyz/sentio-network/si/simodule`. Without it `New` refuses a configuration that asks for storage integrity, with an error that names the setting and that package.
 
 Use cases that benefit from library mode:
-- Embedding House Gate inside a larger service that already has a Redis pool, network-state mirror, or ckh-manager you'd like to reuse.
+- Embedding House Gate inside a larger service that already has a Redis pool, network-state mirror, or credential provider you'd like to reuse.
 - Tests that need a `:0`-port proxy with bespoke fakes for `Validator` / `NetworkState` / `Rewriter`.
 - Hosts with a non-static indexer id (registered on-chain at runtime) — wire `GetIndexerId` to the registry.
 
