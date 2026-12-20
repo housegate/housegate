@@ -63,7 +63,7 @@ func (s *RelaySigner) SignTokenWithPurpose(sql, purpose string) (string, error) 
 
 // SignCompactJWS is the single compact-JWS construction primitive for every
 // lane signed with a RelaySigner key: query and peer login in this package,
-// and the storage-integrity lanes that pkg/siauth builds on CompactSigner.
+// and the storage-integrity lanes that the storage-integrity module builds on CompactSigner.
 // Keeping the protected header, signing input, Ethereum recovery-byte
 // convention, and encoding in one place prevents a new lane from drifting from
 // the canonical profile.

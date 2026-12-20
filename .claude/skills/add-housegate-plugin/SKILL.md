@@ -25,9 +25,7 @@ pkg/cfgtypes/              cfgtypes.Duration (use this in your Config for time f
 pkg/config/                Root Config — gets a new field that holds your plugin's Config
 manifest.go (root)         Order of the plugin names in every event (serverManifest / agentManifest)
 build.go (root)            Builds the core plugins and registers them (buildServer / buildAgent)
-pkg/module/                Interface of the optional parts
-pkg/simodule/              The storage-integrity module; registers the storage-integrity plugins
-pkg/siconfig/              The config sections of that module (storage_integrity, lthash)
+pkg/module/                Interface of the optional parts (modules); the storage-integrity module is in another repository
 ```
 
 **Plugins MUST NOT import `pkg/proxy`.** That's the architectural invariant — plugins depend on small leaf packages, not on the god package. If you find yourself wanting to import `pkg/proxy`, the type you need probably belongs in a leaf package; extract it.
@@ -178,8 +176,6 @@ if c.YourPlugin.Enabled && c.ResolveRedisAddr(c.YourPlugin.RedisAddr) == "" {
 
 Add the dep to `pkg/config/BUILD.bazel` (`deps` of both `config` library and `config_test` test).
 
-The config of a storage-integrity plugin is not a field of the root config: add it to `StorageIntegrityConfig` in `pkg/siconfig/config.go`, with its default in `Default` and its checks in `validate` or `validateAgent`. When a setting does nothing without the plugin, add both to `pluginNeeds` in `pkg/siconfig/section.go`.
-
 ### Step 4 — Wire into the lib
 
 **Name.** Add the plugin's name to `serverManifest` (and/or `agentManifest`) in `manifest.go` at the module root (`housegate` package), at its position in the list of every event the plugin joins, with a comment that says why it is there:
@@ -217,9 +213,9 @@ if cfg.YourPlugin.Enabled {
 
 Register the plugin only when it is built: `plugin.Assemble` refuses a nil plugin, a name the manifest does not list for the event, a duplicate and a missing interface, and the process does not start.
 
-**Tests.** A forgotten event is not a startup error, because some plugins join an event only under some configurations. The chain tests catch it, provided they know the plugin: add its type and its places in the expected lists to `chain_order_test.go` and switch it on in `fullServer` (or `buildAgentChain`), and do the same in `pkg/simodule/chain_order_test.go`, whose `allPluginsServer` has the plugins of core and of the storage-integrity module. `TestManifest_FullChainMissesNoEvent` in `pkg/simodule` then requires every place in the manifest to be filled and names each event that the plugin implements and does not join. If other code depends on the position, add the rule and its reason to `TestManifest_SecurityOrderInvariants` in `manifest_test.go`.
+**Tests.** A forgotten event is not a startup error, because some plugins join an event only under some configurations. The chain tests catch it, provided they know the plugin: add its type and its places in the expected lists to `chain_order_test.go` and switch it on in `fullServer` (or `buildAgentChain`). The test that fills every place of both manifests left with the storage-integrity module, because only that repository has every plugin; add a new core plugin to its lists there too. If other code depends on the position, add the rule and its reason to `TestManifest_SecurityOrderInvariants` in `manifest_test.go`.
 
-A storage-integrity plugin is not registered in `build.go`: `pkg/simodule/module.go` returns its registration from `Contribute`, and its name also goes into `serverModuleSlots` or `agentModuleSlots` in `manifest.go`.
+A plugin of the storage-integrity module is added in `github.com/sentioxyz/sentio-network`, and its slot name must already be in `manifest.go` here (in the manifest and in `serverModuleSlots` or `agentModuleSlots`).
 
 For Redis-backed plugins, fetch a client via `rf.get(cfg.YourPlugin.RedisAddr)` (the `*redisFactory` is passed into each builder by `New`). Do not create a new `redis.NewClient` directly — the factory dedupes by resolved address and respects caller-supplied `Options.RedisClients`.
 

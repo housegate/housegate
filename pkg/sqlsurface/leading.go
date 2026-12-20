@@ -7,8 +7,8 @@ import (
 )
 
 // Errors a Scanner reports. The texts are the ones clients have always seen:
-// the scanner was written for the storage-integrity signed INSERT lane, in
-// pkg/storageintegrity, which still exports each value under its own name
+// the scanner was written for the storage-integrity signed INSERT lane, whose
+// storageintegrity package still exports each value under its own name
 // (internal design doc 2026-12-16-repo-consolidation).
 var (
 	// ErrBackslashEscapedIdentifier reports a backslash inside a backquoted

@@ -230,7 +230,7 @@ func TestSection_DecoderReportsAsForAStruct(t *testing.T) {
 
 func TestValidate_RefusesModuleSectionWithoutModule(t *testing.T) {
 	registerSections(t)
-	const refusal = " is configured, but this binary does not include the storage-integrity module (pkg/simodule)"
+	const refusal = " is configured, but this binary does not include the storage-integrity module: it needs the Sentio distribution sentio-housegate (github.com/sentioxyz/sentio-network)"
 	for name, decode := range decoders {
 		for doc, want := range map[string]string{
 			`{}`: "",

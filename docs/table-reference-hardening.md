@@ -49,7 +49,7 @@ tableref_guard:
   mode: enforce   # default (also when empty); observe logs and counts instead of refusing. Case-sensitive.
 ```
 
-Every hit, refused or observed, increments `clickhouse_proxy_tableref_guard_rejections_total{rule="…"}` (`rule` is one of the six names above); `observe` also logs a warning naming the rule. Rollout (spec §11): run one release cycle with `mode: observe` on devnet2 and require `rule="identifier_placeholder"` and `rule="escaped_identifier"` to stay at zero for driver and processor traffic before switching production to `enforce`.
+Every hit, refused or observed, increments `clickhouse_proxy_tableref_guard_rejections_total{rule="…"}` (`rule` is one of the six names above); `observe` also logs a warning naming the rule. Rollout (spec §11): run one release cycle with `mode: observe` on a test network and require `rule="identifier_placeholder"` and `rule="escaped_identifier"` to stay at zero for driver and processor traffic before switching production to `enforce`.
 
 ## Sessions that connect to the physical database
 

@@ -101,8 +101,9 @@ type Options struct {
 
 	// Modules are the optional parts of the proxy, called in this order (see
 	// package module). Storage integrity is one of them, simodule.New of
-	// pkg/simodule. Without it New refuses a configuration that asks for storage
-	// integrity, the lthash commitment or an implicit materializer.
+	// github.com/sentioxyz/sentio-network/si/simodule. Without it New refuses a
+	// configuration that asks for storage integrity, the lthash commitment or an
+	// implicit materializer.
 	Modules []Module
 
 	// CommitGateObservers gate DDL statements (CREATE / DROP TABLE,

@@ -60,7 +60,7 @@ func (h *terminalHooks) OnQueryComplete(context.Context, chsession.Session) {
 // Query sent before the upstream completed the previous one. It never enters
 // OnQuery while the previous query's OnQuerySuccess or OnQueryComplete still
 // runs, so a per-session plugin slot (sitablestate's replica read, tested with
-// the real plugin in pkg/plugins/sitablestate) can never be overwritten by the
+// the real plugin in the storage-integrity module) can never be overwritten by the
 // next query and then ended by the previous query's complete.
 func TestRelayAdmitsNoQueryWhileThePreviousTerminalHooksRun(t *testing.T) {
 	owner := startFakeUpstream(t, func(c *fakeConn) {

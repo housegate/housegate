@@ -2,11 +2,12 @@ package housegate
 
 import "github.com/housegate/housegate/pkg/config"
 
-// siSection and lthashSection stand in for the sections that pkg/siconfig owns:
+// siSection and lthashSection stand in for the sections that the
+// storage-integrity module owns (si/siconfig of github.com/sentioxyz/sentio-network):
 // this package imports no storage-integrity package, not even in a test. They have
 // one field for each setting that makes a process need a module.
-// TestNew_RefusesStorageIntegrityConfigWithoutModule of pkg/simodule uses the real
-// sections.
+// TestNew_RefusesStorageIntegrityConfigWithoutModule of the module, in its own
+// repository, uses the real sections.
 type siSection struct {
 	Enabled, Ingress, Agent bool
 	ReadMode                string

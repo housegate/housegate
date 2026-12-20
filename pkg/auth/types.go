@@ -25,7 +25,7 @@ import (
 const (
 	AuthTokenSettingKey = "SQL_x_auth_token"
 	// StatementTokenSettingKey carries the storage-integrity statement JWS
-	// (purpose "housegate-statement-v2"; pkg/siauth owns the token and its
+	// (purpose "housegate-statement-v2"; the storage-integrity module owns the token and its
 	// verifier). It is deliberately distinct from AuthTokenSettingKey so the
 	// ordinary auth plugin's purpose-optional legacy path can never accept a
 	// statement token and vice versa.

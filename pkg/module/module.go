@@ -1,8 +1,8 @@
 // Package module defines the interface through which an optional part of
 // housegate adds its plugins and ports to a server or an agent (internal design
 // doc 2026-12-16-repo-consolidation). Core owns the interface, calls it in the
-// order given below and imports no storage-integrity package here; pkg/simodule
-// implements it.
+// order given below and imports no storage-integrity package; the storage-integrity module
+// (github.com/sentioxyz/sentio-network/si/simodule) implements it.
 //
 // housegate.New calls the modules of housegate.Options in the order in which
 // the host lists them, and finishes each of the steps below for all of them

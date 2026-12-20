@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"errors"
 	"flag"
 	"os"
 	"os/exec"
@@ -12,12 +11,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/ethereum/go-ethereum/common"
-
-	"github.com/housegate/housegate/pkg/cli"
-	"github.com/housegate/housegate/pkg/config"
-	"github.com/housegate/housegate/pkg/siconfig"
 )
 
 // TestMain runs the program itself when a test started this binary for that.
@@ -30,26 +23,44 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// TestMain_BringsStorageIntegrity starts the program with two settings that
-// housegate.New refuses without the storage-integrity module, and with a
-// storage-integrity flag.
-func TestMain_BringsStorageIntegrity(t *testing.T) {
+// sentio is where every refusal of a storage-integrity setting points.
+const sentio = "it needs the Sentio distribution sentio-housegate (github.com/sentioxyz/sentio-network)"
+
+// TestMain_HasNoStorageIntegrity starts the program as a server and as an agent,
+// and with everything that only the storage-integrity module brings: each is
+// refused with the place where the module is, and none is dropped.
+func TestMain_HasNoStorageIntegrity(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "network.yaml")
 	if err := os.WriteFile(state, []byte("indexer_infos: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for name, tc := range map[string]struct{ args, cfg, want string }{
-		"an agent's read mode": {"",
-			`{"listen": "127.0.0.1:0", "agent": {"mode": true, "upstream": "127.0.0.1:1", "private_key_hex": "` + strings.Repeat("a", 64) + `"},
-			  "storage_integrity": {"agent": {"read_mode": "unsafe_latest"}}}`,
-			"agent read mode injected on SELECTs"},
-		"an agent's read mode as a flag": {" -si-read-mode safe",
-			`{"listen": "127.0.0.1:0", "agent": {"mode": true, "upstream": "127.0.0.1:1", "private_key_hex": "` + strings.Repeat("a", 64) + `"}}`,
-			"agent read mode injected on SELECTs"},
-		"lthash on a server": {"",
-			`{"listen": "127.0.0.1:0", "upstream": "", "network_state": {"source": "` + state + `"}, "lthash": {"enabled": true}}`,
-			"lthash commitment plugin enabled"},
-	} {
+	server := `"listen": "127.0.0.1:0", "metrics_listen": "127.0.0.1:0", "network_state": {"source": "` + state + `"}`
+	agent := `"listen": "127.0.0.1:0", "metrics_listen": "127.0.0.1:0", "agent": {"mode": true, "upstream": "127.0.0.1:1", "private_key_hex": "` + strings.Repeat("a", 64) + `"}`
+	type run struct {
+		args, cfg string
+		exit      int
+		want      string
+		env       string
+	}
+	cases := map[string]run{
+		"a server":                    {"", `{` + server + `}`, 0, "housegate listening", ""},
+		"an agent":                    {"", `{` + agent + `}`, 0, "housegate listening", ""},
+		"storage_integrity":           {"", `{` + server + `, "storage_integrity": {"enabled": true, "tables": ["a.b"]}}`, 1, "storage_integrity is configured, but this binary does not include the storage-integrity module: " + sentio, ""},
+		"an empty storage_integrity":  {"", `{` + server + `, "storage_integrity": {}}`, 1, "storage_integrity is configured, but this binary does not include the storage-integrity module: " + sentio, ""},
+		"storage_integrity, an agent": {"", `{` + agent + `, "storage_integrity": {"agent": {"read_mode": "safe"}}}`, 1, "storage_integrity is configured, but this binary does not include the storage-integrity module: " + sentio, ""},
+		"lthash":                      {"", `{` + server + `, "lthash": {"enabled": true}}`, 1, "lthash is configured, but this binary does not include the storage-integrity module: " + sentio, ""},
+		"a network":                   {" -network devnet2", `{` + agent + `}`, 1, `unknown -network \"devnet2\": this program knows no network`, ""},
+		"another unknown flag":        {" -sign on", `{` + agent + `}`, 2, "flag provided but not defined: -sign", ""},
+	}
+	for _, name := range []string{"si", "si-state-dir", "si-lanes", "si-read-mode", "si-inline-values"} {
+		refusal := "-" + name + " is a flag of the storage-integrity module, which this binary does not include: " + sentio
+		cases["the flag -"+name] = run{" -" + name + " auto", `{` + agent + `}`, 2, refusal, ""}
+		cases["the flag --"+name+"=, after a flag with a value"] = run{" -log-level info --" + name + "=auto", `{` + agent + `}`, 2, refusal, ""}
+	}
+	for _, name := range []string{"HOUSEGATE_SI", "HOUSEGATE_SI_STATE_DIR", "HOUSEGATE_SI_LANES", "HOUSEGATE_SI_READ_MODE", "HOUSEGATE_SI_INLINE_VALUES"} {
+		cases["the variable "+name] = run{"", `{` + agent + `}`, 1, name + " is set, but this binary does not include the storage-integrity module: " + sentio, name + "=auto"}
+	}
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.json")
 			if err := os.WriteFile(path, []byte(tc.cfg), 0o600); err != nil {
@@ -58,7 +69,7 @@ func TestMain_BringsStorageIntegrity(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, os.Args[0])
-			cmd.Env = []string{"CMD_TEST_MAIN_ARGS=-config " + path + tc.args, "HOME=" + t.TempDir()}
+			cmd.Env = []string{"CMD_TEST_MAIN_ARGS=-config " + path + tc.args, "HOME=" + t.TempDir(), tc.env}
 			stderr, err := cmd.StderrPipe()
 			if err != nil {
 				t.Fatal(err)
@@ -73,53 +84,24 @@ func TestMain_BringsStorageIntegrity(t *testing.T) {
 					_ = cmd.Process.Signal(syscall.SIGTERM)
 				}
 			}
-			if err := cmd.Wait(); err != nil || !strings.Contains(logged.String(), tc.want) || !strings.Contains(logged.String(), "housegate listening") {
-				t.Errorf("the program ended with %v, want it to listen and to log %q:\n%s", err, tc.want, &logged)
+			_ = cmd.Wait()
+			if got := cmd.ProcessState.ExitCode(); got != tc.exit || !strings.Contains(logged.String(), tc.want) {
+				t.Errorf("the program ended with exit code %d, want %d and the line %q:\n%s", got, tc.exit, tc.want, &logged)
 			}
 		})
 	}
 }
 
-// recorder is an extension that keeps the configuration and ends the program.
-type recorder struct{ cfg *config.Config }
-
-var errRecorded = errors.New("the configuration is recorded")
-
-func (*recorder) RegisterFlags(*flag.FlagSet) {}
-func (*recorder) Quickstart(map[string]bool) config.QuickstartExtension {
-	return nil
-}
-func (r *recorder) ValidateStandalone(cfg *config.Config) error {
-	r.cfg = cfg
-	return errRecorded
-}
-
-// An agent that gets only a key joins the default network and signs.
-func TestDefaultApp_QuickstartUnchanged(t *testing.T) {
-	for _, entry := range os.Environ() {
-		if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "HOUSEGATE_") {
-			t.Setenv(name, "")
-		}
-	}
-	r := &recorder{}
-	app := app()
-	app.Extensions = append(app.Extensions, r)
-	key := strings.Repeat("a", 64)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+// The value of a flag is not read as a flag: an agent whose log level were
+// named "-si" is refused for the level, not for storage integrity.
+func TestMain_AFlagValueIsNoStorageIntegrityFlag(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	if err := cli.Run(ctx, app, []string{"-agent-key", key}); !errors.Is(err, errRecorded) {
-		t.Fatalf("Run = %v, want the refusal of the recorder", err)
-	}
-
-	if state := r.cfg.NetworkState; state.Source != "https://devnet2-network.sentio.xyz" || !state.EndpointTLSEnabled() ||
-		state.EndpointVerify != "signer" || state.EndpointChainID != 7892301 {
-		t.Errorf("network_state = %+v", state)
-	}
-	if r.cfg.Listen != "127.0.0.1:9000" || r.cfg.Agent.PrivateKeyHex != key || r.cfg.Mode() != config.ModeAgent {
-		t.Errorf("listen %q, agent %+v", r.cfg.Listen, r.cfg.Agent)
-	}
-	if !siconfig.Of(r.cfg).Agent.Enabled {
-		t.Error("storage_integrity.agent.enabled = false")
+	cmd := exec.CommandContext(ctx, os.Args[0])
+	cmd.Env = []string{"CMD_TEST_MAIN_ARGS=-agent-upstream -si -version", "HOME=" + t.TempDir()}
+	out, err := cmd.CombinedOutput()
+	if err != nil || strings.Contains(string(out), "storage-integrity") {
+		t.Fatalf("the program ended with %v:\n%s", err, out)
 	}
 }
 
@@ -133,43 +115,19 @@ func TestNoFlagsOutsideTheFlagSet(t *testing.T) {
 	})
 }
 
-// database-authorize signs for the networks an agent can join by name, and for
-// the chain that the agent verifies their endpoints against.
-func TestDatabaseAuthorize_NetworksMatchTheAgentPresets(t *testing.T) {
-	cmd := databaseAuthorize()
-	presets := siconfig.SentioNetworkPresets()
-	if _, ok := cmd.Networks[cmd.DefaultNetwork]; !ok || cmd.DefaultNetwork != siconfig.DefaultNetwork {
-		t.Fatalf("default network %q has no Databases contract", cmd.DefaultNetwork)
-	}
-	for name, network := range cmd.Networks {
-		preset, ok := presets[name]
-		if !ok {
-			t.Errorf("%s is not an agent preset", name)
-			continue
-		}
-		if network.ChainID == 0 || network.ChainID != preset.EndpointChainID {
-			t.Errorf("%s: chain %d, the agent preset has %d", name, network.ChainID, preset.EndpointChainID)
-		}
-		if network.Contract == (common.Address{}) || !strings.HasPrefix(network.RPCURL, "https://") {
-			t.Errorf("%s: contract %s, RPC %q", name, network.Contract, network.RPCURL)
-		}
-	}
-	// What a signature of devnet2 is for: the `databases` entry of the network's
-	// AddressBook on chain 7892301. A change of either makes every prefix void.
-	if got := cmd.Networks["devnet2"]; got.ChainID != 7892301 || got.Contract != common.HexToAddress("0x5557d2CC6EC8138407a69019D05399EBda7B3614") {
-		t.Errorf("devnet2 signs for chain %d, contract %s", got.ChainID, got.Contract)
-	}
-}
-
 // The program has the verb: it answers for itself and does not start a proxy.
+// It knows no network by name, so what is signed for comes from the flags.
 func TestMain_DatabaseAuthorize(t *testing.T) {
+	const explicit = " -chain-id 7 -contract 0x00000000000000000000000000000000000000aa -rpc-url http://127.0.0.1:1"
 	for args, want := range map[string]struct {
 		exit           int
 		stdout, stderr string
 	}{
-		"database-authorize --help":                      {0, "usage: housegate database-authorize <action>", ""},
-		"database-authorize drop-database":               {2, "", "database-authorize: -database is required"},
-		"database-authorize drop-database -database foo": {2, "", "database-authorize: no key"},
+		"database-authorize --help":                                       {0, "usage: housegate database-authorize <action>", ""},
+		"database-authorize drop-database":                                {2, "", "database-authorize: -database is required"},
+		"database-authorize drop-database -database foo":                  {2, "", "database-authorize: -chain-id, -contract and an RPC URL (-rpc-url or $HOUSEGATE_CHAIN_RPC_URL) are required without a network that has them"},
+		"database-authorize drop-database -database foo -network devnet2": {2, "", `database-authorize: no Databases contract is known for network "devnet2": give -chain-id, -contract and an RPC URL`},
+		"database-authorize drop-database -database foo" + explicit:       {2, "", "database-authorize: no key"},
 	} {
 		t.Run(args, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -183,6 +141,12 @@ func TestMain_DatabaseAuthorize(t *testing.T) {
 			if got := cmd.ProcessState.ExitCode(); got != want.exit || !strings.Contains(stdout.String(), want.stdout) ||
 				!strings.Contains(stderr.String(), want.stderr) || (want.stdout == "" && stdout.Len() != 0) || (want.stderr == "" && strings.Contains(stderr.String(), "database-authorize")) {
 				t.Fatalf("exit %d, stdout %q, stderr %q", got, stdout.String(), stderr.String())
+			}
+			if args == "database-authorize --help" && !strings.Contains(stdout.String(), "-max-fee 10000000000000 \\\n      -chain-id <id> -contract <address> -rpc-url <url>)\" &&") {
+				t.Errorf("the example of the usage text does not say what is signed for:\n%s", stdout.String())
+			}
+			if strings.Contains(stdout.String()+stderr.String(), "known:") {
+				t.Errorf("the usage text names a network:\n%s%s", stdout.String(), stderr.String())
 			}
 		})
 	}

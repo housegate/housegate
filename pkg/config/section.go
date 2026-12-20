@@ -30,6 +30,11 @@ type SectionSchema struct {
 	PluginNeeds func(mode Mode, section any) []PluginNeed
 }
 
+// StorageIntegrityDistribution names the program that has the storage-integrity
+// module, for the refusal of a setting that needs it in a program without it.
+// The module left this repository; housegate itself is not built with it.
+const StorageIntegrityDistribution = "the Sentio distribution sentio-housegate (github.com/sentioxyz/sentio-network)"
+
 // PluginNeed is a plugin that a module has to bring because of a setting.
 type PluginNeed struct {
 	// Plugin is the name of the plugin in the server or the agent manifest.
@@ -167,7 +172,7 @@ func (s Section[K]) lost() error {
 	var k K
 	switch {
 	case s.unread && s.schema() == nil:
-		return fmt.Errorf("%s is configured, but this binary does not include the storage-integrity module (pkg/simodule)", k.key())
+		return fmt.Errorf("%s is configured, but this binary does not include the storage-integrity module: it needs %s", k.key(), StorageIntegrityDistribution)
 	case s.unread:
 		return fmt.Errorf("%s was decoded before the init function of its module ran, and so not read: decode the configuration later", k.key())
 	case len(s.Skipped) > 0:

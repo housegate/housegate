@@ -119,7 +119,7 @@ func beginServerModules(mods []Module, env module.ServerEnv) ([]namedModule[modu
 // missingModule is the refusal of a process whose configuration sets setting
 // while no module does what it asks for.
 func missingModule(setting string) error {
-	return fmt.Errorf(`%s is set, but no module in Options.Modules provides it: it needs the module "storage-integrity" of pkg/simodule`, setting)
+	return fmt.Errorf(`%s is set, but no module in Options.Modules provides it: it needs the module "storage-integrity" of the Go package github.com/sentioxyz/sentio-network/si/simodule`, setting)
 }
 
 // requirePlugins refuses a process that needs a plugin which is missing from what

@@ -150,7 +150,8 @@ func stubEncoder(revision int, cols []proto.InputColumn) ([]byte, error) {
 }
 
 // The expected bytes are those TestEncodeClientDataPacket_HeaderBytesPerRevisionTier
-// pins for the encoder the agent installs (pkg/replay/nativepayload), so a relay
+// pins for the encoder the agent of the storage-integrity module installs (its
+// replay/nativepayload package), so a relay
 // test that splices a stub packet splices what that encoder would have produced.
 // The two revisions are the ones the lane tests use; they lie on either side of
 // the per-column custom-serialization flag (54454).

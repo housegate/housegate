@@ -6,7 +6,7 @@
 // may do with a reserved name. The names are therefore core policy, and this
 // leaf package, which imports nothing, owns them (internal design doc
 // 2026-12-16-repo-consolidation). The storage-integrity packages read the
-// same names through pkg/sitable.
+// same names through their sitable package.
 package reservedns
 
 // The first three databases are the SNode's: the physical homes of
