@@ -3,6 +3,7 @@ load("@rules_go//go:def.bzl", "go_test")
 go_test(
     name = "integration_test",
     srcs = [
+        "agent_local_default_test.go",
         "agent_test.go",
         "auth_test.go",
         "cancel_test.go",
@@ -36,6 +37,8 @@ go_test(
         "usage_test.go",
         "view_same_database_test.go",
     ],
+    # agent_local_default_test.go reads the address of configs/local.server-minimal.yaml.
+    data = ["//configs:exported_configs_example"],
     local = True,
     tags = [
         "manual",

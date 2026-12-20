@@ -398,7 +398,7 @@ housegate -agent-upstream 10.0.0.8:9001  # agent 模式，监听 127.0.0.1:9000
 clickhouse-client --host 127.0.0.1 --port 9000
 ```
 
-只给私钥、不带配置文件即进入 agent 模式。`housegate` 不按名字加入任何网络：不给 `-agent-upstream` 时，用 `-state <yaml 文件或 http(s):// RPC URL>` 提供 network state，让 agent 按 session 发现 upstream（[§Agent 自动发现 upstream](#agent-自动发现-upstream)），并按网络的要求加上 `-endpoint-tls`、`-endpoint-verify signer` 和 `-endpoint-chain-id <id>`（[§network_state](#network_state)）。两者都不给时 agent 启动即被拒绝（`agent.upstream is required, ...`）。
+只给私钥、不带配置文件即进入 agent 模式。`housegate` 不按名字加入任何网络：不给 `-agent-upstream` 时，用 `-state <yaml 文件或 http(s):// RPC URL>` 提供 network state，让 agent 按 session 发现 upstream（[§Agent 自动发现 upstream](#agent-自动发现-upstream)），并按网络的要求加上 `-endpoint-tls`、`-endpoint-verify signer` 和 `-endpoint-chain-id <id>`（[§network_state](#network_state)）。两者都不给、也没有配置文件时，agent 转发到本机的 server-mode House Gate（`127.0.0.1:9001`），并在启动时说明；[configs/local.server-minimal.yaml](configs/local.server-minimal.yaml) 就是这样一个 server。这个默认值只用于命令行：配置文件里既没有 `agent.upstream` 也没有 network state 来源时仍被拒绝（`agent.upstream is required, ...`）。有两种情况会被拒绝，而不是退回到本机：`-listen` 或 `-metrics-listen` 的地址会接到 agent 自己发出的连接（回环地址或全部地址上的 9001 端口）；以及没有 `-state` 却给了 `-endpoint-tls`、`-endpoint-verify`、`-endpoint-chain-id` 或 `-tls-ca-file`，因为它们说的是如何连接一个网络的端点。
 
 要使用 Sentio Network，请运行 `sentio-housegate`，即 House Gate 的 Sentio 发行版（[github.com/sentioxyz/sentio-network](https://github.com/sentioxyz/sentio-network)）：它按名字加入网络，并包含 storage-integrity 模块。它的用户指南在哪里，见 [docs/user-guide.md](docs/user-guide.md)（英文）。
 
@@ -454,7 +454,7 @@ bazel-bin/cmd/housegate_/housegate -agent -agent-upstream 10.0.0.8:9001
 | Flag | 默认值 | 说明 |
 |------|--------|------|
 | `-agent` | `false` | 启用 agent 模式（覆盖 `agent.mode`） |
-| `-agent-upstream` | (空) | server-side proxy 地址 |
+| `-agent-upstream` | (空；没有配置文件、网络和 `-state` 的 agent 为 `127.0.0.1:9001`) | server-side proxy 地址 |
 | `-agent-upstream-tls` | `false` | 用 TLS 连接 `-agent-upstream`（也可用 `HOUSEGATE_AGENT_UPSTREAM_TLS`，配置 `agent.upstream_tls`） |
 | `-endpoint-tls` | (不设) | 网络公布的端点走 TLS（配置 `network_state.endpoint_tls`，见 [§network_state](#network_state)）；优先于 `-network` 预设（如果发行版提供了预设） |
 | `-tls-ca-file` | (空) | 取代系统根证书的 PEM CA bundle（配置 `network_state.tls_ca_file`） |

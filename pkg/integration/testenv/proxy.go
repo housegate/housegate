@@ -2,6 +2,7 @@ package testenv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -203,10 +205,7 @@ func startProxy(t *testing.T, cfg *config.Config, proxyOpts ...ProxyOption) *Tes
 		t.Fatalf("housegate.New: %v", err)
 	}
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("net.Listen: %v", err)
-	}
+	ln := listen(t, cfg.Listen)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	doneCh := make(chan error, 1)
@@ -232,6 +231,33 @@ func startProxy(t *testing.T, cfg *config.Config, proxyOpts ...ProxyOption) *Tes
 	}
 	t.Cleanup(tp.Close)
 	return tp
+}
+
+// listen binds the test proxy. Every configuration of this package asks for a
+// port that the system chooses, which is also what an empty address gets. A
+// test that sets a fixed address (WithConfigMutator) shares it with whatever
+// else runs on the machine, so a port that is in use is tried again for a while.
+func listen(t *testing.T, addr string) net.Listener {
+	t.Helper()
+	if addr == "" {
+		addr = "127.0.0.1:0"
+	}
+	// Not past the end of the test: a test that runs out of time fails with a
+	// stack of every goroutine in place of this message.
+	deadline := time.Now().Add(time.Minute)
+	if end, ok := t.Deadline(); ok && end.Add(-5*time.Second).Before(deadline) {
+		deadline = end.Add(-5 * time.Second)
+	}
+	for {
+		ln, err := net.Listen("tcp", addr)
+		if err == nil {
+			return ln
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) || time.Now().After(deadline) {
+			t.Fatalf("net.Listen %s: %v", addr, err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 // Close shuts the proxy down and waits for RunWith to return. Idempotent

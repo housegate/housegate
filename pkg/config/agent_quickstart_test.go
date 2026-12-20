@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -243,5 +245,263 @@ func TestApplyAgentQuickstart_ExtensionOrder(t *testing.T) {
 	requireCalls("a validate", "b validate")
 	if untouched.Agent.Mode {
 		t.Error("a refused quickstart changed the configuration")
+	}
+}
+
+// An agent that gets only a key, in a program without a default network,
+// forwards to a housegate server on this machine and validates.
+func TestAgentQuickstart_DefaultsToLocalUpstream(t *testing.T) {
+	cfg := quickstartBase()
+	if err := ApplyAgentQuickstart(cfg, AgentQuickstart{}); err != nil {
+		t.Fatal(err)
+	}
+	if DefaultAgentUpstream != "127.0.0.1:9001" {
+		t.Fatalf("DefaultAgentUpstream = %q", DefaultAgentUpstream)
+	}
+	if cfg.Agent.Upstream != DefaultAgentUpstream || cfg.Listen != DefaultAgentListen || cfg.Mode() != ModeAgent {
+		t.Fatalf("upstream %q, listen %q, mode %v", cfg.Agent.Upstream, cfg.Listen, cfg.Mode())
+	}
+	if cfg.NetworkState.Source != "" || cfg.Agent.UpstreamTLS {
+		t.Errorf("the default set more than the upstream: %+v, %+v", cfg.NetworkState, cfg.Agent)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("Validate = %v", err)
+	}
+	// A program with a default network joins it and never falls back.
+	joined := quickstartBase()
+	if err := applyQuickstart(joined, AgentQuickstart{}); err != nil || joined.Agent.Upstream != "" || joined.NetworkState.Source != "https://boot.example.com" {
+		t.Errorf("with a default network: upstream %q, source %q, %v", joined.Agent.Upstream, joined.NetworkState.Source, err)
+	}
+	// So does a network that was named.
+	named := quickstartBase()
+	q := AgentQuickstart{Network: "n", Presets: map[string]AgentNetworkPreset{"n": {Source: "https://n.example.com"}}}
+	if err := ApplyAgentQuickstart(named, q); err != nil || named.Agent.Upstream != "" {
+		t.Errorf("with -network: upstream %q, %v", named.Agent.Upstream, err)
+	}
+	// A name that no preset has keeps its refusal.
+	if err := ApplyAgentQuickstart(quickstartBase(), AgentQuickstart{Network: "n"}); err == nil || !strings.Contains(err.Error(), `unknown -network "n": this program knows no network`) {
+		t.Errorf("an unknown network: %v", err)
+	}
+	// A server is not an agent: nothing is set.
+	server := Default()
+	if err := ApplyAgentQuickstart(&server, AgentQuickstart{}); err != nil || server.Agent.Upstream != "" {
+		t.Errorf("a server: upstream %q, %v", server.Agent.Upstream, err)
+	}
+}
+
+// The default completes a command line, never a configuration file.
+func TestAgentQuickstart_ConfigFileIsStillRefused(t *testing.T) {
+	cfg := quickstartBase()
+	cfg.Agent.Mode = true
+	if err := ApplyAgentQuickstart(cfg, AgentQuickstart{ConfigFileLoaded: true, ConfigFile: "agent.yaml"}); err != nil || cfg.Agent.Upstream != "" {
+		t.Fatalf("upstream %q, %v", cfg.Agent.Upstream, err)
+	}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "agent.upstream is required") {
+		t.Errorf("Validate = %v, want the refusal of an agent without an upstream", err)
+	}
+}
+
+// A Redis address is a source of discovery, also the top-level default one.
+func TestAgentQuickstart_RedisDiscoveryWins(t *testing.T) {
+	for name, set := range map[string]func(*Config){
+		"redis_default_addr":   func(c *Config) { c.RedisDefaultAddr = "redis.example.com:6379" },
+		"network_state.source": func(c *Config) { c.NetworkState.Source = "redis.example.com:6379" },
+	} {
+		cfg := quickstartBase()
+		set(cfg)
+		if err := ApplyAgentQuickstart(cfg, AgentQuickstart{}); err != nil || cfg.Agent.Upstream != "" {
+			t.Errorf("%s: upstream %q, %v", name, cfg.Agent.Upstream, err)
+		}
+	}
+}
+
+// -agent-upstream-tls belongs to an upstream that the operator named: the
+// default is not dialed over TLS, and not in plain text against that wish.
+func TestAgentQuickstart_UpstreamTLSWithoutUpstreamIsStillRefused(t *testing.T) {
+	cfg := quickstartBase()
+	cfg.Agent.UpstreamTLS = true
+	if err := ApplyAgentQuickstart(cfg, AgentQuickstart{}); err != nil || cfg.Agent.Upstream != "" {
+		t.Fatalf("upstream %q, %v", cfg.Agent.Upstream, err)
+	}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "agent.upstream_tls is set without agent.upstream") {
+		t.Errorf("Validate = %v", err)
+	}
+}
+
+// What says where the sessions go is kept as given.
+func TestAgentQuickstart_ExplicitSourceWins(t *testing.T) {
+	for name, tc := range map[string]struct {
+		set                    func(*Config)
+		wantUpstream, wantFrom string
+	}{
+		"-agent-upstream": {func(c *Config) { c.Agent.Upstream = "10.0.0.8:9001" }, "10.0.0.8:9001", ""},
+		"-state, an RPC":  {func(c *Config) { c.NetworkState.Source = "https://state.example.com" }, "", "https://state.example.com"},
+		"-state, a file":  {func(c *Config) { c.NetworkState.Source = "network.yaml" }, "", "network.yaml"},
+		"-state and endpoint flags": {func(c *Config) {
+			on := true
+			c.NetworkState.Source = "https://s.example.com"
+			c.NetworkState.EndpointTLS = &on
+		}, "", "https://s.example.com"},
+		"an upstream and a CA file": {func(c *Config) {
+			c.Agent.Upstream = "h.example.com:9001"
+			c.Agent.UpstreamTLS = true
+			c.NetworkState.TLSCAFile = "ca.pem"
+		}, "h.example.com:9001", ""},
+	} {
+		cfg := quickstartBase()
+		tc.set(cfg)
+		if err := ApplyAgentQuickstart(cfg, AgentQuickstart{}); err != nil || cfg.Agent.Upstream != tc.wantUpstream || cfg.NetworkState.Source != tc.wantFrom {
+			t.Errorf("%s: upstream %q, source %q, %v", name, cfg.Agent.Upstream, cfg.NetworkState.Source, err)
+		}
+	}
+}
+
+// The agent must not listen where it forwards to: every form of an address
+// that takes a connection to 127.0.0.1:9001, as the listener and as the metrics
+// listener. Another port, and the same port with a named upstream, are fine.
+func TestAgentQuickstart_RefusesListenThatReachesTheFallback(t *testing.T) {
+	for _, addr := range []string{"127.0.0.1:9001", "localhost:9001", "[::1]:9001", "0.0.0.0:9001", "[::]:9001", ":9001"} {
+		for setting, set := range map[string]func(*Config){
+			"-listen":         func(c *Config) { c.Listen = addr },
+			"-metrics-listen": func(c *Config) { c.MetricsListen = addr },
+		} {
+			cfg := quickstartBase()
+			set(cfg)
+			err := ApplyAgentQuickstart(cfg, AgentQuickstart{ListenSet: setting == "-listen"})
+			if err == nil || !strings.HasPrefix(err.Error(), setting+" "+addr+" is where this agent would forward to") || cfg.Agent.Upstream != "" {
+				t.Errorf("%s %s: upstream %q, %v", setting, addr, cfg.Agent.Upstream, err)
+			}
+			named := quickstartBase()
+			set(named)
+			named.Agent.Upstream = "10.0.0.8:9001"
+			if err := ApplyAgentQuickstart(named, AgentQuickstart{ListenSet: setting == "-listen"}); err != nil {
+				t.Errorf("%s %s with a named upstream: %v", setting, addr, err)
+			}
+		}
+	}
+	for _, addr := range []string{"127.0.0.1:9000", ":9002", "10.0.0.5:9001", "example.com:9001", "not an address"} {
+		cfg := quickstartBase()
+		cfg.Listen = addr
+		if err := ApplyAgentQuickstart(cfg, AgentQuickstart{ListenSet: true}); err != nil || cfg.Agent.Upstream != DefaultAgentUpstream {
+			t.Errorf("-listen %s: upstream %q, %v", addr, cfg.Agent.Upstream, err)
+		}
+	}
+}
+
+// How the endpoints of a network are dialed, without a network: refused, not
+// answered with this machine in plain text.
+func TestAgentQuickstart_EndpointFlagsWithoutSourceAreRefused(t *testing.T) {
+	on, off := true, false
+	for flag, set := range map[string]func(*Config){
+		"-endpoint-tls":       func(c *Config) { c.NetworkState.EndpointTLS = &on },
+		"-endpoint-tls=false": func(c *Config) { c.NetworkState.EndpointTLS = &off },
+		"-endpoint-verify":    func(c *Config) { c.NetworkState.EndpointVerify = EndpointVerifySigner },
+		"-endpoint-chain-id":  func(c *Config) { c.NetworkState.EndpointChainID = 7 },
+		"-tls-ca-file":        func(c *Config) { c.NetworkState.TLSCAFile = "ca.pem" },
+	} {
+		cfg := quickstartBase()
+		set(cfg)
+		name, _, _ := strings.Cut(flag, "=")
+		err := ApplyAgentQuickstart(cfg, AgentQuickstart{})
+		if err == nil || !strings.HasPrefix(err.Error(), name+" is set (flag or environment) without a network") || cfg.Agent.Upstream != "" {
+			t.Errorf("%s: upstream %q, %v", flag, cfg.Agent.Upstream, err)
+		}
+	}
+	cfg := quickstartBase()
+	cfg.NetworkState.EndpointTLS, cfg.NetworkState.EndpointChainID = &on, 7
+	if err := ApplyAgentQuickstart(cfg, AgentQuickstart{}); err == nil || !strings.HasPrefix(err.Error(), "-endpoint-tls, -endpoint-chain-id is set") {
+		t.Errorf("two of them: %v", err)
+	}
+}
+
+// The start says once where the agent forwards to and how to change it; an
+// agent that was told says nothing of it.
+func TestAgentQuickstart_LogsTheLocalDefault(t *testing.T) {
+	logs := captureQuickstartLogs(t)
+	if err := ApplyAgentQuickstart(quickstartBase(), AgentQuickstart{}); err != nil {
+		t.Fatal(err)
+	}
+	out := logs.String()
+	if strings.Count(out, "level=INFO") != 1 || !strings.Contains(out, "forwards to a housegate server on this machine") ||
+		!strings.Contains(out, "-agent-upstream") || !strings.Contains(out, "-state") || !strings.Contains(out, "agent.upstream=127.0.0.1:9001") {
+		t.Errorf("log = %s", out)
+	}
+	logs.Reset()
+	cfg := quickstartBase()
+	cfg.Agent.Upstream = "10.0.0.8:9001"
+	if err := ApplyAgentQuickstart(cfg, AgentQuickstart{}); err != nil {
+		t.Fatal(err)
+	}
+	if out := logs.String(); strings.Contains(out, "this machine") {
+		t.Errorf("log with a named upstream = %s", out)
+	}
+}
+
+// A driver agent is an agent: the default applies, and the marker stays.
+func TestAgentQuickstart_DriverMode(t *testing.T) {
+	cfg := quickstartBase()
+	cfg.Agent.Driver = true
+	if err := ApplyAgentQuickstart(cfg, AgentQuickstart{}); err != nil || cfg.Agent.Upstream != DefaultAgentUpstream || !cfg.Agent.Driver {
+		t.Fatalf("upstream %q, driver %v, %v", cfg.Agent.Upstream, cfg.Agent.Driver, err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("Validate = %v", err)
+	}
+}
+
+// sourceExtension names a network state source in Apply, as a module may.
+type sourceExtension struct{ source, upstream string }
+
+func (sourceExtension) Validate() error { return nil }
+func (e sourceExtension) Apply(cfg *Config, _ bool) {
+	cfg.NetworkState.Source, cfg.Agent.Upstream = e.source, e.upstream
+}
+
+// The default is decided after the extensions: one that names a source or an
+// upstream is not answered with this machine.
+func TestAgentQuickstart_ExtensionSourceWins(t *testing.T) {
+	cfg := quickstartBase()
+	if err := ApplyAgentQuickstart(cfg, AgentQuickstart{}, sourceExtension{source: "https://network.example.com"}); err != nil ||
+		cfg.Agent.Upstream != "" || cfg.NetworkState.Source != "https://network.example.com" {
+		t.Errorf("a source of an extension: upstream %q, source %q, %v", cfg.Agent.Upstream, cfg.NetworkState.Source, err)
+	}
+	cfg = quickstartBase()
+	if err := ApplyAgentQuickstart(cfg, AgentQuickstart{}, sourceExtension{upstream: "10.0.0.8:9001"}); err != nil || cfg.Agent.Upstream != "10.0.0.8:9001" {
+		t.Errorf("an upstream of an extension: upstream %q, %v", cfg.Agent.Upstream, err)
+	}
+	// An extension that names neither leaves the default.
+	cfg = quickstartBase()
+	if err := ApplyAgentQuickstart(cfg, AgentQuickstart{}, sourceExtension{}); err != nil || cfg.Agent.Upstream != DefaultAgentUpstream {
+		t.Errorf("an extension without a source: upstream %q, %v", cfg.Agent.Upstream, err)
+	}
+}
+
+// net.Listen takes the name of a service for the port and a name for the host.
+// Where this machine knows a name for port 9001, or resolves its own name to a
+// loopback address, the listener is refused like the numeric form. Other
+// loopback addresses reach the upstream too.
+func TestReachesLocalUpstream_NamesAndOtherLoopbacks(t *testing.T) {
+	for _, addr := range []string{"127.0.0.2:9001", "[::ffff:127.0.0.1]:9001", "[::ffff:0.0.0.0]:9001", "LOCALHOST:9001", "localhost.:9001", "a.localhost:9001", "127.0.0.1:09001", "[::%lo0]:9001", "[::1%lo0]:9001"} {
+		if !reachesLocalUpstream(addr) {
+			t.Errorf("%s does not count as reaching %s", addr, DefaultAgentUpstream)
+		}
+	}
+	for _, addr := range []string{"localhost:http", "localhost:no-such-service", "no-such-host.invalid:9001", "192.0.2.1:9001", "localhost"} {
+		if reachesLocalUpstream(addr) {
+			t.Errorf("%s counts as reaching %s", addr, DefaultAgentUpstream)
+		}
+	}
+	// Not every machine has these: assert only where the system resolves them.
+	for _, service := range []string{"etlservicemgr", "tor-orport"} {
+		if port, err := net.LookupPort("tcp", service); err == nil && port == 9001 && !reachesLocalUpstream("localhost:"+service) {
+			t.Errorf("localhost:%s is port 9001 and does not count", service)
+		}
+	}
+	if host, err := os.Hostname(); err == nil {
+		ips, _ := net.LookupIP(host)
+		loopback := slices.ContainsFunc(ips, func(ip net.IP) bool { return ip.IsLoopback() })
+		if got := reachesLocalUpstream(net.JoinHostPort(host, "9001")); got != loopback {
+			t.Errorf("%s:9001 = %v, the name resolves to %v", host, got, ips)
+		}
 	}
 }

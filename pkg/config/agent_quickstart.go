@@ -1,11 +1,15 @@
 package config
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
+	"net"
+	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/housegate/housegate/pkg/log"
 )
@@ -13,6 +17,11 @@ import (
 // DefaultAgentListen is the agent's loopback listener (spec 2026-10-09 §3.6),
 // which also keeps clickhouse-client uncompressed by default.
 const DefaultAgentListen = "127.0.0.1:9000"
+
+// DefaultAgentUpstream is where an agent forwards that was given neither a
+// network nor an upstream: a housegate server on this machine, on the port a
+// server listens on by default.
+const DefaultAgentUpstream = "127.0.0.1:9001"
 
 // AgentNetworkPreset is what joining a named network sets.
 type AgentNetworkPreset struct {
@@ -124,7 +133,85 @@ func ApplyAgentQuickstart(cfg *Config, q AgentQuickstart, exts ...QuickstartExte
 	for _, ext := range exts {
 		ext.Apply(cfg, quick)
 	}
+	// Last, after the extensions: one of them may name an upstream or a source.
+	if quick && name == "" {
+		return applyLocalUpstream(cfg)
+	}
 	return nil
+}
+
+// applyLocalUpstream is the last default of an agent without a config file and
+// without a network name: with nothing that says where its sessions go, they go
+// to DefaultAgentUpstream. Anything that names another place keeps its meaning
+// and its refusal: a network state source or a Redis address (discovery), and
+// agent.upstream_tls, which belongs to an upstream the operator pinned. A
+// configuration file is never completed this way: Config.Validate refuses an
+// agent without an upstream as before.
+func applyLocalUpstream(cfg *Config) error {
+	state := cfg.NetworkState
+	if cfg.Agent.Upstream != "" || cfg.Agent.UpstreamTLS || state.Source != "" || cfg.ResolveRedisAddr("") != "" {
+		return nil
+	}
+	// A fixed upstream ignores how discovered endpoints are dialed. Whoever sets
+	// one of these means a network, and must not get this machine in plain text.
+	var endpoint []string
+	if state.EndpointTLS != nil {
+		endpoint = append(endpoint, "-endpoint-tls")
+	}
+	if state.EndpointVerify != "" {
+		endpoint = append(endpoint, "-endpoint-verify")
+	}
+	if state.EndpointChainID != 0 {
+		endpoint = append(endpoint, "-endpoint-chain-id")
+	}
+	if state.TLSCAFile != "" {
+		endpoint = append(endpoint, "-tls-ca-file")
+	}
+	if len(endpoint) > 0 {
+		return fmt.Errorf("%s is set (flag or environment) without a network: it says how the endpoints of a network are dialed; give the network with -state, or an upstream with -agent-upstream",
+			strings.Join(endpoint, ", "))
+	}
+	for _, listen := range []struct{ setting, addr string }{{"-listen", cfg.Listen}, {"-metrics-listen", cfg.MetricsListen}} {
+		if reachesLocalUpstream(listen.addr) {
+			return fmt.Errorf("%s %s is where this agent would forward to: without a network and without -agent-upstream it forwards to a housegate server at %s; listen elsewhere, or name the upstream or the network (-agent-upstream, -state)",
+				listen.setting, listen.addr, DefaultAgentUpstream)
+		}
+	}
+	cfg.Agent.Upstream = DefaultAgentUpstream
+	log.Infow("agent: no network and no upstream was given, so it forwards to a housegate server on this machine; -agent-upstream names another one, -state with the endpoint flags joins a network",
+		"agent.upstream", DefaultAgentUpstream)
+	return nil
+}
+
+// reachesLocalUpstream reports whether a listener on addr would accept the
+// connection that the agent makes to DefaultAgentUpstream: the same port, on
+// every address or on a loopback address. The port may be the name of a
+// service and the host a name, as net.Listen takes them; a name is looked up,
+// for a moment at most, and one that is not found reaches nothing.
+func reachesLocalUpstream(addr string) bool {
+	_, wantPort, _ := net.SplitHostPort(DefaultAgentUpstream)
+	want, _ := net.LookupPort("tcp", wantPort)
+	host, portName, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if port, err := net.LookupPort("tcp", portName); err != nil || port != want {
+		return false
+	}
+	// A name may end in a dot, and every name under localhost is this machine.
+	name := strings.ToLower(strings.TrimSuffix(host, "."))
+	if host == "" || name == "localhost" || strings.HasSuffix(name, ".localhost") {
+		return true
+	}
+	// An address may carry a zone ("::%lo0"), which does not change what it is.
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ip = ip.WithZone("").Unmap()
+		return ip.IsUnspecified() || ip.IsLoopback()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	ips, _ := net.DefaultResolver.LookupIPAddr(ctx, host)
+	return slices.ContainsFunc(ips, func(a net.IPAddr) bool { return a.IP.IsUnspecified() || a.IP.IsLoopback() })
 }
 
 func (q AgentQuickstart) validate() error {

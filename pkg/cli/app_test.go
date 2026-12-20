@@ -212,9 +212,76 @@ func TestRun_CoreAppHasNoNetworkPreset(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), `unknown -network "devnet2"`) {
 		t.Errorf("Run = %v", err)
 	}
-	err = runApp(App{}, []string{"-agent-key", testKey}, nil)
-	if err == nil || !strings.Contains(err.Error(), "agent.upstream is required") {
-		t.Errorf("Run = %v, want the refusal of an agent without an upstream", err)
+}
+
+// An agent of a program without a default network that gets only a key forwards
+// to a housegate server on this machine. What names another place wins, and what
+// only a network can mean is refused.
+func TestRun_AgentWithoutNetworkForwardsToThisMachine(t *testing.T) {
+	captureLogs(t)
+	cfg := record(t, App{}, &recorder{}, []string{"-agent-key", testKey}, nil)
+	if cfg.Agent.Upstream != "127.0.0.1:9001" || cfg.Listen != "127.0.0.1:9000" || cfg.Mode() != config.ModeAgent || cfg.NetworkState.Source != "" {
+		t.Errorf("upstream %q, listen %q, mode %v, source %q", cfg.Agent.Upstream, cfg.Listen, cfg.Mode(), cfg.NetworkState.Source)
+	}
+	cfg = record(t, App{}, &recorder{}, nil, map[string]string{"HOUSEGATE_AGENT_KEY": testKey, "HOUSEGATE_AGENT_DRIVER": "true"})
+	if cfg.Agent.Upstream != "127.0.0.1:9001" {
+		t.Errorf("with the key in the environment: upstream %q", cfg.Agent.Upstream)
+	}
+	for name, tc := range map[string]struct {
+		args         []string
+		env          map[string]string
+		wantUpstream string
+	}{
+		"-agent-upstream":                {[]string{"-agent-upstream", "10.0.0.8:9001"}, nil, "10.0.0.8:9001"},
+		"HOUSEGATE_AGENT_UPSTREAM":       {nil, map[string]string{"HOUSEGATE_AGENT_UPSTREAM": "10.0.0.9:9001"}, "10.0.0.9:9001"},
+		"-state":                         {[]string{"-state", "https://state.example.com", "-endpoint-tls"}, nil, ""},
+		"HOUSEGATE_NETWORK_STATE_SOURCE": {nil, map[string]string{"HOUSEGATE_NETWORK_STATE_SOURCE": "https://state.example.com"}, ""},
+		"HOUSEGATE_REDIS_ADDR":           {nil, map[string]string{"HOUSEGATE_REDIS_ADDR": "redis.example.com:6379"}, ""},
+	} {
+		cfg := record(t, App{}, &recorder{}, append([]string{"-agent-key", testKey}, tc.args...), tc.env)
+		if cfg.Agent.Upstream != tc.wantUpstream {
+			t.Errorf("%s: upstream %q, want %q", name, cfg.Agent.Upstream, tc.wantUpstream)
+		}
+	}
+	for name, tc := range map[string]struct {
+		args []string
+		env  map[string]string
+		want string
+	}{
+		"-listen :9001":             {[]string{"-listen", ":9001"}, nil, "agent options: -listen :9001 is where this agent would forward to"},
+		"HOUSEGATE_LISTEN":          {nil, map[string]string{"HOUSEGATE_LISTEN": "localhost:9001"}, "agent options: -listen localhost:9001 is where this agent would forward to"},
+		"-metrics-listen":           {[]string{"-metrics-listen", "0.0.0.0:9001"}, nil, "agent options: -metrics-listen 0.0.0.0:9001 is where this agent would forward to"},
+		"-endpoint-tls":             {[]string{"-endpoint-tls"}, nil, "agent options: -endpoint-tls is set (flag or environment) without a network"},
+		"-endpoint-verify":          {[]string{"-endpoint-verify", "signer", "-endpoint-chain-id", "7"}, nil, "agent options: -endpoint-verify, -endpoint-chain-id is set (flag or environment) without a network"},
+		"-tls-ca-file":              {[]string{"-tls-ca-file", "ca.pem"}, nil, "agent options: -tls-ca-file is set (flag or environment) without a network"},
+		"the variable of -endpoint": {nil, map[string]string{"HOUSEGATE_NETWORK_STATE_ENDPOINT_TLS": "true"}, "agent options: -endpoint-tls is set (flag or environment) without a network"},
+		"-agent-upstream-tls":       {[]string{"-agent-upstream-tls"}, nil, "agent.upstream_tls is set without agent.upstream"},
+		"-network":                  {[]string{"-network", "devnet2"}, nil, `unknown -network "devnet2": this program knows no network`},
+	} {
+		err := runApp(App{}, append([]string{"-agent-key", testKey}, tc.args...), tc.env)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: Run = %v, want %q", name, err, tc.want)
+		}
+	}
+	// A configuration file is not completed.
+	path := writeFile(t, "agent.json", `{"agent": {"mode": true, "private_key_hex": "`+testKey+`"}}`)
+	if err := runApp(App{}, []string{"-config", path}, nil); err == nil || !strings.Contains(err.Error(), "agent.upstream is required") {
+		t.Errorf("with a config file: Run = %v, want the refusal of an agent without an upstream", err)
+	}
+}
+
+// The help of -agent-upstream names the default only where there is one: a
+// program with a default network keeps the text it had.
+func TestRun_AgentUpstreamHelp(t *testing.T) {
+	network := App{Name: "x", DefaultNetwork: "one", Presets: map[string]config.AgentNetworkPreset{"one": {Source: "https://one.example.com"}}}
+	for want, app := range map[string]App{
+		"server-side proxy address, e.g. 10.0.0.8:9001 (default 127.0.0.1:9001 for an agent without a config file, -network and -state)": {Name: "x"},
+		"server-side proxy address, e.g. 10.0.0.8:9001 (required in agent mode)":                                                         network,
+	} {
+		out := captureOutput(t, &os.Stderr, func() { _ = runApp(app, []string{"-h"}, nil) })
+		if !strings.Contains(out, "  -agent-upstream string\n    \t"+want+"\n") {
+			t.Errorf("the usage text lacks %q:\n%s", want, out)
+		}
 	}
 }
 
