@@ -445,7 +445,7 @@ housegate -agent-upstream 10.0.0.8:9001  # agent mode, listens on 127.0.0.1:9000
 clickhouse-client --host 127.0.0.1 --port 9000
 ```
 
-A key without a config file implies agent mode. `housegate` joins no network by name: without `-agent-upstream`, give the network state with `-state <yaml file or http(s):// RPC URL>` so that the agent discovers its upstream per session ([§Agent auto-discovery](#agent-auto-discovery)), together with `-endpoint-tls`, `-endpoint-verify signer` and `-endpoint-chain-id <id>` as the network needs them ([§network_state](#network_state)). An agent with neither is refused at start (`agent.upstream is required, ...`).
+A key without a config file implies agent mode. `housegate` joins no network by name: without `-agent-upstream`, give the network state with `-state <yaml file or http(s):// RPC URL>` so that the agent discovers its upstream per session ([§Agent auto-discovery](#agent-auto-discovery)), together with `-endpoint-tls`, `-endpoint-verify signer` and `-endpoint-chain-id <id>` as the network needs them ([§network_state](#network_state)). With neither, and no config file, the agent forwards to a server-mode House Gate on this machine, `127.0.0.1:9001`, and says so at start; [configs/local.server-minimal.yaml](configs/local.server-minimal.yaml) is such a server. This default is for a command line only: a config file without `agent.upstream` and without a network state source is refused (`agent.upstream is required, ...`). Two things are refused instead of answered with this machine: a `-listen` or `-metrics-listen` address that would take the agent's own connection (port 9001 on a loopback address or on every address), and `-endpoint-tls`, `-endpoint-verify`, `-endpoint-chain-id` or `-tls-ca-file` without `-state`, because they say how the endpoints of a network are dialed.
 
 To use the Sentio Network, run `sentio-housegate`, the Sentio distribution of House Gate ([github.com/sentioxyz/sentio-network](https://github.com/sentioxyz/sentio-network)): it joins the network by name and includes the storage-integrity module. [docs/user-guide.md](docs/user-guide.md) says where its user guide is.
 
@@ -560,7 +560,7 @@ All CLI flags:
 | Flag | Default | Description |
 |------|---------|-------------|
 | `-agent` | `false` | Enable agent mode (overrides `agent.mode`) |
-| `-agent-upstream` | (empty) | Server-side proxy address |
+| `-agent-upstream` | (empty; `127.0.0.1:9001` for an agent without a config file, a network and `-state`) | Server-side proxy address |
 | `-agent-upstream-tls` | `false` | Dial `-agent-upstream` over TLS (also `HOUSEGATE_AGENT_UPSTREAM_TLS`, config `agent.upstream_tls`) |
 | `-endpoint-tls` | (unset) | The network's advertised endpoints speak TLS (config `network_state.endpoint_tls`, see [§network_state](#network_state)); wins over a `-network` preset |
 | `-tls-ca-file` | (empty) | PEM CA bundle replacing the system roots for TLS endpoints (config `network_state.tls_ca_file`) |

@@ -28,7 +28,13 @@ func loadConfigWithOverrides(app App, program string, args []string) (*config.Co
 	configPath := fs.String("config", os.Getenv("HOUSEGATE_CONFIG"), "path to JSON config file (optional)")
 
 	agentMode := fs.Bool("agent", false, "enable agent mode (token-signing pass-through proxy)")
-	agentUpstream := fs.String("agent-upstream", "", "server-side proxy address, e.g. 10.0.0.8:9001 (required in agent mode)")
+	// The text of a program with a default network is what it was: such a
+	// program never forwards to this machine by default.
+	agentUpstreamHelp := "server-side proxy address, e.g. 10.0.0.8:9001 (required in agent mode)"
+	if app.DefaultNetwork == "" {
+		agentUpstreamHelp = fmt.Sprintf("server-side proxy address, e.g. 10.0.0.8:9001 (default %s for an agent without a config file, -network and -state)", config.DefaultAgentUpstream)
+	}
+	agentUpstream := fs.String("agent-upstream", "", agentUpstreamHelp)
 	agentUpstreamTLS := fs.Bool("agent-upstream-tls", false, "dial -agent-upstream over TLS, verifying its certificate (overrides config/env HOUSEGATE_AGENT_UPSTREAM_TLS)")
 	agentKey := fs.String("agent-key", "", "agent Ethereum private key hex for JWS signing; implies agent mode without a config file unless -agent is given (prefer env var HOUSEGATE_AGENT_KEY)")
 	agentOwner := fs.String("agent-owner", "", "billed Ethereum address (owner) when -agent-key is an operator key (overrides config/env HOUSEGATE_AGENT_OWNER)")

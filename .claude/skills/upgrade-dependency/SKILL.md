@@ -95,6 +95,7 @@ For a rewriter-go bump, the known fan-out is:
 | `pkg/ffifetch/ffifetch.go` | `DefaultRelease` (a root test ties it to go.mod; both CI jobs fetch this tag, `ci.yml` names none) |
 | `configs/local.server.yaml` | `rewriter.native_library_release:` sample tag |
 | `configs/local.server-mock-remote.yaml` | same key, commented out |
+| `configs/local.server-minimal.yaml`, `configs/local.server.json` | same key (`TestSampleServerConfigsNameARewriter` fails on a sample left behind) |
 | `CLAUDE.md` (`pkg/ffifetch` bullet) | the "requires an FFI library built from rewriter-go >= vX.Y.Z (polyglot >= vA.B.C — the go.mod floor)" sentence |
 
 Historical tags inside `docs/superpowers/plans/` and `docs/superpowers/specs/` are a record of what was true then — **do not** rewrite them.

@@ -1,0 +1,41 @@
+# The smallest server that an agent started with only a key reaches.
+#
+# An agent without a config file, a network and -agent-upstream forwards to
+# 127.0.0.1:9001, the address this server listens on:
+#
+#   ./housegate -config ./configs/local.server-minimal.yaml
+#   HOUSEGATE_AGENT_KEY=0xYOUR_PRIVATE_KEY_HEX ./housegate     # in another shell
+#   clickhouse-client --host 127.0.0.1 --port 9000
+#
+# Both run on one machine, so nothing here uses an address that the agent
+# takes by default: the agent listens on 127.0.0.1:9000 (where a local
+# ClickHouse listens by default, hence the other port below) and serves its
+# metrics on :9091.
+
+listen: "127.0.0.1:9001"
+metrics_listen: "127.0.0.1:9191"
+
+# ClickHouse's native port. Start it on another port than 9000, or in a
+# container that publishes it as 19000.
+upstream: "127.0.0.1:19000"
+
+# Local fixtures only: the ClickHouse users the proxy logs in as, and a
+# network state from a file instead of Redis.
+ckh_manager_config_path: "./configs/local.clickhouse_manager.yaml"
+network_state:
+  source: "./configs/local.network_state.yaml"
+
+# No query needs a signature here. The agent signs every query anyway; turn
+# this on, with the accounts to admit, before the server leaves this machine.
+auth:
+  enabled: false
+  allow_no_auth: true
+
+rewriter:
+  engine: native
+  native_library_release: v0.25.0   # fetched once from the rewriter-go releases and cached
+  # The ClickHouse database that holds the tables of every logical database.
+  # "default" exists in a new ClickHouse. A client that names it as its
+  # database (many drivers do) is admitted, and without it every write, DDL
+  # and USE on a logical database is refused.
+  physical_database: default
