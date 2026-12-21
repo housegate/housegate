@@ -167,8 +167,10 @@ func (c *Codec) walkDataBlockWithCompression(compression proto.Compression) erro
 			return err
 		}
 	}
-	// block_name is always a short uncompressed string in the plaintext stream.
-	if _, err := c.str(); err != nil {
+	// block_name is always a short uncompressed string in the plaintext
+	// stream. It keeps the limit of a string of its own, whatever the capture
+	// has left, and its bytes count against the capture like all others.
+	if _, err := readStrBounded(c.r, min(c.strLimit(), DefaultMaxClientControlPacketBytes)); err != nil {
 		return fmt.Errorf("data block name: %w", err)
 	}
 

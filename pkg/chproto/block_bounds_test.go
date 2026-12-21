@@ -653,3 +653,37 @@ func TestReadPacket_UncompressedBlockCaptureIsBoundedWithoutAWireLimit(t *testin
 		t.Fatalf("under a wire limit: err = %v, capture limit = %d, want 64", err, c.cap.limit)
 	}
 }
+
+// The name of a block keeps the limit of a string of its own, and its bytes
+// count against what the block may take.
+func TestReadPacket_BlockNameKeepsItsOwnLimitAndCountsInTheBlock(t *testing.T) {
+	for dirName, dir := range bothDirections {
+		code := dataPrefix(dir)[:1]
+		// A name one byte over the limit is refused where it says so.
+		tooLong := cat(code, uvarint(DefaultMaxClientControlPacketBytes+1), make([]byte, 64))
+		if _, err := boundsCodec(dir, tooLong, proto.CompressionDisabled).ReadPacket(); !errors.Is(err, ErrPacketTooLarge) {
+			t.Fatalf("%s, a name over the limit: err = %v, want ErrPacketTooLarge", dirName, err)
+		}
+		compressed := cat(code, uvarint(DefaultMaxClientControlPacketBytes+1), make([]byte, 64))
+		if _, err := boundsCodec(dir, compressed, proto.CompressionEnabled).ReadPacket(); !errors.Is(err, ErrPacketTooLarge) {
+			t.Fatalf("%s, compressed, a name over the limit: err = %v, want ErrPacketTooLarge", dirName, err)
+		}
+
+		// A name within it is read, and is part of the block's capture.
+		name := bytes.Repeat([]byte{'n'}, 1000)
+		raw := cat(code, uvarint(uint64(len(name))), name, []byte{0, 0, 0})
+		c := boundsCodec(dir, raw, proto.CompressionDisabled)
+		if _, err := c.ReadPacket(); err != nil {
+			t.Fatalf("%s, a name of %d bytes: %v", dirName, len(name), err)
+		}
+		if left, want := c.cap.remaining(0), defaultMaxPacketDecompressedBytes-(len(raw)-1); left != want {
+			t.Fatalf("%s: %d bytes are left for the block, want %d: the default less the name and the rest", dirName, left, want)
+		}
+	}
+	// Under a wire limit larger than the limit of a string, the name still
+	// has the smaller one.
+	tooLong := cat(dataPrefix(DirFromClient)[:1], uvarint(DefaultMaxClientControlPacketBytes+1), make([]byte, 64))
+	if _, err := boundsCodec(DirFromClient, tooLong, proto.CompressionDisabled).ReadPacketWithDataLimit(1 << 30); !errors.Is(err, ErrPacketTooLarge) {
+		t.Fatalf("under a 1 GiB wire limit: err = %v, want ErrPacketTooLarge", err)
+	}
+}

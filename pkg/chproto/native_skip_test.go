@@ -556,3 +556,63 @@ func TestNativeSkipper_DynamicTypeNamesAreChargedToTheBudget(t *testing.T) {
 		}
 	}
 }
+
+// Every length and count in the walk is taken in its shortest encoding only:
+// each byte read is a byte charged, and a longer encoding of the same number
+// is malformed whatever the budget.
+func TestNativeSkipper_LengthsAreTakenInTheirShortestEncodingOnly(t *testing.T) {
+	// The length 5 of "UInt8" in two bytes instead of one.
+	long := cat(le64(3), []byte{1}, []byte{0x85, 0x00}, []byte("UInt8"))
+	short := cat(le64(3), []byte{1}, []byte{0x05}, []byte("UInt8"))
+	walk := func(structure []byte, budget uint64) error {
+		s := nativeSkipper{r: proto.NewReader(bytes.NewReader(structure)), budget: budget}
+		return s.prefix(&nativeType{kind: nativeDynamic})
+	}
+	if err := walk(short, uint64(len(short))); err != nil {
+		t.Fatalf("the shortest encoding: %v", err)
+	}
+	// A budget that fits the shortest form only, and one that fits both.
+	for _, budget := range []uint64{uint64(len(short)), uint64(len(long)), 1 << 20} {
+		if err := walk(long, budget); err == nil {
+			t.Fatalf("a length in two bytes under a budget of %d was read", budget)
+		}
+	}
+	if err := walk(long, 1<<20); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("a length in two bytes: err = %v, want ErrMalformed", err)
+	}
+
+	for name, tc := range map[string]struct {
+		typeName string
+		values   []byte
+	}{
+		"string length":          {"String", []byte{0x81, 0x00, 'x'}},
+		"string length of zero":  {"String", []byte{0x80, 0x00}},
+		"dynamic type count":     {"Dynamic", cat(le64(3), []byte{0x81, 0x00, 5}, []byte("UInt8"), []byte{1})},
+		"older dynamic limit":    {"Dynamic", cat(le64(1), []byte{0xa0, 0x00}, []byte{0}, le64(0), []byte{255})},
+		"json path count":        {"JSON", cat(le64(3), []byte{0x80, 0x00})},
+		"json path name length":  {"JSON", cat(le64(3), []byte{1}, []byte{0x81, 0x00, 'a'}, le64(3), []byte{0}, []byte{0})},
+		"a length of ten bytes":  {"String", cat(bytes.Repeat([]byte{0x80}, 9), []byte{0x01}, make([]byte, 16))},
+		"a length past 64 bits":  {"String", cat(bytes.Repeat([]byte{0xff}, 9), []byte{0x02})},
+		"a length that goes on":  {"String", bytes.Repeat([]byte{0xff}, 16)},
+		"inside an array":        {"Array(String)", cat(le64(1), []byte{0x81, 0x00, 'x'})},
+		"low cardinality string": {"LowCardinality(String)", cat(le64(1), le64(1<<9), le64(1), []byte{0x80, 0x00}, le64(1), []byte{0})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for dirName, dir := range bothDirections {
+				raw := cat(dataPrefix(dir), blockHeader(1, 1, tc.typeName), tc.values, make([]byte, 64))
+				_, err := boundsCodec(dir, raw, proto.CompressionDisabled).ReadPacket()
+				if name == "a length of ten bytes" {
+					// The largest number there is, in its shortest form: too
+					// large for any block, not malformed.
+					if !errors.Is(err, ErrPacketTooLarge) {
+						t.Fatalf("%s: err = %v, want ErrPacketTooLarge", dirName, err)
+					}
+					continue
+				}
+				if !errors.Is(err, ErrMalformed) {
+					t.Fatalf("%s: err = %v, want ErrMalformed", dirName, err)
+				}
+			}
+		})
+	}
+}

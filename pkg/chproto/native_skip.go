@@ -610,18 +610,19 @@ func (s *nativeSkipper) dynamicPrefix(t *nativeType) (err error) {
 			return fmt.Errorf("%w: Dynamic column declares %d types", ErrPacketTooLarge, count)
 		}
 		// The name and its length are bytes of the block like any other.
-		if s.budget == 0 {
-			return s.tooLarge(1, 1)
-		}
-		name, err := readStrBounded(s.r, int(min(s.budget-1, strReadChunk)))
+		length, err := s.uvarint()
 		if err != nil {
 			return err
 		}
-		cost := uint64(uvarintEncLen(uint64(len(name))) + len(name))
-		if cost > s.budget {
-			return s.tooLarge(cost, 1)
+		if length > min(s.budget, strReadChunk) {
+			return s.tooLarge(length, 1)
 		}
-		s.budget -= cost
+		s.budget -= length
+		text := make([]byte, length) // at most strReadChunk
+		if err := s.r.ReadFull(text); err != nil {
+			return err
+		}
+		name := string(text)
 		if variant {
 			if (i > 0 && name <= previous) || name == shared {
 				return fmt.Errorf("%w: Dynamic column lists type %.64q after %.64q", ErrMalformed, name, previous)
@@ -898,17 +899,32 @@ func (s *nativeSkipper) u64() (uint64, error) {
 	return binary.LittleEndian.Uint64(s.buf[:8]), nil
 }
 
+// uvarint reads a length or a count. It takes the shortest encoding only,
+// which is what every writer emits: a longer one is refused, so that each
+// byte read is a byte charged and no reader has to be asked how far past a
+// number it reads.
 func (s *nativeSkipper) uvarint() (uint64, error) {
-	v, err := s.r.UVarInt()
-	if err != nil {
-		return 0, err
+	var v uint64
+	for i := 0; ; i++ {
+		if s.budget == 0 {
+			return 0, s.tooLarge(1, 1)
+		}
+		b, err := s.r.ReadByte()
+		if err != nil {
+			return 0, err
+		}
+		s.budget--
+		v |= uint64(b&0x7f) << (7 * i)
+		switch {
+		case i == 9 && b > 1:
+			return 0, fmt.Errorf("%w: a length of more than 64 bits", ErrMalformed)
+		case b >= 0x80:
+		case b == 0 && i > 0:
+			return 0, fmt.Errorf("%w: a length in an encoding longer than it needs", ErrMalformed)
+		default:
+			return v, nil
+		}
 	}
-	n := uint64(uvarintEncLen(v))
-	if n > s.budget {
-		return 0, s.tooLarge(n, 1)
-	}
-	s.budget -= n
-	return v, nil
 }
 
 func (s *nativeSkipper) expect(want uint64, what string) error {

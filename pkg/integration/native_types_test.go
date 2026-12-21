@@ -71,6 +71,7 @@ func TestProxyFramesNativeTypesBothWays(t *testing.T) {
 				t.Fatalf("create: %v", err)
 			}
 			const rows = 500
+			settle(t, conn)
 			batch, err := conn.PrepareBatch(ctx, "INSERT INTO hg_native_types")
 			if err != nil {
 				t.Fatalf("prepare batch: %v", err)
@@ -115,6 +116,7 @@ func TestProxyFramesNativeTypesBothWays(t *testing.T) {
 			// Every column but jo: the driver cannot read a JSON result whose
 			// rows have more paths than max_dynamic_paths, with or without a
 			// proxy in between.
+			settle(t, conn)
 			result, err := conn.Query(ctx, "SELECT * EXCEPT (jo) FROM hg_native_types ORDER BY id")
 			if err != nil {
 				t.Fatalf("select: %v", err)
@@ -132,6 +134,7 @@ func TestProxyFramesNativeTypesBothWays(t *testing.T) {
 			}
 			// The server read the values the driver sent.
 			var typedSum, dynamicNulls, objectSum, emptyObjects, textInM, overflowSum uint64
+			settle(t, conn)
 			if err := conn.QueryRow(ctx, "SELECT sum(jt.a.b), countIf(dy IS NULL), toUInt64(sum(j.a::Int64)), countIf(toString(j) = '{}'), countIf(toString(j.m) = 'text'), toUInt64(sum(jo.p::Int64 + jo.r::Int64)) FROM hg_native_types").
 				Scan(&typedSum, &dynamicNulls, &objectSum, &emptyObjects, &textInM, &overflowSum); err != nil {
 				t.Fatalf("read back the dynamic columns: %v", err)
@@ -164,6 +167,7 @@ func TestProxyFramesNativeTypesBothWays(t *testing.T) {
 				"SELECT multiIf(number % 4 = 0, number::Dynamic, number % 4 = 1, toString(number)::Dynamic, number % 4 = 2, [number]::Dynamic, NULL::Dynamic), CAST(concat('{\"k', toString(number % 50), '\": ', toString(number), '}') AS JSON) FROM numbers(2000)",
 				"SELECT emptyArrayString()::Array(LowCardinality(String)) FROM numbers(10)",
 			} {
+				settle(t, conn)
 				rows, err := conn.Query(ctx, query)
 				if err != nil {
 					t.Fatalf("%s: %v", query, err)
@@ -177,6 +181,7 @@ func TestProxyFramesNativeTypesBothWays(t *testing.T) {
 			}
 
 			var count uint64
+			settle(t, conn)
 			if err := conn.QueryRow(ctx, "SELECT count() FROM hg_native_types").Scan(&count); err != nil {
 				t.Fatalf("the session did not survive: %v", err)
 			}
@@ -184,6 +189,19 @@ func TestProxyFramesNativeTypesBothWays(t *testing.T) {
 				t.Fatalf("count = %d, want %d", count, rows)
 			}
 		})
+	}
+}
+
+// settle waits until the driver has put its connection back among the idle
+// ones. It frees the slot of a connection before it does that, so a query
+// started in between dials a second connection, which has another session
+// and none of the first one's temporary tables.
+func settle(t *testing.T, conn clickhouse.Conn) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); conn.Stats().Idle < 1; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the driver did not return its connection to the pool")
+		}
 	}
 }
 
@@ -366,6 +384,7 @@ func TestProxyFramesQBitBothWays(t *testing.T) {
 		t.Skipf("this server has no QBit: %v", err)
 	}
 	const rows = 300
+	settle(t, conn)
 	batch, err := conn.PrepareBatch(ctx, "INSERT INTO hg_qbit")
 	if err != nil {
 		t.Fatalf("prepare batch: %v", err)
@@ -380,6 +399,7 @@ func TestProxyFramesQBitBothWays(t *testing.T) {
 	if err := batch.Send(); err != nil {
 		t.Fatalf("send batch: %v", err)
 	}
+	settle(t, conn)
 	result, err := conn.Query(ctx, "SELECT * FROM hg_qbit ORDER BY id")
 	if err != nil {
 		t.Fatalf("select: %v", err)
@@ -393,6 +413,7 @@ func TestProxyFramesQBitBothWays(t *testing.T) {
 	}
 	_ = result.Close()
 	var count uint64
+	settle(t, conn)
 	if err := conn.QueryRow(ctx, "SELECT count() FROM hg_qbit").Scan(&count); err != nil {
 		t.Fatalf("the session did not survive: %v", err)
 	}
