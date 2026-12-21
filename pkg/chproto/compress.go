@@ -452,6 +452,7 @@ func (d discardBlockResult) DecodeResult(r *proto.Reader, version int, block pro
 			continue
 		}
 
+		skipper.nodes = 0
 		column, err := skipper.parse(typeName)
 		if err != nil {
 			return fmt.Errorf("column [%d] %q: %w", i, name, err)
@@ -473,6 +474,16 @@ func (d discardBlockResult) DecodeResult(r *proto.Reader, version int, block pro
 //
 // Port of pkg/proxy/proxy.go:handleDataBlock uncompressed branch.
 func (c *Codec) walkUncompressedBlock() error {
+	// Every byte of an uncompressed block is captured to be forwarded. A read
+	// without a wire limit therefore gets one here, the default that the
+	// frames of a compressed packet get, counted from where the block
+	// begins: it bounds the whole block in one place, its BlockInfo, column
+	// headers and values alike.
+	if !c.cap.limited {
+		if err := c.cap.setLimit(uint64(len(c.cap.cap)) + defaultMaxPacketDecompressedBytes); err != nil {
+			return err
+		}
+	}
 	if _, _, err := decodeBlockInfoCompat(c.r); err != nil {
 		return fmt.Errorf("BlockInfo decode: %w", err)
 	}
@@ -493,10 +504,9 @@ func (c *Codec) walkUncompressedBlock() error {
 	// tend to be small (system-table scans, handshake-time probes) and
 	// exercising this path with the capture reader keeps Raw bytes intact.
 	var block proto.Block
-	// A read without a wire limit gets the default that the frames of a
-	// compressed packet get. The walk keeps no value, but every byte it reads
-	// is captured to be forwarded, so the budget is also what bounds the
-	// capture of one uncompressed block.
+	// What the capture limit leaves is what the columns can still take: a
+	// column that declares more is refused where it says so, before its
+	// bytes are waited for.
 	budget := uint64(c.cap.remaining(defaultMaxPacketDecompressedBytes))
 	if err := block.DecodeRawBlock(c.r, c.Revision(), c.discardBlockResult(budget)); err != nil {
 		return fmt.Errorf("block raw decode: %w", err)

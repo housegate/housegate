@@ -172,12 +172,41 @@ func TestNativeSkipper_LandsWhereTheLibraryEncoderEnds(t *testing.T) {
 		"SimpleAggregateFunction(sum, UInt64)":                          {uint64(1)},
 		"SimpleAggregateFunction(anyLast, LowCardinality(String))":      {"a", "a"},
 		"Variant(String, UInt64)":                                       {"a", uint64(1), nil, "b"},
+		"QBit(Float32, 16)":                                             {make([]float32, 16), make([]float32, 16)},
+		"QBit(Float64, 9)":                                              {make([]float64, 9)},
 		"Variant(Array(String), LowCardinality(String), UInt8)":         {[]string{"a"}, nil, uint8(3), chcol.NewVariantWithType("lc", "LowCardinality(String)")},
 		"Array(Variant(String, UInt64))":                                {[]any{"a", uint64(1)}, []any{}},
 	} {
 		t.Run(typeName, func(t *testing.T) {
 			requireExactFraming(t, typeName, len(rows), encodeNativeColumn(t, typeName, 26, 8, rows))
 		})
+	}
+}
+
+// Dynamic and JSON write their structure before their values, in a layout
+// that depends on the server the client talks to; the skipper follows both
+// the current flat layout and the deprecated one.
+func TestNativeSkipper_DynamicAndJSON(t *testing.T) {
+	type object = map[string]any
+	for typeName, rows := range map[string][]any{
+		"Dynamic":                     {"a", int64(1), nil, []string{"x"}, "b", true},
+		"Dynamic(max_types=4)":        {int64(1), nil},
+		"Array(Dynamic)":              {[]any{"a", int64(1)}, []any{}},
+		"Tuple(a Dynamic, b Dynamic)": {[]any{"a", int64(1)}, []any{nil, "z"}},
+		"JSON":                        {object{"a": int64(1), "b": "x"}, object{}, object{"c": object{"d": []string{"y"}}}},
+		"JSON(max_dynamic_types=4, max_dynamic_paths=8)": {object{"a": int64(1)}},
+		"JSON(`a.b` UInt32, s LowCardinality(String), SKIP c, SKIP REGEXP 'x, y')": {
+			object{"a": object{"b": uint32(7)}, "s": "lc", "z": 1.5},
+			object{"a": object{"b": uint32(8)}, "s": "lc"},
+		},
+		"Array(JSON)":            {[]any{object{"a": int64(1)}, object{}}, []any{}},
+		"Tuple(a JSON, b UInt8)": {[]any{object{"a": "x"}, uint8(1)}},
+	} {
+		for name, server := range map[string][2]uint64{"flat": {26, 8}, "deprecated": {25, 3}} {
+			t.Run(typeName+"/"+name, func(t *testing.T) {
+				requireExactFraming(t, typeName, len(rows), encodeNativeColumn(t, typeName, server[0], server[1], rows))
+			})
+		}
 	}
 }
 
@@ -201,6 +230,24 @@ func TestNativeSkipper_HandEncodedLayouts(t *testing.T) {
 		{"MultiLineString", 1, cat(le64(1), le64(1), point)},
 		{"MultiPolygon", 1, cat(le64(1), le64(1), le64(2), point, point)},
 		{"Array(Tuple(Point, Point))", 1, cat(le64(1), point, point)},
+		{"QBit(BFloat16, 8)", 2, make([]byte, 2*16)},
+		// A JSON column whose rows are strings.
+		{"JSON", 2, cat(le64(1), []byte{2, '{', '}', 0})},
+		// A JSON column of empty objects takes no byte a row.
+		{"JSON", 100, cat(le64(3), uvarint(0))},
+		{"Array(JSON)", 2, cat(le64(3), uvarint(0), le64(50), le64(100))},
+		// A Dynamic column of more than 255 types has discriminators of two
+		// bytes, and the number of types marks a NULL.
+		{"Dynamic", 3, cat(le64(3), uvarint(256), bytes.Repeat([]byte{5, 'U', 'I', 'n', 't', '8'}, 256),
+			[]byte{0, 0, 0, 1, 255, 0}, []byte{7, 8})},
+		// The older layouts: a Dynamic as a Variant over its sorted types and
+		// the shared variant, and a JSON with its paths in order and empty
+		// shared data.
+		{"Dynamic", 3, cat(le64(1), uvarint(32), uvarint(2), []byte{5, 'I', 'n', 't', '6', '4', 6, 'S', 't', 'r', 'i', 'n', 'g'}, le64(0),
+			[]byte{0, 2, 255}, le64(7), []byte{1, 'x'})},
+		{"JSON(a UInt8)", 2, cat(le64(0), uvarint(1024), uvarint(2), []byte{1, 'b', 1, 'c'},
+			le64(1), uvarint(32), uvarint(0), le64(0), le64(1), uvarint(32), uvarint(0), le64(0),
+			[]byte{1, 2}, []byte{255, 255}, []byte{255, 255}, le64(0), le64(0))},
 		// An empty LowCardinality column inside an array writes no keys.
 		{"Array(LowCardinality(String))", 2, cat(le64(1), le64(0), le64(0))},
 		// LowCardinality keys of every width.
@@ -229,16 +276,13 @@ func TestNativeSkipper_UnknownLayoutsAreUnsupported(t *testing.T) {
 		"Decimal(0, 0)":                  nil,
 		"LowCardinality(String)":         le64(2), // key version
 		"Variant(String, UInt8)":         le64(1), // discriminator version
-		// Types whose layout follows a structure in the values.
-		"Dynamic":                   cat(le64(3), uvarint(0)),
-		"Dynamic(max_types=4)":      cat(le64(3), uvarint(0)),
-		"JSON":                      cat(le64(3), uvarint(0)),
-		"JSON(a UInt8)":             cat(le64(3), uvarint(0), []byte{1}),
-		"JSON(max_dynamic_paths=8)": cat(le64(3), uvarint(0)),
-		"Array(JSON)":               cat(le64(3), uvarint(0), le64(0)),
-		"Tuple(a Dynamic, b UInt8)": cat(le64(3), uvarint(0), []byte{1}),
-		"Variant(Dynamic, UInt8)":   cat(le64(0), []byte{1, 1}),
-		"QBit(Float32, 16)":         make([]byte, 64),
+		// A serialization version, a type or a layout that is not known.
+		"Dynamic":                   le64(2),
+		"JSON":                      le64(2),
+		"Array(Dynamic)":            cat(le64(3), uvarint(1), []byte{3, 'F', 'o', 'o'}),
+		"Tuple(a Dynamic, b UInt8)": cat(le64(3), uvarint(1), []byte{6, 'U', 'I', 'n', 't', '8', ' '}),
+		"JSON(a UInt8)":             cat(le64(0), uvarint(1024), uvarint(0), []byte{1}, le64(1)), // shared data
+		"QBit(Int8, 8)":             make([]byte, 64),
 		"SharedVariant":             []byte{0},
 	} {
 		t.Run(typeName, func(t *testing.T) {
@@ -277,6 +321,11 @@ func TestNativeSkipper_MalformedLayoutsAreRefused(t *testing.T) {
 		"low cardinality without additional keys":  {"LowCardinality(String)", cat(le64(1), le64(0), le64(0), le64(1), []byte{0})},
 		"low cardinality with a global dictionary": {"LowCardinality(String)", cat(le64(1), le64(1<<9|1<<8), le64(0), le64(1), []byte{0})},
 		"low cardinality key width":                {"LowCardinality(String)", cat(le64(1), le64(1<<9|4), le64(0), le64(1), []byte{0})},
+		"dynamic discriminator out of range":       {"Dynamic", cat(le64(3), uvarint(1), []byte{5, 'U', 'I', 'n', 't', '8'}, []byte{2})},
+		"older dynamic types out of order":         {"Dynamic", cat(le64(1), uvarint(32), uvarint(2), []byte{6, 'S', 't', 'r', 'i', 'n', 'g', 5, 'I', 'n', 't', '6', '4'}, le64(0))},
+		"older dynamic type listed twice":          {"Dynamic", cat(le64(1), uvarint(32), uvarint(2), []byte{5, 'I', 'n', 't', '6', '4', 5, 'I', 'n', 't', '6', '4'}, le64(0))},
+		"older dynamic names the shared type":      {"Dynamic", cat(le64(1), uvarint(32), uvarint(1), []byte{13}, []byte("SharedVariant"), le64(0))},
+		"older dynamic with too many types":        {"Dynamic", cat(le64(1), uvarint(32), uvarint(255))},
 		"variant discriminator out of range":       {"Variant(String, UInt8)", cat(le64(0), []byte{2})},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -352,9 +401,20 @@ func TestNativeSkipper_OnlyThePrintedSpellingOfATypeIsWalked(t *testing.T) {
 		"Variant(Enum8('a' = 1), UInt8)", "Variant(DateTime('UTC'), UInt8)", "Variant(DateTime64(3, 'UTC'), UInt8)",
 		"Variant(Tuple(a UInt8), UInt8)", "Variant(Array(Tuple(`a` UInt8)), UInt8)", "Variant(Nested(a UInt8), UInt8)",
 		"Variant(Map(String, Enum8('a' = 1)), UInt8)", "Variant(SimpleAggregateFunction(sum, UInt64), UInt8)",
-		// Types whose layout follows a structure in the values.
-		"JSON", "JSON(skip UInt8)", "JSON(SKIP\t UInt8)", "JSON(`a`UInt256)", "JSON(max_dynamic_paths = 8)",
-		"JSON(b String, a FixedString(1))", "Dynamic", "Dynamic(max_types=1)", "QBit(Float32, 8)", "SharedVariant",
+		// JSON, Dynamic and QBit in any spelling but the printed one.
+		"JSON()", "JSON(skip UInt8)", "JSON(Skip UInt8)", "JSON(skip.a UInt8)", "JSON(a UInt8, sKIP b)", "JSON(SKIP regexp 'a')", "JSON(SKIP\t UInt8)", "JSON(SKIP  a)", "JSON(`a`UInt256)", "JSON(max_dynamic_paths = 8)",
+		"JSON(b String, a FixedString(1))", "JSON(a UInt8, a UInt16)", "JSON(`a` UInt8, a UInt16)", "JSON(a.b UInt8, `a.b` UInt16)",
+		"JSON(max_dynamic_paths=8, max_dynamic_types=4)", "JSON(max_dynamic_paths=1024)", "JSON(max_dynamic_types=32)",
+		"JSON(max_dynamic_types=255)", "JSON(max_dynamic_paths=08)", "JSON(max_dynamic_paths=8, max_dynamic_paths=9)",
+		"JSON(SKIP b, SKIP a)", "JSON(SKIP a, SKIP a)", "JSON(SKIP a, b UInt8)", "JSON(SKIP REGEXP 'a', SKIP b)",
+		"JSON(SKIP REGEXP 'b', SKIP REGEXP 'a')", "JSON(SKIP REGEXP \"a\")", "JSON(SKIP REGEXP a)", "JSON(a UInt8, max_dynamic_paths=8)",
+		"JSON(a. UInt8)", "JSON(.a UInt8)", "JSON(a..b UInt8)", "JSON(`` UInt8)", "JSON(\u00e9 UInt8)", "JSON(`\u00e9` UInt8)", "JSON(a  UInt8)",
+		"JSON(a UInt8,b UInt8)", "JSON(a Unknown)", "JSON(a)",
+		"Dynamic()", "Dynamic(max_types=32)", "Dynamic(max_types = 4)", "Dynamic(max_types=255)", "Dynamic(max_types=04)",
+		"Dynamic(max_types=4, max_types=5)", "Dynamic(4)", "dynamic",
+		"QBit", "QBit(Int8, 8)", "QBit(Float32,8)", "QBit(Float32, 0)", "QBit(Float32, 08)", "QBit(Float32)", "QBit(Float32, 8, 1)",
+		// Names and patterns of a JSON inside a Variant.
+		"Variant(JSON(a UInt8), UInt8)", "Variant(JSON(SKIP a), UInt8)", "Variant(JSON(SKIP REGEXP 'a'), UInt8)", "SharedVariant",
 	} {
 		if _, walked := NativeTypeLayout(name); walked {
 			t.Errorf("%q is walked", name)
@@ -385,6 +445,12 @@ var nativePrintedTypes = []string{
 	"SimpleAggregateFunction(sum, UInt64)", "SimpleAggregateFunction(anyLast, Nullable(String))",
 	"Variant(String, UInt64)", "Variant(Array(String), Date, UInt8)", "Array(Variant(Int8, UInt8))", "Map(String, Variant(Float64, String))",
 	"Variant(DateTime, DateTime64(3), Decimal(9, 2), FixedString(4), Tuple(String, UInt8))", "Tuple(a Variant(Int8, UInt8), b Enum8('x' = 1))",
+	"Dynamic", "Dynamic(max_types=0)", "Dynamic(max_types=254)", "Array(Dynamic)", "Map(String, Dynamic)",
+	"JSON", "JSON(max_dynamic_types=4)", "JSON(max_dynamic_paths=0)", "JSON(max_dynamic_types=4, max_dynamic_paths=8)",
+	"JSON(a UInt8, b String)", "JSON(`1` UInt8, A UInt8, _x UInt8, `a b` UInt8, `a.b` UInt8, `a.c` UInt8, a1 UInt8)",
+	"JSON(max_dynamic_types=3, max_dynamic_paths=10, `a.b` UInt32, z Array(String), SKIP `a.z`, SKIP c, SKIP REGEXP 'x, y')",
+	"JSON(SKIP REGEXP 'a\\\\.b', SKIP REGEXP 'b', SKIP REGEXP 'it\\'s')", "JSON(a Dynamic, b JSON, c Variant(String, UInt8))",
+	"JSON(skipped UInt8)", "JSON(SKIP UInt8, SKIP skipped)", "JSON(`skip` UInt8)", "Array(JSON(a UInt8))", "Tuple(a JSON, b Dynamic)", "QBit(BFloat16, 1)", "QBit(Float32, 16)", "QBit(Float64, 9)",
 }
 
 func TestNativeSkipper_PrintedSpellingsAreWalked(t *testing.T) {

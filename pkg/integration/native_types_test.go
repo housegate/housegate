@@ -34,7 +34,12 @@ const nativeTypesColumns = `
 	u UUID,
 	ip IPv6,
 	e Enum8('x' = 1, 'y' = 2),
-	v Variant(String, UInt64)`
+	v Variant(String, UInt64),
+	dy Dynamic,
+	dm Dynamic(max_types=2),
+	j JSON,
+	jt JSON(max_dynamic_paths=8, a.b UInt32, s LowCardinality(String), SKIP c, SKIP REGEXP '^tmp'),
+	jo JSON(max_dynamic_paths=1)`
 
 // TestProxyFramesNativeTypesBothWays inserts a compressed block of every such
 // type through the proxy with the Go driver and reads the rows back, on one
@@ -74,16 +79,30 @@ func TestProxyFramesNativeTypesBothWays(t *testing.T) {
 				var nullable *string
 				arrays := [][]uint8{}
 				variant := any(uint64(i))
+				dynamic := any(fmt.Sprintf("row %d", i))
+				// More types than the column's limit, NULLs among them.
+				many := []any{int64(i), "text", 1.5, true, []string{"a"}, nil, uint8(1)}[i%7]
+				// Nested objects, a path of two types, and empty objects.
+				object := map[string]any{"a": int64(i), "b": map[string]any{"c": []string{"z"}, "d": map[string]any{"e": 1.5}}, "m": int64(i)}
 				if i%3 == 0 {
 					text := strings.Repeat("n", i%50)
-					nullable, arrays, variant = &text, [][]uint8{{1, 2}, {}}, "text"
+					nullable, arrays, variant, dynamic = &text, [][]uint8{{1, 2}, {}}, "text", int64(i)
+					object = map[string]any{}
+				}
+				if i%5 == 0 {
+					dynamic = nil
+					object["m"] = "text"
 				}
 				err := batch.Append(
 					uint32(i), strings.Repeat("s", i%200), "abcd", nullable,
 					[]string{"a", fmt.Sprint(i)}, arrays, map[string]uint64{"k": uint64(i)},
 					[]any{"t", uint8(i % 7)}, fmt.Sprint("lc", i%5), nullable, []string{"x", "y"}[:i%3],
 					"1.25", time.Unix(int64(1700000000+i), 0).UTC(), "123e4567-e89b-12d3-a456-426614174000",
-					"2001:db8::1", "x", variant,
+					"2001:db8::1", "x", variant, dynamic, many,
+					object,
+					map[string]any{"a": map[string]any{"b": uint32(i)}, "s": "lc", "free": fmt.Sprint(i), "x": int64(i), "y": 1.5, "z": true, "c": "left out", "tmp1": int64(1)},
+					// More paths than the column keeps as dynamic paths.
+					map[string]any{"p": int64(i), "q": "text", "r": int64(2 * i)},
 				)
 				if err != nil {
 					t.Fatalf("append row %d: %v", i, err)
@@ -93,7 +112,10 @@ func TestProxyFramesNativeTypesBothWays(t *testing.T) {
 				t.Fatalf("send batch: %v", err)
 			}
 
-			result, err := conn.Query(ctx, "SELECT * FROM hg_native_types ORDER BY id")
+			// Every column but jo: the driver cannot read a JSON result whose
+			// rows have more paths than max_dynamic_paths, with or without a
+			// proxy in between.
+			result, err := conn.Query(ctx, "SELECT * EXCEPT (jo) FROM hg_native_types ORDER BY id")
 			if err != nil {
 				t.Fatalf("select: %v", err)
 			}
@@ -108,12 +130,38 @@ func TestProxyFramesNativeTypesBothWays(t *testing.T) {
 			if got != rows {
 				t.Fatalf("read %d rows, want %d", got, rows)
 			}
+			// The server read the values the driver sent.
+			var typedSum, dynamicNulls, objectSum, emptyObjects, textInM, overflowSum uint64
+			if err := conn.QueryRow(ctx, "SELECT sum(jt.a.b), countIf(dy IS NULL), toUInt64(sum(j.a::Int64)), countIf(toString(j) = '{}'), countIf(toString(j.m) = 'text'), toUInt64(sum(jo.p::Int64 + jo.r::Int64)) FROM hg_native_types").
+				Scan(&typedSum, &dynamicNulls, &objectSum, &emptyObjects, &textInM, &overflowSum); err != nil {
+				t.Fatalf("read back the dynamic columns: %v", err)
+			}
+			var wantSum, wantObjectSum, wantEmpty, wantText uint64
+			for i := 0; i < rows; i++ {
+				wantSum += uint64(i)
+				switch {
+				case i%3 == 0 && i%5 == 0:
+					wantText++
+				case i%3 == 0:
+					wantEmpty++
+				default:
+					wantObjectSum += uint64(i)
+					if i%5 == 0 {
+						wantText++
+					}
+				}
+			}
+			if typedSum != wantSum || dynamicNulls != rows/5 || objectSum != wantObjectSum || emptyObjects != wantEmpty || textInM != wantText || overflowSum != 3*wantSum {
+				t.Fatalf("the server read sum(jt.a.b)=%d nulls=%d sum(j.a)=%d empty=%d text=%d overflow=%d; want %d, %d, %d, %d, %d, %d",
+					typedSum, dynamicNulls, objectSum, emptyObjects, textInM, overflowSum, wantSum, rows/5, wantObjectSum, wantEmpty, wantText, 3*wantSum)
+			}
 
 			// Types only a server writes, on the same session.
 			for _, query := range []string{
 				"SELECT [(toUInt8(1), 'a')]::Nested(x UInt8, y String), (1.5, 2.5)::Point, [(1., 2.), (3., 4.)]::Ring, [[(1., 2.)]]::Polygon, [[[(1., 2.)]]]::MultiPolygon",
 				"SELECT NULL, [], [NULL], toIntervalDay(number), toDecimal32(1, 2), toDecimal64(1, 2), toDecimal256(1, 2) FROM numbers(3)",
-				"SELECT sumSimpleState(number), toLowCardinality(toString(number % 3)), CAST(number AS Variant(UInt64, String)) FROM numbers(1000) GROUP BY number",
+				"SELECT sumSimpleState(number), toLowCardinality(toString(number % 3)), CAST(number AS Variant(UInt64, String)), CAST(toString(number) AS Dynamic) FROM numbers(1000) GROUP BY number",
+				"SELECT multiIf(number % 4 = 0, number::Dynamic, number % 4 = 1, toString(number)::Dynamic, number % 4 = 2, [number]::Dynamic, NULL::Dynamic), CAST(concat('{\"k', toString(number % 50), '\": ', toString(number), '}') AS JSON) FROM numbers(2000)",
 				"SELECT emptyArrayString()::Array(LowCardinality(String)) FROM numbers(10)",
 			} {
 				rows, err := conn.Query(ctx, query)
@@ -139,14 +187,16 @@ func TestProxyFramesNativeTypesBothWays(t *testing.T) {
 	}
 }
 
-// TestCLI_NativeTypesRoundtrip does the same with the official client.
+// TestCLI_NativeTypesRoundtrip does the same with the official client, whose
+// layout of Dynamic and JSON values is its own.
 func TestCLI_NativeTypesRoundtrip(t *testing.T) {
 	bin := testenv.ClickHouseCLI(t)
 	proxy := testenv.StartServerProxy(t, chEnv.Addr)
 
 	out, err := testenv.RunCLICompressedMultiquery(t, bin, proxy.Addr, chEnv.Database,
-		"CREATE TEMPORARY TABLE hg_cli_types (id UInt32, a Array(String), m Map(String, UInt64), lc LowCardinality(Nullable(String)), t Tuple(a String, b Array(UInt8)), v Variant(String, UInt64));"+
-			" INSERT INTO hg_cli_types VALUES (1, ['a', 'b'], {'k': 1}, 'x', ('t', [1, 2]), 'text'), (2, [], {}, NULL, ('', []), 7);"+
+		"CREATE TEMPORARY TABLE hg_cli_types (id UInt32, a Array(String), m Map(String, UInt64), lc LowCardinality(Nullable(String)), t Tuple(a String, b Array(UInt8)), v Variant(String, UInt64), d Dynamic, j JSON, jt JSON(a UInt8, SKIP b));"+
+			` INSERT INTO hg_cli_types VALUES (1, ['a', 'b'], {'k': 1}, 'x', ('t', [1, 2]), 'text', [1, 2], '{"a": 1, "b": {"c": "x"}}', '{"a": 7, "z": [1, 2]}'), (2, [], {}, NULL, ('', []), 7, NULL, '{}', '{"a": 3}');`+
+			" SELECT throwIf(sum(jt.a) != 10 OR countIf(d IS NULL) != 1 OR sum(j.a::Int64) != 1) FROM hg_cli_types FORMAT Null;"+
 			" SELECT * FROM hg_cli_types ORDER BY id FORMAT Null;"+
 			" SELECT count() FROM hg_cli_types")
 	if err != nil {
@@ -174,6 +224,13 @@ var printedTypes = []string{
 	"SimpleAggregateFunction(sum, UInt64)", "SimpleAggregateFunction(anyLast, Nullable(String))",
 	"Variant(String, UInt64)", "Variant(Array(String), Date, UInt8)", "Array(Variant(Int8, UInt8))", "Map(String, Variant(Float64, String))",
 	"Variant(DateTime, DateTime64(3), Decimal(9, 2), FixedString(4), Tuple(String, UInt8))", "Tuple(a Variant(Int8, UInt8), b Enum8('x' = 1))",
+	"Dynamic", "Dynamic(max_types=0)", "Dynamic(max_types=254)", "Array(Dynamic)", "Map(String, Dynamic)",
+	"JSON", "JSON(max_dynamic_types=4)", "JSON(max_dynamic_paths=0)", "JSON(max_dynamic_types=4, max_dynamic_paths=8)",
+	"JSON(a UInt8, b String)", "JSON(`1` UInt8, A UInt8, _x UInt8, `a b` UInt8, `a.b` UInt8, `a.c` UInt8, a1 UInt8)",
+	"JSON(max_dynamic_types=3, max_dynamic_paths=10, `a.b` UInt32, z Array(String), SKIP `a.z`, SKIP c, SKIP REGEXP 'x, y')",
+	"JSON(SKIP REGEXP 'a\\\\.b', SKIP REGEXP 'b', SKIP REGEXP 'it\\'s')", "JSON(a Dynamic, b JSON, c Variant(String, UInt8))",
+	"JSON(skipped UInt8)", "JSON(SKIP UInt8, SKIP skipped)", "Array(JSON(a UInt8))", "Tuple(a JSON, b Dynamic)",
+	"QBit(BFloat16, 1)", "QBit(Float32, 16)", "QBit(Float64, 9)",
 }
 
 // describeType asks the server how it reads and prints a type name; ok is
@@ -181,7 +238,12 @@ var printedTypes = []string{
 func describeType(ctx context.Context, conn clickhouse.Conn, name string) (printed string, ok bool) {
 	structure := "c " + name
 	quoted := "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(structure) + "'"
-	rows, err := conn.Query(ctx, "DESCRIBE TABLE null("+quoted+")")
+	query := "DESCRIBE TABLE null(" + quoted + ")"
+	if strings.Contains(name, "QBit") {
+		// A setting that only servers with the type know.
+		query += " SETTINGS allow_experimental_qbit_type = 1"
+	}
+	rows, err := conn.Query(ctx, query)
 	if err != nil {
 		return "", false
 	}
@@ -216,6 +278,8 @@ func TestProxyWalksTypeNamesAsTheServerReadsThem(t *testing.T) {
 		"allow_suspicious_low_cardinality_types": 1,
 		"allow_suspicious_fixed_string_types":    1,
 		"allow_experimental_variant_type":        1,
+		"allow_experimental_dynamic_type":        1,
+		"allow_experimental_json_type":           1,
 		"allow_suspicious_variant_types":         1,
 		"flatten_nested":                         0,
 		"print_pretty_type_names":                0,
@@ -225,7 +289,12 @@ func TestProxyWalksTypeNamesAsTheServerReadsThem(t *testing.T) {
 		if _, walked := chproto.NativeTypeLayout(name); !walked {
 			t.Errorf("%q is not walked", name)
 		}
-		if printed, ok := describeType(ctx, conn, name); !ok || printed != name {
+		printed, ok := describeType(ctx, conn, name)
+		if !ok && strings.Contains(name, "QBit") {
+			t.Logf("%q: this server has no QBit", name)
+			continue
+		}
+		if !ok || printed != name {
 			t.Errorf("%q: the server prints %q (accepted: %v)", name, printed, ok)
 		}
 	}
@@ -270,4 +339,61 @@ func TestProxyWalksTypeNamesAsTheServerReadsThem(t *testing.T) {
 		}
 	}
 	t.Logf("%d names one edit away from a printed name are walked; the server reads each in the same layout or refuses it", checked)
+}
+
+// TestProxyFramesQBitBothWays inserts and reads a QBit column on one session,
+// on a server that has the type.
+func TestProxyFramesQBitBothWays(t *testing.T) {
+	proxy := testenv.StartServerProxy(t, chEnv.Addr)
+	conn, err := clickhouse.Open(&clickhouse.Options{
+		Addr:         []string{proxy.Addr},
+		Auth:         clickhouse.Auth{Database: chEnv.Database, Username: chEnv.User, Password: chEnv.Password},
+		Protocol:     clickhouse.Native,
+		MaxOpenConns: 1,
+		Compression:  &clickhouse.Compression{Method: clickhouse.CompressionLZ4},
+	})
+	if err != nil {
+		t.Fatalf("clickhouse.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	if err := conn.Exec(ctx, "CREATE TEMPORARY TABLE hg_qbit (id UInt32, q QBit(Float32, 16), w QBit(Float64, 9)) SETTINGS allow_experimental_qbit_type = 1"); err != nil {
+		t.Skipf("this server has no QBit: %v", err)
+	}
+	const rows = 300
+	batch, err := conn.PrepareBatch(ctx, "INSERT INTO hg_qbit")
+	if err != nil {
+		t.Fatalf("prepare batch: %v", err)
+	}
+	for i := 0; i < rows; i++ {
+		narrow, wide := make([]float32, 16), make([]float64, 9)
+		narrow[i%16], wide[i%9] = float32(i), float64(i)
+		if err := batch.Append(uint32(i), narrow, wide); err != nil {
+			t.Fatalf("append row %d: %v", i, err)
+		}
+	}
+	if err := batch.Send(); err != nil {
+		t.Fatalf("send batch: %v", err)
+	}
+	result, err := conn.Query(ctx, "SELECT * FROM hg_qbit ORDER BY id")
+	if err != nil {
+		t.Fatalf("select: %v", err)
+	}
+	got := 0
+	for result.Next() {
+		got++
+	}
+	if err := result.Err(); err != nil {
+		t.Fatalf("read rows: %v", err)
+	}
+	_ = result.Close()
+	var count uint64
+	if err := conn.QueryRow(ctx, "SELECT count() FROM hg_qbit").Scan(&count); err != nil {
+		t.Fatalf("the session did not survive: %v", err)
+	}
+	if got != rows || count != rows {
+		t.Fatalf("read %d rows, counted %d, want %d", got, count, rows)
+	}
 }

@@ -44,9 +44,8 @@ const (
 	maxCompressedFrameDataBytes = 128 << 20
 
 	// defaultMaxPacketDecompressedBytes caps what the compression frames of
-	// one packet may declare together, and what the columns of one
-	// uncompressed block may declare, when the read has no tighter limit of
-	// its own. It applies in both directions. ClickHouse cuts query results
+	// one packet may declare together, and the bytes of one uncompressed
+	// block, when the read has no tighter limit of its own. It applies in both directions. ClickHouse cuts query results
 	// into blocks of max_block_size rows (65409) and reads of wide rows into
 	// blocks of about preferred_block_size_bytes (1 MB), and clients send
 	// INSERT blocks of about a million rows, so a legitimate block stays far

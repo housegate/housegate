@@ -627,3 +627,28 @@ func TestReadPacket_EmptyCompressedFrameIsRefused(t *testing.T) {
 		t.Fatalf("InspectClientDataPacket: err = %v, want ErrMalformed", err)
 	}
 }
+
+// On a read without a wire limit, the capture of an uncompressed block is
+// bounded from where the block begins, whatever part of the block the bytes
+// belong to.
+func TestReadPacket_UncompressedBlockCaptureIsBoundedWithoutAWireLimit(t *testing.T) {
+	for name, dir := range bothDirections {
+		c := boundsCodec(dir, append(dataPrefix(dir), 0, 0, 0), proto.CompressionDisabled)
+		if _, err := c.ReadPacket(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !c.cap.limited || c.cap.limit != len(dataPrefix(dir))+defaultMaxPacketDecompressedBytes {
+			t.Fatalf("%s: capture limit = %d (set: %v), want the block's start plus the default", name, c.cap.limit, c.cap.limited)
+		}
+		// The limit belongs to that packet: the next one starts without it.
+		c.cap.reset()
+		if c.cap.limited {
+			t.Fatalf("%s: the capture limit outlived its packet", name)
+		}
+	}
+	// A wire limit of the read is kept.
+	c := boundsCodec(DirFromClient, append(dataPrefix(DirFromClient), 0, 0, 0), proto.CompressionDisabled)
+	if _, err := c.ReadPacketWithDataLimit(64); err != nil || c.cap.limit != 64 {
+		t.Fatalf("under a wire limit: err = %v, capture limit = %d, want 64", err, c.cap.limit)
+	}
+}
