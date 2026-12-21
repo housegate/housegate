@@ -1816,6 +1816,8 @@ func insertSourceKeyword(sql string) (string, bool) {
 	if !ok || tok.kind != sqlTokenWord || tok.text != "INSERT" {
 		return "", false
 	}
+	// The name of the table is no keyword, whatever it is called.
+	pos = skipInsertTarget(sql, pos)
 
 	depth := 0
 	for {
@@ -1848,9 +1850,11 @@ func insertSourceKeyword(sql string) (string, bool) {
 				return tok.text, true
 			case "VALUES":
 				// The same for VALUES: with rows after it they are in the
-				// text, with nothing after it they come as ClientData.
-				rest := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(sql[pos:]), ";"))
-				if rest != "" {
+				// text, with nothing after it they come as ClientData. A
+				// client that streams its rows cuts the text where they
+				// begin, so blanks and comments before them are still
+				// there, and are nothing.
+				if !nothingFollows(sql[pos:]) {
 					return "VALUES_INLINE", true
 				}
 				return tok.text, true
@@ -1859,6 +1863,100 @@ func insertSourceKeyword(sql string) (string, bool) {
 			}
 		}
 	}
+}
+
+// skipInsertTarget returns the offset after the target of an INSERT, given
+// the offset after the word INSERT: "INTO", an optional "TABLE", and a name
+// of one or two parts, each a word or a quoted name; or "INTO FUNCTION" and
+// the function's name, whose arguments follow in parentheses. It returns pos
+// unchanged when the text does not begin that way.
+func skipInsertTarget(sql string, pos int) int {
+	// part consumes one word or quoted name and returns the word in upper
+	// case, "" for a quoted name.
+	part := func() (string, bool) {
+		pos = skipSQLSpaceAndComments(sql, pos)
+		switch {
+		case pos >= len(sql):
+			return "", false
+		case sql[pos] == '`' || sql[pos] == '"':
+			pos = skipSQLQuoted(sql, pos)
+			return "", true
+		case !isSQLIdentStart(sql[pos]):
+			return "", false
+		}
+		start := pos
+		for pos < len(sql) && isSQLIdentPart(sql[pos]) {
+			pos++
+		}
+		return strings.ToUpper(sql[start:pos]), true
+	}
+	start := pos
+	if word, ok := part(); !ok || word != "INTO" {
+		return start
+	}
+	word, ok := part()
+	if !ok {
+		return start
+	}
+	if word == "FUNCTION" || word == "TABLE" {
+		if _, ok := part(); !ok {
+			return start
+		}
+		if word == "FUNCTION" {
+			return pos
+		}
+	}
+	for {
+		dot := skipSQLSpaceAndComments(sql, pos)
+		if dot >= len(sql) || sql[dot] != '.' {
+			return pos
+		}
+		pos = dot + 1
+		if _, ok := part(); !ok {
+			return start
+		}
+	}
+}
+
+// nothingFollows reports whether rest holds only what ClickHouse's lexer
+// skips, ASCII whitespace and comments ("--", "//", "# " and "#!" to the end
+// of the line, "/* */" with its nesting, each one closed), and semicolons,
+// which end the statement. Anything else, an open block comment included, is
+// something.
+func nothingFollows(rest string) bool {
+	for pos := 0; pos < len(rest); {
+		switch c := rest[pos]; {
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' || c == ';':
+			pos++
+		case strings.HasPrefix(rest[pos:], "--"), strings.HasPrefix(rest[pos:], "//"),
+			strings.HasPrefix(rest[pos:], "# "), strings.HasPrefix(rest[pos:], "#!"):
+			// A line comment ends at a line feed, or with the text.
+			end := strings.IndexByte(rest[pos:], '\n')
+			if end < 0 {
+				return true
+			}
+			pos += end + 1
+		case strings.HasPrefix(rest[pos:], "/*"):
+			depth := 1
+			for pos += 2; depth > 0; {
+				switch {
+				case pos+1 >= len(rest):
+					return false
+				case rest[pos] == '/' && rest[pos+1] == '*':
+					depth++
+					pos += 2
+				case rest[pos] == '*' && rest[pos+1] == '/':
+					depth--
+					pos += 2
+				default:
+					pos++
+				}
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 type sqlTokenKind int

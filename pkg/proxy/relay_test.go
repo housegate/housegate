@@ -2762,9 +2762,40 @@ func TestRelay_ClientToUpstream_ValuesInsertWithStreamedRows(t *testing.T) {
 		forwarded int
 		refused   bool
 	}{
-		"rows streamed after VALUES":             {"INSERT INTO t VALUES ", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
-		"VALUES at the end of the text":          {"INSERT INTO t (v) VALUES", [][]byte{emptyBlock, rowsBlock, rowsBlock, emptyBlock}, 2, false},
-		"VALUES and a semicolon":                 {"INSERT INTO t VALUES ;", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
+		"rows streamed after VALUES":    {"INSERT INTO t VALUES ", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
+		"VALUES at the end of the text": {"INSERT INTO t (v) VALUES", [][]byte{emptyBlock, rowsBlock, rowsBlock, emptyBlock}, 2, false},
+		"VALUES and a semicolon":        {"INSERT INTO t VALUES ;", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
+		// The older client cuts the text where the rows begin, after any
+		// comment and blank line that stands before them.
+		"a block comment before the rows":       {"INSERT INTO t VALUES /* c */ ", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
+		"a line comment before the rows":        {"INSERT INTO t VALUES -- c\n", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
+		"a hash comment before the rows":        {"INSERT INTO t VALUES # c\n", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
+		"a slash comment before the rows":       {"INSERT INTO t VALUES // c\n", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
+		"blank lines before the rows":           {"INSERT INTO t VALUES\n\n", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
+		"a comment, then a block after the end": {"INSERT INTO t VALUES /* c */ ", [][]byte{emptyBlock, rowsBlock, emptyBlock, rowsBlock}, 1, true},
+		"a comment and no more text":            {"INSERT INTO t VALUES -- rows follow", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
+		"a block comment and no more text":      {"INSERT INTO t VALUES /* rows */", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
+		"a semicolon and a comment":             {"INSERT INTO t VALUES; -- done", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
+		"two semicolons":                        {"INSERT INTO t VALUES;;", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
+		"two semicolons, a block after the end": {"INSERT INTO t VALUES;;", [][]byte{emptyBlock, rowsBlock, emptyBlock, rowsBlock}, 1, true},
+		// A table called like the keyword.
+		"a table named values":                   {"INSERT INTO values VALUES", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
+		"a table named values, cut at the rows":  {"INSERT INTO db.values VALUES ", [][]byte{emptyBlock, rowsBlock, rowsBlock, emptyBlock}, 2, false},
+		"a quoted table named values":            {"INSERT INTO `values` VALUES", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
+		"TABLE and a table named values":         {"INSERT INTO TABLE values VALUES", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
+		"values among the columns":               {"INSERT INTO values (values) VALUES", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
+		"a table function named values":          {"INSERT INTO FUNCTION values('x UInt8') VALUES", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
+		"a table named values, a block too many": {"INSERT INTO values VALUES", [][]byte{emptyBlock, rowsBlock, emptyBlock, rowsBlock}, 1, true},
+		"a table named values, rows in the text": {"INSERT INTO values VALUES (1)", [][]byte{emptyBlock}, 0, false},
+		"values table, rows in text, a block":    {"INSERT INTO values VALUES (1)", [][]byte{emptyBlock, rowsBlock}, 0, true},
+		"a table named values, a SELECT source":  {"INSERT INTO values SELECT 1", [][]byte{emptyBlock, rowsBlock}, 0, true},
+		// A setting after VALUES: the relay cannot tell what the session
+		// makes of it, and takes no rows after it.
+		"a setting after VALUES, then a block": {"INSERT INTO t VALUES SETTINGS max_threads=1", [][]byte{emptyBlock, rowsBlock}, 0, true},
+		// The newer client sends the same statements whole, and one block.
+		"a comment and rows in the text":         {"INSERT INTO t VALUES /* c */ (1)", [][]byte{emptyBlock}, 0, false},
+		"a comment and rows, then a block":       {"INSERT INTO t VALUES -- c\n(1)", [][]byte{emptyBlock, rowsBlock}, 0, true},
+		"an open comment, then a block":          {"INSERT INTO t VALUES /* c", [][]byte{emptyBlock, rowsBlock}, 0, true},
 		"no rows at all":                         {"INSERT INTO t VALUES", [][]byte{emptyBlock, emptyBlock}, 0, false},
 		"a block after the end of the input":     {"INSERT INTO t VALUES", [][]byte{emptyBlock, rowsBlock, emptyBlock, rowsBlock}, 1, true},
 		"rows in the text, then a block":         {"INSERT INTO t VALUES (1)", [][]byte{emptyBlock, rowsBlock}, 0, true},
