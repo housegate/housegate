@@ -2723,3 +2723,105 @@ func TestRelay_ClientToUpstream_DataPacketItCannotFrameIsNotForwarded(t *testing
 		})
 	}
 }
+
+// A client older than 26.3 cuts an INSERT ... VALUES at its rows: the query
+// text ends after VALUES and the rows follow as Data blocks, between the
+// empty block that ends the external tables and the empty block that ends
+// the input. The query owns those blocks until the second empty one, and
+// not a block longer.
+func TestRelay_ClientToUpstream_ValuesInsertWithStreamedRows(t *testing.T) {
+	const rev = 54460
+	rowsBlock := func() []byte {
+		var b proto.Buffer
+		b.PutUVarInt(uint64(proto.ClientCodeData))
+		b.PutString("")
+		(proto.BlockInfo{BucketNum: -1}).Encode(&b)
+		b.PutUVarInt(1)
+		b.PutUVarInt(2)
+		b.PutString("v")
+		b.PutString("UInt64")
+		b.PutBool(false)
+		b.Buf = append(b.Buf, bytes.Repeat([]byte{0xAB}, 16)...)
+		return b.Buf
+	}()
+	emptyBlock := func() []byte {
+		var b proto.Buffer
+		b.PutUVarInt(uint64(proto.ClientCodeData))
+		b.PutString("")
+		(proto.BlockInfo{BucketNum: -1}).Encode(&b)
+		b.PutUVarInt(0)
+		b.PutUVarInt(0)
+		return b.Buf
+	}()
+
+	for name, tc := range map[string]struct {
+		sql     string
+		packets [][]byte
+		// forwarded is how often the rows reach the upstream; refused whether
+		// the relay ends the session over a block that no query owns.
+		forwarded int
+		refused   bool
+	}{
+		"rows streamed after VALUES":             {"INSERT INTO t VALUES ", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
+		"VALUES at the end of the text":          {"INSERT INTO t (v) VALUES", [][]byte{emptyBlock, rowsBlock, rowsBlock, emptyBlock}, 2, false},
+		"VALUES and a semicolon":                 {"INSERT INTO t VALUES ;", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
+		"no rows at all":                         {"INSERT INTO t VALUES", [][]byte{emptyBlock, emptyBlock}, 0, false},
+		"a block after the end of the input":     {"INSERT INTO t VALUES", [][]byte{emptyBlock, rowsBlock, emptyBlock, rowsBlock}, 1, true},
+		"rows in the text, then a block":         {"INSERT INTO t VALUES (1)", [][]byte{emptyBlock, rowsBlock}, 0, true},
+		"rows in the text and nothing more":      {"INSERT INTO t VALUES (1)", [][]byte{emptyBlock}, 0, false},
+		"a SELECT source, then a block":          {"INSERT INTO t SELECT 1", [][]byte{emptyBlock, rowsBlock}, 0, true},
+		"VALUES as a name, then a block":         {"SELECT 1 AS VALUES", [][]byte{emptyBlock, rowsBlock}, 0, true},
+		"VALUES in a column list, SELECT source": {"INSERT INTO t (`VALUES`) SELECT 1", [][]byte{emptyBlock, rowsBlock}, 0, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clientProxy, proxyClient := net.Pipe()
+			upstreamProxy, proxyUpstream := net.Pipe()
+			defer clientProxy.Close()
+			defer upstreamProxy.Close()
+
+			upstreamBytes := make(chan []byte, 1)
+			go func() {
+				got, _ := io.ReadAll(upstreamProxy)
+				upstreamBytes <- got
+			}()
+			go func() {
+				var qb proto.Buffer
+				(&proto.Query{
+					ID: "query-a", Body: tc.sql,
+					Info: proto.ClientInfo{
+						ProtocolVersion: rev, Major: 25, Minor: 8,
+						Interface: proto.InterfaceTCP,
+						Query:     proto.ClientQueryInitial,
+					},
+				}).EncodeAware(&qb, rev)
+				_, _ = clientProxy.Write(qb.Buf)
+				for _, packet := range tc.packets {
+					if _, err := clientProxy.Write(packet); err != nil {
+						break
+					}
+				}
+				_ = clientProxy.Close()
+			}()
+
+			sess := chsession.New(1, proxyClient)
+			sess.Client().SetRevision(rev)
+			up := chproto.NewCodec(proxyUpstream, chproto.DirToUpstream)
+			up.SetRevision(rev)
+			if err := sess.BindUpstream(context.Background(), up); err != nil {
+				t.Fatalf("BindUpstream: %v", err)
+			}
+			r := NewRelay(sess, plugin.NoopHooks{}, nil, nil)
+			err := r.clientToUpstream(context.Background())
+			_ = proxyUpstream.Close()
+			_ = proxyClient.Close()
+			got := <-upstreamBytes
+
+			if refused := err != nil && !errors.Is(err, io.EOF); refused != tc.refused {
+				t.Fatalf("clientToUpstream: %v; refused = %v, want %v", err, refused, tc.refused)
+			}
+			if n := bytes.Count(got, rowsBlock); n != tc.forwarded {
+				t.Fatalf("the rows reached the upstream %d times, want %d", n, tc.forwarded)
+			}
+		})
+	}
+}

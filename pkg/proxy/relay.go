@@ -1787,6 +1787,14 @@ func (r *Relay) markSignedQueryWriteBegun(queryID string) (done func()) {
 	return func() { r.signedQueryWriteID.CompareAndSwap(id, nil) }
 }
 
+// queryMayStreamClientData reports whether the client of an INSERT sends its
+// rows as Data blocks after the query: the first empty block that follows the
+// Query then only ends the external tables, and the input ends at the second.
+// It does when the query text names no source that the server reads from the
+// text itself: no SELECT, and no rows after VALUES or after a format name.
+// A client older than 26.3 cuts the text at its rows, so its INSERT ... VALUES
+// arrives as "INSERT INTO t VALUES" followed by the rows as blocks; a newer
+// one sends the rows in the text and no block.
 func queryMayStreamClientData(qctx *plugin.QueryContext) bool {
 	if qctx == nil || qctx.Query == nil {
 		return false
@@ -1796,7 +1804,7 @@ func queryMayStreamClientData(qctx *plugin.QueryContext) bool {
 		return false
 	}
 	switch source {
-	case "VALUES", "SELECT", "WITH", "FORMAT_INLINE":
+	case "VALUES_INLINE", "SELECT", "WITH", "FORMAT_INLINE":
 		return false
 	default:
 		return true
@@ -1838,7 +1846,15 @@ func insertSourceKeyword(sql string) (string, bool) {
 					}
 				}
 				return tok.text, true
-			case "VALUES", "SELECT", "WITH":
+			case "VALUES":
+				// The same for VALUES: with rows after it they are in the
+				// text, with nothing after it they come as ClientData.
+				rest := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(sql[pos:]), ";"))
+				if rest != "" {
+					return "VALUES_INLINE", true
+				}
+				return tok.text, true
+			case "SELECT", "WITH":
 				return tok.text, true
 			}
 		}
