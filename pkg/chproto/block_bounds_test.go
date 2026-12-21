@@ -322,8 +322,11 @@ func TestReadPacket_BlockDeclaringMoreThanThePacketCanHoldIsRefused(t *testing.T
 					if limit := uint64(1 << 20); grew > limit {
 						t.Errorf("a %d-byte packet allocated %d bytes, want at most %d", len(raw), grew, limit)
 					}
-					if !errors.Is(err, ErrPacketTooLarge) {
-						t.Fatalf("err = %v, want ErrPacketTooLarge", err)
+					// The packet is refused where a column declares more than
+					// its budget has left, or where its bytes end; either
+					// way before anything is sized from the declaration.
+					if err == nil {
+						t.Fatal("a packet that ends before its rows was accepted")
 					}
 				})
 			}
@@ -370,53 +373,8 @@ func TestReadPacket_BlockDeclaringMoreColumnsThanThePacketCanHoldIsRefused(t *te
 	}
 }
 
-// nativeMinRowBytes must never exceed what a row really takes on the wire, or
-// a legitimate block would be refused.
-func TestNativeMinRowBytes(t *testing.T) {
-	for typeName, want := range map[string]uint64{
-		"UInt8":                            1,
-		"Bool":                             1,
-		"Int16":                            2,
-		"Date":                             2,
-		"DateTime":                         4,
-		"DateTime('UTC')":                  4,
-		"DateTime64(9, 'Asia/Tokyo')":      8,
-		"Float64":                          8,
-		"UUID":                             16,
-		"IPv6":                             16,
-		"Int256":                           32,
-		"Decimal(76, 10)":                  4, // the narrowest Decimal
-		"Decimal256(10)":                   32,
-		"Enum8('a, b' = 1, 'c)' = 2)":      1,
-		"Enum16('a' = 1)":                  2,
-		"FixedString(7)":                   7,
-		"FixedString(x)":                   1,
-		"String":                           1,
-		"Nullable(String)":                 2,
-		"Nullable(FixedString(20))":        21,
-		"LowCardinality(Nullable(String))": 1,
-		"Array(UInt256)":                   8,
-		"Map(String, UInt64)":              8,
-		"Tuple()":                          0,
-		"Tuple(UInt8, UInt8)":              2,
-		"Tuple(a UInt64, b Tuple(c Int32, d Array(String)))": 20,
-		"Tuple(`x, y` UInt32, `z(` Enum8('q,(' = 1))":        5,
-		"Tuple(UInt64":                         1,
-		"AggregateFunction(sum, UInt64)":       1,
-		"SimpleAggregateFunction(sum, UInt64)": 1,
-		"Nothing":                              1,
-		"JSON":                                 1,
-		"":                                     1,
-	} {
-		if got := nativeMinRowBytes(typeName); got != want {
-			t.Errorf("nativeMinRowBytes(%q) = %d, want %d", typeName, got, want)
-		}
-	}
-}
-
-// The minimum is a lower bound for every type the block decoder reads: a
-// block of each, encoded by ClickHouse's own layout, is still accepted when
-// the wire limit leaves no byte to spare.
+// A block of each of these types, in ClickHouse's own layout, is accepted
+// when the wire limit leaves no byte to spare.
 func TestReadPacketWithDataLimit_ExactlyFittingBlocksOfManyTypesPass(t *testing.T) {
 	const rows = 3
 	u64 := func(n int) []byte { return make([]byte, 8*n) }
@@ -451,16 +409,140 @@ func TestReadPacketWithDataLimit_ExactlyFittingBlocksOfManyTypesPass(t *testing.
 	}
 }
 
-// A length declared inside a column's values can make the column decoder
-// panic instead of failing; the panic ends the packet, not the process.
-func TestReadPacket_ColumnDecoderPanicIsAnError(t *testing.T) {
+// An array offset that no packet could back is refused, not handed to a
+// decoder as a number of elements.
+func TestReadPacket_ArrayOffsetOutOfRangeIsRefused(t *testing.T) {
 	for name, dir := range bothDirections {
 		t.Run(name, func(t *testing.T) {
 			raw := append(dataPrefix(dir), blockHeader(1, 1, "Array(UInt64)")...)
 			raw = binary.LittleEndian.AppendUint64(raw, 1<<62) // the one row's end offset
 			_, err := boundsCodec(dir, raw, proto.CompressionDisabled).ReadPacket()
-			if !errors.Is(err, ErrMalformed) {
-				t.Fatalf("err = %v, want ErrMalformed", err)
+			if !errors.Is(err, ErrPacketTooLarge) {
+				t.Fatalf("err = %v, want ErrPacketTooLarge", err)
+			}
+		})
+	}
+	// Offsets are running totals and never go down.
+	raw := cat(dataPrefix(DirFromClient), blockHeader(1, 2, "Array(UInt8)"), le64(2), le64(1), []byte{1, 2})
+	if _, err := boundsCodec(DirFromClient, raw, proto.CompressionDisabled).ReadPacket(); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("decreasing offsets: err = %v, want ErrMalformed", err)
+	}
+}
+
+func le64(v uint64) []byte { return binary.LittleEndian.AppendUint64(nil, v) }
+
+func uvarint(v uint64) []byte { return binary.AppendUvarint(nil, v) }
+
+func cat(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
+
+// A length, an offset or a count declared inside a column's values, or in
+// the state a column writes before them, is not turned into memory: the
+// values are walked and dropped, never materialised.
+func TestReadPacket_LengthsDeclaredInsideAColumnAllocateNothing(t *testing.T) {
+	const lowCardinalityKeysU8 = 1 << 9 // additional keys, UInt8 indexes
+	for _, tc := range []struct {
+		name, typeName string
+		rows           int
+		tail           []byte
+	}{
+		{"string length", "String", 1, uvarint(2 << 30)},
+		{"array offset", "Array(UInt256)", 1, le64(1 << 26)},
+		{"array of arrays", "Array(Array(UInt256))", 1, cat(le64(1), le64(1<<26))},
+		{"map offset", "Map(UInt64, UInt256)", 1, le64(1 << 26)},
+		{"nested offset", "Nested(a UInt256, b String)", 1, le64(1 << 26)},
+		{"ring offset", "Ring", 1, le64(1 << 27)},
+		{"low cardinality dictionary", "LowCardinality(UInt256)", 1, cat(le64(1), le64(lowCardinalityKeysU8), le64(1<<26))},
+		{"low cardinality negative dictionary", "LowCardinality(UInt256)", 1, cat(le64(1), le64(lowCardinalityKeysU8), le64(1<<63))},
+		{"low cardinality keys", "LowCardinality(String)", 1, cat(le64(1), le64(lowCardinalityKeysU8|3), le64(0), le64(1<<28))},
+		{"dynamic type count", "Dynamic", 1, cat(le64(3), uvarint(1<<24))},
+		{"deprecated dynamic type count", "Dynamic", 1, cat(le64(1), uvarint(32), uvarint(1<<24))},
+		{"json path count", "JSON", 1, cat(le64(3), uvarint(1<<24))},
+		{"deprecated json path count", "JSON", 1, cat(le64(0), uvarint(1024), uvarint(1<<24))},
+		{"variant of wide values", "Variant(String, UInt256)", 50_000_000, le64(0)},
+	} {
+		header := append(blockHeader(1, tc.rows, tc.typeName), tc.tail...)
+		for dirName, dir := range bothDirections {
+			for _, compressed := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/compressed=%v", tc.name, dirName, compressed), func(t *testing.T) {
+					raw, compression := append(dataPrefix(dir), header...), proto.CompressionDisabled
+					if compressed {
+						raw, compression = append(dataPrefix(dir), buildCompressedFrame(t, header, chcompress.LZ4)...), proto.CompressionEnabled
+					}
+					if len(raw) > 128 {
+						t.Fatalf("packet is %d bytes; expected a tiny one", len(raw))
+					}
+					var err error
+					grew := allocatedBy(func() {
+						_, err = boundsCodec(dir, raw, compression).ReadPacket()
+					})
+					if limit := uint64(1 << 20); grew > limit {
+						t.Errorf("a %d-byte packet allocated %d bytes, want at most %d", len(raw), grew, limit)
+					}
+					if err == nil {
+						t.Fatal("a packet that ends inside a declared length was accepted")
+					}
+				})
+			}
+		}
+	}
+}
+
+// A block header that declares many rows of a type costs no memory either,
+// whatever the type holds per row once decoded.
+func TestReadPacket_RowsOfWideTypesAllocateNothing(t *testing.T) {
+	for _, tc := range []struct {
+		typeName string
+		rows     int
+	}{
+		{"QBit(Float32, 1024)", 500_000},
+		{"SimpleAggregateFunction(any, FixedString(100))", 20_000_000},
+		{"Decimal(76, 10)", 100_000_000},
+		{"Point", 100_000_000},
+		{"Time64(3)", 100_000_000},
+		{"Time", 100_000_000},
+		{"IntervalDay", 100_000_000},
+		{"BFloat16", 100_000_000},
+		{"String", 100_000_000},
+		{"Nullable(String)", 100_000_000},
+		{"Array(String)", 100_000_000},
+		{"Tuple(a String, b Point)", 50_000_000},
+	} {
+		header := blockHeader(1, tc.rows, tc.typeName)
+		for dirName, dir := range bothDirections {
+			t.Run(tc.typeName+"/"+dirName, func(t *testing.T) {
+				raw := append(dataPrefix(dir), header...)
+				var err error
+				grew := allocatedBy(func() {
+					_, err = boundsCodec(dir, raw, proto.CompressionDisabled).ReadPacket()
+				})
+				if limit := uint64(1 << 20); grew > limit {
+					t.Errorf("a %d-byte packet allocated %d bytes, want at most %d", len(raw), grew, limit)
+				}
+				if err == nil {
+					t.Fatal("a packet that ends before its rows was accepted")
+				}
+			})
+		}
+	}
+}
+
+// A JSON column whose rows are all empty objects takes no byte per row, so a
+// block of them fits a limit that leaves nothing to spare.
+func TestReadPacketWithDataLimit_RowsThatTakeNoBytesPass(t *testing.T) {
+	for typeName, tail := range map[string][]byte{
+		"JSON":                       cat(le64(3), uvarint(0)),
+		"Tuple(a JSON, b JSON)":      cat(le64(3), uvarint(0), le64(3), uvarint(0)),
+		"Array(JSON)":                cat(le64(3), uvarint(0), bytes.Repeat(le64(0), 100)),
+		"JSON(max_dynamic_paths=16)": cat(le64(3), uvarint(0)),
+	} {
+		t.Run(typeName, func(t *testing.T) {
+			raw := cat(dataPrefix(DirFromClient), blockHeader(1, 100, typeName), tail)
+			pkt, err := boundsCodec(DirFromClient, raw, proto.CompressionDisabled).ReadPacketWithDataLimit(uint64(len(raw)))
+			if err != nil {
+				t.Fatalf("ReadPacketWithDataLimit: %v", err)
+			}
+			if !bytes.Equal(pkt.Raw, raw) {
+				t.Fatal("Raw differs from the wire bytes")
 			}
 		})
 	}

@@ -11,7 +11,7 @@
 | Client/server hello behavior | `hello.go`, `codec.go` | ServerHello raw bytes are preserved and rewritten to Housegate's revision and chunked capabilities. |
 | Addendum and chunked transport | `addendum.go`, `features.go` | Client and upstream legs negotiate independently; codecs enable chunked reads/writes only after the addendum. |
 | Query encode/decode | `query.go`, `codec.go` | Client query packets and per-query compression state. |
-| Native data boundaries | `compress.go`, `codec.go` | ClientData empty detection plus compressed/uncompressed Data and TableColumns walking. |
+| Native data boundaries | `compress.go`, `native_skip.go`, `codec.go` | ClientData empty detection plus compressed/uncompressed Data and TableColumns walking; `native_skip.go` walks column values without keeping them. |
 
 ## CONVENTIONS
 - One `Codec` owns one `proto.Reader` for one connection. Do not replace `Codec.r` or create a fresh `proto.Reader` over `c.br` mid-connection.
@@ -38,4 +38,4 @@ bazel test //pkg/proxy:proxy_test --test_filter='Test.*Addendum|Test.*Chunked|Te
 - `ReadRaw` is a terminal fallback API, not a general relay primitive; changing it requires legacy opaque-result and connection-reuse verification.
 - The proxy caps negotiated protocol revision at `54470`; raise it only after every newly enabled packet field and layout is modeled and tested.
 - Compression-aware data walking is scoped; many higher-level paths intentionally skip compressed blocks.
-- Framing a Data packet is bounded in both directions (`limits.go`): compression frames go through the bounded `clientFrameReader`, never ch-go's `compress.Reader`; the frames of one packet may declare `defaultMaxPacketDecompressedBytes` (1 GiB) together unless the read sets its own limit; and `discardBlockResult` refuses a block whose header declares more rows than the bytes left for it can hold (`nativeMinRowBytes`, a lower bound per type: keep it a lower bound, or legitimate blocks are refused).
+- Framing a Data packet is bounded in both directions. Compression frames go through the bounded `clientFrameReader`, never ch-go's `compress.Reader`; a frame declares at most 128 MiB, and the frames of one packet declare `defaultMaxPacketDecompressedBytes` (1 GiB) together unless the read sets its own limit (`limits.go`). A block's values are walked and dropped by `nativeSkipper` (`native_skip.go`), which charges every length, offset and count to a byte budget and allocates for none: do not put a column decoder back on this path. A new type or serialization version needs its layout there and a round-trip case in `native_skip_test.go` (encode with clickhouse-go, land on the block's last byte); until then it is `ErrUnsupportedResultType`, never a guess.

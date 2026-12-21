@@ -12,6 +12,7 @@ go_library(
         "features.go",
         "hello.go",
         "limits.go",
+        "native_skip.go",
         "packet.go",
         "query.go",
         "server_data.go",
@@ -21,7 +22,6 @@ go_library(
     deps = [
         "@com_github_clickhouse_ch_go//compress",
         "@com_github_clickhouse_ch_go//proto",
-        "@com_github_clickhouse_clickhouse_go_v2//lib/column",
         "@com_github_go_faster_city//:city",
         "@com_github_klauspost_compress//zstd",
         "@com_github_pierrec_lz4_v4//:lz4",
@@ -40,6 +40,7 @@ go_test(
         "compress_test.go",
         "features_test.go",
         "limits_test.go",
+        "native_skip_test.go",
         "query_codec_test.go",
         "sample_block_test.go",
         "server_data_test.go",
@@ -48,6 +49,8 @@ go_test(
     deps = [
         "@com_github_clickhouse_ch_go//compress",
         "@com_github_clickhouse_ch_go//proto",
+        "@com_github_clickhouse_clickhouse_go_v2//lib/chcol",
+        "@com_github_clickhouse_clickhouse_go_v2//lib/column",
         "@com_github_go_faster_city//:city",
     ],
 )

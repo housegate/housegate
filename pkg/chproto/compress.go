@@ -6,12 +6,9 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/ClickHouse/ch-go/proto"
-	chcolumn "github.com/ClickHouse/clickhouse-go/v2/lib/column"
 )
 
 // ClientDataInfo is what the framing of one client Data packet says about it:
@@ -204,13 +201,6 @@ func (c *Codec) discardBlockResult(budget uint64) discardBlockResult {
 	return discardBlockResult{
 		refuseRows: c.input.refuseRows,
 		budget:     budget,
-		serverContext: &chcolumn.ServerContext{
-			Revision:     uint64(c.Revision()),
-			VersionMajor: uint64(c.serverMajor.Load()),
-			VersionMinor: uint64(c.serverMinor.Load()),
-			VersionPatch: uint64(c.serverPatch.Load()),
-			Timezone:     time.UTC,
-		},
 	}
 }
 
@@ -401,46 +391,36 @@ func (r *compressedCaptureReader) admitFrameHeader() error {
 	return nil
 }
 
-// discardBlockResult decodes one column at a time with clickhouse-go's Native
-// column factory and immediately releases it. Native column encodings are
-// type-dependent, so decoding is required to locate the end of a block. The
-// clickhouse-go factory is the same comprehensive type implementation used by
-// Housegate's ClickHouse clients (including Tuple/Map/Variant/Dynamic/JSON);
-// ch-go's narrower ColAuto inference is deliberately not used here. This is
-// the compatibility path for pre-chunked peers. Modern peers use the
-// authoritative transport boundary and never decode Native result values.
+// discardBlockResult finds the end of a block by walking its columns, one at
+// a time, without keeping a value: Native column encodings are
+// type-dependent, so the values have to be read to locate where they end, and
+// nativeSkipper reads them into a fixed buffer. It covers the types
+// clickhouse-go's column factory decodes, Tuple, Map, Variant, Dynamic and
+// JSON included; anything else is ErrUnsupportedResultType. This is the
+// compatibility path for pre-chunked peers. Modern peers use the
+// authoritative transport boundary and never read Native result values.
 type discardBlockResult struct {
-	serverContext *chcolumn.ServerContext
 	// refuseRows refuses every block but the empty end-of-input marker
-	// before any column is decoded: column decoders size their buffers from
-	// the row count and value lengths the block declares.
+	// before any column is read.
 	refuseRows bool
 	// budget is the most bytes the block's columns can still take in the
 	// packet: what the wire limit leaves, or what the frames of a compressed
-	// packet may declare. A block whose header declares more than that is
-	// refused before a column buffer is sized from the declaration.
+	// packet may declare. A column that declares more than is left of it is
+	// refused where it says so.
 	budget uint64
 }
 
-func (d discardBlockResult) DecodeResult(r *proto.Reader, version int, block proto.Block) (err error) {
-	// The column decoders also size buffers from lengths declared inside a
-	// column's values, and panic on one that is out of range. The packet is
-	// malformed then; the process must not end with it.
-	defer func() {
-		if p := recover(); p != nil {
-			err = fmt.Errorf("%w: column decoder panicked: %v", ErrMalformed, p)
-		}
-	}()
+func (d discardBlockResult) DecodeResult(r *proto.Reader, version int, block proto.Block) error {
 	// DecodeRawBlock only calls this for a block that is not the empty
 	// end-of-input marker (zero columns and zero rows).
 	if d.refuseRows {
 		return fmt.Errorf("%w: block declares %d columns and %d rows", ErrClientDataRefused, block.Columns, block.Rows)
 	}
 	// Every column takes at least the two length bytes of its name and type.
-	need := uint64(block.Columns) * nativeMinColumnHeaderBytes
-	if need > d.budget {
+	if uint64(block.Columns) > d.budget/2 {
 		return fmt.Errorf("%w: block declares %d columns, more than the %d bytes left for it can hold", ErrPacketTooLarge, block.Columns, d.budget)
 	}
+	skipper := nativeSkipper{r: r, budget: d.budget}
 	for i := 0; i < block.Columns; i++ {
 		// Column names and types are short; the bound only stops a
 		// declared length from allocating before the read can fail.
@@ -469,30 +449,15 @@ func (d discardBlockResult) DecodeResult(r *proto.Reader, version int, block pro
 			continue
 		}
 
-		column, err := chcolumn.Type(typeName).Column(name, d.serverContext)
+		skipper.nodes = 0
+		column, err := skipper.parse(typeName, 0)
 		if err != nil {
-			return fmt.Errorf(
-				"%w: column [%d] %q type %q construction: %v",
-				ErrUnsupportedResultType, i, name, typeName, err,
-			)
+			return fmt.Errorf("column [%d] %q: %w", i, name, err)
 		}
-		// The decoder allocates for block.Rows rows before it reads the first
-		// of them, so the rows must fit in what the packet can still carry.
-		if perRow := nativeMinRowBytes(typeName); perRow > 0 {
-			if left := d.budget - need; uint64(block.Rows) > left/perRow {
-				return fmt.Errorf(
-					"%w: column [%d] %q declares %d rows of %q, more than the %d bytes left for the block can hold",
-					ErrPacketTooLarge, i, name, block.Rows, typeName, left,
-				)
-			}
-			need += uint64(block.Rows) * perRow
+		if err := skipper.prefix(column); err != nil {
+			return fmt.Errorf("column [%d] %q state: %w", i, name, err)
 		}
-		if stateful, ok := column.(chcolumn.CustomSerialization); ok {
-			if err := stateful.ReadStatePrefix(r); err != nil {
-				return fmt.Errorf("column [%d] %q state: %w", i, name, err)
-			}
-		}
-		if err := column.Decode(r, block.Rows); err != nil {
+		if err := skipper.data(column, uint64(block.Rows)); err != nil {
 			return fmt.Errorf("column [%d] %q data: %w", i, name, err)
 		}
 	}
@@ -526,91 +491,22 @@ func (c *Codec) walkUncompressedBlock() error {
 	// tend to be small (system-table scans, handshake-time probes) and
 	// exercising this path with the capture reader keeps Raw bytes intact.
 	var block proto.Block
-	budget := uint64(c.cap.remaining(defaultMaxPacketDecompressedBytes))
+	// Nothing is decompressed and no value is kept, so a read without a wire
+	// limit has no budget to hold the block to: its bytes have to arrive.
+	budget := uint64(c.cap.remaining(math.MaxInt))
 	if err := block.DecodeRawBlock(c.r, c.Revision(), c.discardBlockResult(budget)); err != nil {
 		return fmt.Errorf("block raw decode: %w", err)
 	}
 	return nil
 }
 
-// nativeMinColumnHeaderBytes is the least a column's header takes in a Native
-// block: the length bytes of its name and of its type.
-const nativeMinColumnHeaderBytes = 2
-
-// nativeFixedWidths are the Native types whose values have one fixed width,
-// by the name before any parameter list.
-var nativeFixedWidths = map[string]uint64{
-	"UInt8": 1, "Int8": 1, "Bool": 1, "Enum8": 1,
-	"UInt16": 2, "Int16": 2, "Enum16": 2, "Date": 2,
-	"UInt32": 4, "Int32": 4, "Float32": 4, "Date32": 4, "DateTime": 4, "IPv4": 4, "Decimal32": 4,
-	"UInt64": 8, "Int64": 8, "Float64": 8, "DateTime64": 8, "Decimal64": 8,
-	"UInt128": 16, "Int128": 16, "UUID": 16, "IPv6": 16, "Decimal128": 16,
-	"UInt256": 32, "Int256": 32, "Decimal256": 32,
-	// Decimal(P, S) is 4 to 32 bytes wide, by its precision.
-	"Decimal": 4,
-}
-
-// nativeMinRowBytes returns a lower bound on the bytes one row of a column of
-// the given type takes in a Native block. It must never exceed what a row
-// really takes, or a legitimate block would be refused, so every type it does
-// not know counts as one byte: each ClickHouse serialization writes at least
-// that per row (a length, an offset, a null flag, a discriminator).
-func nativeMinRowBytes(typeName string) uint64 {
-	name, args, parameterised := strings.Cut(typeName, "(")
-	if parameterised {
-		var closed bool
-		if args, closed = strings.CutSuffix(args, ")"); !closed {
-			return 1
-		}
-	}
-	if width, ok := nativeFixedWidths[name]; ok {
-		return width
-	}
-	switch name {
-	case "FixedString":
-		if n, err := strconv.ParseUint(args, 10, 64); err == nil && n > 0 {
-			return n
-		}
-	case "Nullable":
-		// One null flag, then the value.
-		return satAdd(1, nativeMinRowBytes(args))
-	case "Array", "Map":
-		// One 64-bit offset; a row may hold no element.
-		return 8
-	case "Tuple":
-		if !parameterised {
-			return 1
-		}
-		var sum uint64
-		for _, element := range splitTypeList(args) {
-			// A named element is "name Type"; no type name has a space
-			// outside its parameter list.
-			if i := lastTopLevelSpace(element); i >= 0 {
-				element = element[i+1:]
-			}
-			sum = satAdd(sum, nativeMinRowBytes(element))
-		}
-		return sum
-	}
-	return 1
-}
-
-func satAdd(a, b uint64) uint64 {
-	if a+b < a {
-		return math.MaxUint64
-	}
-	return a + b
-}
-
 // splitTypeList splits the parameter list of a type at its top-level commas,
-// leaving nested lists, quoted strings and quoted names whole.
-func splitTypeList(list string) []string {
-	var (
-		parts []string
-		start int
-	)
+// leaving nested lists, quoted strings and quoted names whole. ok is false
+// when the list has more than limit parts.
+func splitTypeList(list string, limit int) (parts []string, ok bool) {
+	start := 0
 	scanTypeList(list, func(i int, c byte) {
-		if c == ',' {
+		if c == ',' && len(parts) <= limit {
 			parts = append(parts, strings.TrimSpace(list[start:i]))
 			start = i + 1
 		}
@@ -618,17 +514,7 @@ func splitTypeList(list string) []string {
 	if last := strings.TrimSpace(list[start:]); last != "" || len(parts) > 0 {
 		parts = append(parts, last)
 	}
-	return parts
-}
-
-func lastTopLevelSpace(s string) int {
-	last := -1
-	scanTypeList(s, func(i int, c byte) {
-		if c == ' ' {
-			last = i
-		}
-	})
-	return last
+	return parts, len(parts) <= limit
 }
 
 // scanTypeList calls visit for every byte of s that is outside a
