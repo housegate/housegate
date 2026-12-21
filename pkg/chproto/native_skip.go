@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/ClickHouse/ch-go/proto"
 )
@@ -536,11 +537,15 @@ func (p *nativeTypeParser) timezone() bool {
 }
 
 // fieldName consumes a field name and the space after it: an identifier, or
-// a backquoted name. It leaves the cursor where it was when what stands
-// there is no name but a type.
+// a backquoted name. ClickHouse prints a name in another script as it is,
+// between backquotes, so there the bytes of other scripts pass when they are
+// valid UTF-8; the quote and the escapes are as for every quoted name. It
+// leaves the cursor where it was when what stands there is no name but a
+// type.
 func (p *nativeTypeParser) fieldName() bool {
 	start := p.pos
-	if (p.quoted('`', false) || p.word(true) != "") && p.eat(" ") {
+	quoted := p.quoted('`', true) && utf8.ValidString(p.s[start:p.pos])
+	if (quoted || (p.pos == start && p.word(true) != "")) && p.eat(" ") {
 		return true
 	}
 	p.pos = start

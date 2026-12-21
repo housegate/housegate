@@ -381,7 +381,8 @@ func TestNativeSkipper_OnlyThePrintedSpellingOfATypeIsWalked(t *testing.T) {
 		"Array(UInt8)/**/", "Array(UInt8) -- x", "Nullable(UInt8)#", "Array(/**/UInt8)", "Array(UInt8//\n)",
 		"Tuple(a DateTime('UTC'/*), b FixedString(500), c DateTime(*/))",
 		// Other quoting.
-		`Tuple("a FixedString(500), b" UInt8)`, "Tuple(`a`UInt256)", "Tuple(`a``b` UInt8)", "Tuple(`\u00e9` UInt8)", "Tuple(\u00e9 UInt8)",
+		`Tuple("a FixedString(500), b" UInt8)`, "Tuple(`a`UInt256)", "Tuple(`a``b` UInt8)", "Tuple(\u00e9 UInt8)", "Tuple(`caf\xe9` UInt8)", "Tuple(`\xff` UInt8)", "Nested(`\xc3` UInt8)",
+		"Tuple(caf\u00e9 UInt8)", "Tuple(`caf\u00e9`UInt8)", "Tuple(`caf\u00e9\u00a0` UInt8, b\u00a0UInt8)", "Variant(Tuple(`caf\u00e9` UInt8), UInt8)", "Tuple(`a` UInt8, `caf\x01` UInt8)",
 		`Enum8("a" = 1)`, "Enum8('a''b' = 1)", "DateTime64(3, \"UTC\")", "DateTime('UTC''x')",
 		// Parameters a type does not have, or not in their printed form.
 		"UInt8(1)", "String()", "Date(1)", "Point()", "DateTime()", "DateTime(UTC)", "DateTime('UTC', 1)", "DateTime('U TC')",
@@ -443,7 +444,7 @@ var nativePrintedTypes = []string{
 	"Nullable(String)", "Nullable(Nothing)", "Array(Nullable(UInt8))", "Array(Array(String))", "Array(Nothing)",
 	"LowCardinality(String)", "LowCardinality(Nullable(String))", "LowCardinality(FixedString(3))", "Array(LowCardinality(String))",
 	"Map(String, UInt64)", "Map(LowCardinality(String), Array(Nullable(Int32)))",
-	"Tuple(UInt8, String)", "Tuple(a UInt8, b String)", "Tuple(`a b` UInt8, `c\\`d` String)", "Tuple(a Tuple(b UInt8, c Array(String)), d Date)",
+	"Tuple(UInt8, String)", "Tuple(a UInt8, b String)", "Tuple(`caf\u00e9` UInt8)", "Tuple(`\u65e5\u672c` UInt8, `a b` String)", "Nested(`caf\u00e9` UInt8, plain String)", "Tuple(`a b` UInt8, `c\\`d` String)", "Tuple(a Tuple(b UInt8, c Array(String)), d Date)",
 	"Nested(a UInt8, b String)", "Nested(a UInt8, b Nested(c String, d UInt8))",
 	"SimpleAggregateFunction(sum, UInt64)", "SimpleAggregateFunction(anyLast, Nullable(String))",
 	"Variant(String, UInt64)", "Variant(Array(String), Date, UInt8)", "Array(Variant(Int8, UInt8))", "Map(String, Variant(Float64, String))",

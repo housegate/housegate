@@ -39,7 +39,9 @@ const nativeTypesColumns = `
 	dm Dynamic(max_types=2),
 	j JSON,
 	jt JSON(max_dynamic_paths=8, a.b UInt32, s LowCardinality(String), SKIP c, SKIP REGEXP '^tmp'),
-	jo JSON(max_dynamic_paths=1)`
+	jo JSON(max_dynamic_paths=1)` +
+	// Field names in another script, which a server prints between backquotes.
+	",\n\ttu Tuple(\x60caf\u00e9\x60 UInt8, \x60\u65e5\u672c\x60 String)"
 
 // TestProxyFramesNativeTypesBothWays inserts a compressed block of every such
 // type through the proxy with the Go driver and reads the rows back, on one
@@ -104,6 +106,7 @@ func TestProxyFramesNativeTypesBothWays(t *testing.T) {
 					map[string]any{"a": map[string]any{"b": uint32(i)}, "s": "lc", "free": fmt.Sprint(i), "x": int64(i), "y": 1.5, "z": true, "c": "left out", "tmp1": int64(1)},
 					// More paths than the column keeps as dynamic paths.
 					map[string]any{"p": int64(i), "q": "text", "r": int64(2 * i)},
+					[]any{uint8(i % 5), "\u65e5\u672c"},
 				)
 				if err != nil {
 					t.Fatalf("append row %d: %v", i, err)
@@ -212,8 +215,8 @@ func TestCLI_NativeTypesRoundtrip(t *testing.T) {
 	proxy := testenv.StartServerProxy(t, chEnv.Addr)
 
 	out, err := testenv.RunCLICompressedMultiquery(t, bin, proxy.Addr, chEnv.Database,
-		"CREATE TEMPORARY TABLE hg_cli_types (id UInt32, a Array(String), m Map(String, UInt64), lc LowCardinality(Nullable(String)), t Tuple(a String, b Array(UInt8)), v Variant(String, UInt64), d Dynamic, j JSON, jt JSON(a UInt8, SKIP b));"+
-			` INSERT INTO hg_cli_types VALUES (1, ['a', 'b'], {'k': 1}, 'x', ('t', [1, 2]), 'text', [1, 2], '{"a": 1, "b": {"c": "x"}}', '{"a": 7, "z": [1, 2]}'), (2, [], {}, NULL, ('', []), 7, NULL, '{}', '{"a": 3}');`+
+		"CREATE TEMPORARY TABLE hg_cli_types (id UInt32, a Array(String), m Map(String, UInt64), lc LowCardinality(Nullable(String)), t Tuple(a String, b Array(UInt8)), v Variant(String, UInt64), d Dynamic, j JSON, jt JSON(a UInt8, SKIP b), tu Tuple(\x60caf\u00e9\x60 UInt8, plain String));"+
+			` INSERT INTO hg_cli_types VALUES (1, ['a', 'b'], {'k': 1}, 'x', ('t', [1, 2]), 'text', [1, 2], '{"a": 1, "b": {"c": "x"}}', '{"a": 7, "z": [1, 2]}', (1, 'x')), (2, [], {}, NULL, ('', []), 7, NULL, '{}', '{"a": 3}', (2, 'y'));`+
 			" SELECT throwIf(sum(jt.a) != 10 OR countIf(d IS NULL) != 1 OR sum(j.a::Int64) != 1) FROM hg_cli_types FORMAT Null;"+
 			" SELECT * FROM hg_cli_types ORDER BY id FORMAT Null;"+
 			" SELECT count() FROM hg_cli_types")
@@ -237,7 +240,7 @@ var printedTypes = []string{
 	"Nullable(String)", "Nullable(Nothing)", "Array(Nullable(UInt8))", "Array(Array(String))", "Array(Nothing)",
 	"LowCardinality(String)", "LowCardinality(Nullable(String))", "LowCardinality(FixedString(3))", "Array(LowCardinality(String))",
 	"Map(String, UInt64)", "Map(LowCardinality(String), Array(Nullable(Int32)))",
-	"Tuple(UInt8, String)", "Tuple(a UInt8, b String)", "Tuple(`a b` UInt8, `c\\`d` String)", "Tuple(a Tuple(b UInt8, c Array(String)), d Date)",
+	"Tuple(UInt8, String)", "Tuple(a UInt8, b String)", "Tuple(`caf\u00e9` UInt8)", "Tuple(`\u65e5\u672c` UInt8, `a b` String)", "Nested(`caf\u00e9` UInt8, plain String)", "Tuple(`a b` UInt8, `c\\`d` String)", "Tuple(a Tuple(b UInt8, c Array(String)), d Date)",
 	"Nested(a UInt8, b String)",
 	"SimpleAggregateFunction(sum, UInt64)", "SimpleAggregateFunction(anyLast, Nullable(String))",
 	"Variant(String, UInt64)", "Variant(Array(String), Date, UInt8)", "Array(Variant(Int8, UInt8))", "Map(String, Variant(Float64, String))",
