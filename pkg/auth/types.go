@@ -169,6 +169,21 @@ type JWSPeerPayload struct {
 	Purpose string `json:"purpose"`
 }
 
+// InterserverPurpose is the purpose of a token that authorises one request
+// between interserver proxies. It is a lane of its own: the interserver
+// receiver takes no other purpose and the native peer login does not take
+// this one, so a token read off one channel is worthless on the other.
+const InterserverPurpose = "interserver-request"
+
+// JWSInterserverPayload is the payload of an interserver request token: the
+// claims of a peer login under InterserverPurpose, and the HTTP method and
+// escaped path of the one kind of request it authorises.
+type JWSInterserverPayload struct {
+	JWSPeerPayload
+	Method string `json:"method"`
+	Path   string `json:"path"`
+}
+
 // JWSJSON is the JWS JSON Serialization shape accepted by the validator
 // (in addition to compact serialization). Used when multiple signers
 // cosign the same payload.

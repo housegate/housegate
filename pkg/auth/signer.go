@@ -60,6 +60,15 @@ type PeerSigner interface {
 	SignPeerLogin(audience string, ttl time.Duration) (string, error)
 }
 
+// InterserverValidator verifies the token of one interserver request and
+// returns the recovered signer address. The token must carry
+// InterserverPurpose, the audience, and the method and escaped path of the
+// request it is presented with, and its signer must be a trusted peer by the
+// rule of a peer login.
+type InterserverValidator interface {
+	ValidateInterserverRequest(token, expectedAudience, method, path string) (string, error)
+}
+
 // PeerValidator verifies peer-relay JWS tokens and returns the
 // recovered signer address. expectedAudience is the receiving proxy's
 // identity claim — implementations must reject tokens whose `aud`

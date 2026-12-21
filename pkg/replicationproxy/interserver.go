@@ -20,7 +20,7 @@ var (
 )
 
 // InterserverRoute maps one configured peer selector to that peer's HouseGate
-// interserver HTTP listener and peer-login JWS audience.
+// interserver HTTP listener and the audience of the request tokens sent there.
 type InterserverRoute struct {
 	Peer            string
 	TargetIndexerID uint64

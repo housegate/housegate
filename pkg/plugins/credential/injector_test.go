@@ -51,6 +51,38 @@ func TestOnHello_PeerEnvelope_IndexerIDZero(t *testing.T) {
 	}
 }
 
+// TestOnHello_PeerEnvelope_RefusesInterserverToken: the token of an
+// interserver request, which crosses the network over plain HTTP, is signed
+// by the same key for the same audience as a peer login, and is still no
+// login on the native port.
+func TestOnHello_PeerEnvelope_RefusesInterserverToken(t *testing.T) {
+	signer, err := auth.NewRelaySigner(signerKeyHex)
+	if err != nil {
+		t.Fatalf("NewRelaySigner: %v", err)
+	}
+	validator := auth.NewEthValidator([]string{signer.Address()}, time.Hour, true, false, "", nil)
+	validator.PeerSigners = testIndexerSigners{strings.ToLower(signer.Address()): true}
+
+	user, _, err := peer.SignPeerHello(signer, time.Minute, 7, nil)
+	if err != nil {
+		t.Fatalf("SignPeerHello: %v", err)
+	}
+	token, err := auth.SignInterserverRequest(signer, "7", "GET", "/", time.Minute)
+	if err != nil {
+		t.Fatalf("SignInterserverRequest: %v", err)
+	}
+
+	p := &Plugin{PeerValidator: validator, GetSelfIndexerID: func() uint64 { return 7 }}
+	sess := newTestSession(t)
+	err = p.OnHello(context.Background(), sess, &chproto.ClientHello{User: user, Password: token})
+	if err == nil {
+		t.Fatal("OnHello accepted an interserver request token as a peer login")
+	}
+	if sess.State().IsPeerTrusted {
+		t.Fatal("session is peer-trusted after a refused login")
+	}
+}
+
 // TestOnHello_PeerEnvelope_AudienceMismatch ensures non-matching ids still fail
 // — i.e. removing the id==0 short-circuit didn't widen audience verification.
 func TestOnHello_PeerEnvelope_AudienceMismatch(t *testing.T) {

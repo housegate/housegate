@@ -151,3 +151,80 @@ func TestPeerLogin_QueryTokenRejectedAsPeer(t *testing.T) {
 		t.Fatal("expected purpose mismatch, got nil")
 	}
 }
+
+// An interserver request token and a peer login are two lanes over one key:
+// each verifier takes its own purpose and refuses the other's, so a token
+// read off the plain-HTTP interserver hop does not log in as a peer, and a
+// peer login does not authorise an interserver request.
+func TestInterserverRequestTokenAndPeerLoginDoNotCross(t *testing.T) {
+	signer, err := NewRelaySigner(peerTestKey)
+	if err != nil {
+		t.Fatalf("signer: %v", err)
+	}
+	v := NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
+	v.PeerSigners = indexerSigners{strings.ToLower(signer.Address()): true}
+
+	interserver, err := SignInterserverRequest(signer, "42", "GET", "/", time.Minute)
+	if err != nil {
+		t.Fatalf("SignInterserverRequest: %v", err)
+	}
+	login, err := signer.SignPeerLogin("42", time.Minute)
+	if err != nil {
+		t.Fatalf("SignPeerLogin: %v", err)
+	}
+
+	if got, err := v.ValidateInterserverRequest(interserver, "42", "GET", "/"); err != nil || !strings.EqualFold(got, signer.Address()) {
+		t.Fatalf("interserver token on its own lane = %q, %v", got, err)
+	}
+	if _, err := v.ValidatePeerLogin(login, "42"); err != nil {
+		t.Fatalf("peer login on its own lane: %v", err)
+	}
+
+	if _, err := v.ValidatePeerLogin(interserver, "42"); err == nil || !strings.Contains(err.Error(), "unexpected purpose") {
+		t.Fatalf("interserver token as a peer login: err = %v, want the purpose refusal", err)
+	}
+	if err := VerifyOwnPeerLogin(interserver, signer.Address(), func(string) bool { return true }); err == nil {
+		t.Fatal("interserver token accepted as this proxy's own peer login")
+	}
+	if _, err := v.ValidateInterserverRequest(login, "42", "", ""); err == nil || !strings.Contains(err.Error(), "unexpected purpose") {
+		t.Fatalf("peer login as an interserver token: err = %v, want the purpose refusal", err)
+	}
+	queryToken, _ := signer.SignToken("SELECT 1")
+	if _, err := v.ValidateInterserverRequest(queryToken, "42", "", ""); err == nil {
+		t.Fatal("query token accepted as an interserver token")
+	}
+}
+
+// An interserver token authorises the method and path it was signed for, at
+// the audience it names, from a trusted peer, until it expires.
+func TestInterserverRequestTokenIsBoundToItsRequest(t *testing.T) {
+	signer, _ := NewRelaySigner(peerTestKey)
+	v := NewEthValidator(nil, time.Minute, true, false, "", nil)
+	v.PeerSigners = indexerSigners{strings.ToLower(signer.Address()): true}
+	token, _ := SignInterserverRequest(signer, "42", "POST", "/a%2Fb", time.Minute)
+
+	if _, err := v.ValidateInterserverRequest(token, "42", "POST", "/a%2Fb"); err != nil {
+		t.Fatalf("the request it was signed for: %v", err)
+	}
+	for name, tc := range map[string][3]string{
+		"another method":   {"42", "GET", "/a%2Fb"},
+		"another path":     {"42", "POST", "/a/b"},
+		"a path prefix":    {"42", "POST", "/"},
+		"another audience": {"43", "POST", "/a%2Fb"},
+		"method case":      {"42", "post", "/a%2Fb"},
+	} {
+		if _, err := v.ValidateInterserverRequest(token, tc[0], tc[1], tc[2]); err == nil {
+			t.Errorf("%s: token accepted", name)
+		}
+	}
+
+	expired, _ := SignInterserverRequest(signer, "42", "POST", "/a%2Fb", -time.Minute)
+	if _, err := v.ValidateInterserverRequest(expired, "42", "POST", "/a%2Fb"); err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Errorf("expired token: err = %v, want the expiry refusal", err)
+	}
+	stranger, _ := NewRelaySigner(strings.Repeat("ab", 32))
+	foreign, _ := SignInterserverRequest(stranger, "42", "POST", "/a%2Fb", time.Minute)
+	if _, err := v.ValidateInterserverRequest(foreign, "42", "POST", "/a%2Fb"); err == nil {
+		t.Error("token of a signer that is no registered indexer signer accepted")
+	}
+}

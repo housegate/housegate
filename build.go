@@ -1182,9 +1182,20 @@ func buildReplicationInterserverPeerAuth(cfg *config.Config, peerSigner auth.Pee
 	if ttl <= 0 {
 		ttl = defaultReplicationInterserverPeerTokenTTL
 	}
+	// The interserver proxy has a token lane of its own, signed and checked
+	// with the peer key: a signer and a validator the host injected must be
+	// able to sign and check it, or the listener cannot start.
+	signer, ok := peerSigner.(auth.CompactSigner)
+	if peerSigner != nil && !ok {
+		return nil, fmt.Errorf("build replication interserver peer auth: the signer %T cannot sign interserver request tokens (it is no auth.CompactSigner)", peerSigner)
+	}
+	validator, ok := peerValidator.(auth.InterserverValidator)
+	if peerValidator != nil && !ok {
+		return nil, fmt.Errorf("build replication interserver peer auth: the validator %T cannot check interserver request tokens (it is no auth.InterserverValidator)", peerValidator)
+	}
 	peerAuth, err := replicationproxy.NewInterserverPeerAuth(replicationproxy.InterserverPeerAuthOptions{
-		Signer:      peerSigner,
-		Validator:   peerValidator,
+		Signer:      signer,
+		Validator:   validator,
 		TokenTTL:    ttl,
 		UserHeader:  cfg.ReplicationProxy.Interserver.PeerUserHeader,
 		TokenHeader: cfg.ReplicationProxy.Interserver.PeerTokenHeader,

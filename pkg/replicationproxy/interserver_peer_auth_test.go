@@ -56,9 +56,9 @@ func TestInterserverPeerAuth_Validate_rejectsMissingUser(t *testing.T) {
 	// Given
 	carrier, signer := newInterserverPeerAuthCarrier(t, time.Minute)
 	req := httptest.NewRequest("GET", "http://peer.example/replicas/path", nil)
-	token, err := signer.SignPeerLogin("42", time.Minute)
+	token, err := auth.SignInterserverRequest(signer, "42", "GET", "/replicas/path", time.Minute)
 	if err != nil {
-		t.Fatalf("SignPeerLogin: %v", err)
+		t.Fatalf("SignInterserverRequest: %v", err)
 	}
 	req.Header.Set(DefaultInterserverPeerTokenHeader, token)
 
@@ -92,9 +92,9 @@ func TestInterserverPeerAuth_Validate_rejectsExpiredToken(t *testing.T) {
 	// Given
 	carrier, signer := newInterserverPeerAuthCarrier(t, time.Minute)
 	req := httptest.NewRequest("GET", "http://peer.example/replicas/path", nil)
-	token, err := signer.SignPeerLogin("42", -time.Minute)
+	token, err := auth.SignInterserverRequest(signer, "42", "GET", "/replicas/path", -time.Minute)
 	if err != nil {
-		t.Fatalf("SignPeerLogin: %v", err)
+		t.Fatalf("SignInterserverRequest: %v", err)
 	}
 	req.Header.Set(DefaultInterserverPeerUserHeader, signer.Address())
 	req.Header.Set(DefaultInterserverPeerTokenHeader, token)
@@ -123,6 +123,54 @@ func TestInterserverPeerAuth_Validate_rejectsUserHeaderMismatch(t *testing.T) {
 	// Then
 	if err == nil {
 		t.Fatal("expected user header mismatch error, got nil")
+	}
+}
+
+// A peer login, valid on the native port for the same audience, is no token
+// of an interserver request.
+func TestInterserverPeerAuth_Validate_rejectsPeerLoginToken(t *testing.T) {
+	carrier, signer := newInterserverPeerAuthCarrier(t, time.Minute)
+	req := httptest.NewRequest("GET", "http://peer.example/replicas/path", nil)
+	token, err := signer.SignPeerLogin("42", time.Minute)
+	if err != nil {
+		t.Fatalf("SignPeerLogin: %v", err)
+	}
+	req.Header.Set(DefaultInterserverPeerUserHeader, signer.Address())
+	req.Header.Set(DefaultInterserverPeerTokenHeader, token)
+
+	if _, err := carrier.Validate(req, 42); err == nil || !strings.Contains(err.Error(), "unexpected purpose") {
+		t.Fatalf("err = %v, want the purpose refusal", err)
+	}
+}
+
+// The token of one request does not authorise a request of another method or
+// another path; the query is not part of what it is bound to.
+func TestInterserverPeerAuth_Validate_rejectsReplayOnAnotherRequest(t *testing.T) {
+	carrier, _ := newInterserverPeerAuthCarrier(t, time.Minute)
+	signed := httptest.NewRequest("GET", "http://peer.example/replicas/a%2Fb?part=1", nil)
+	if err := carrier.Attach(signed, 42); err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	replay := func(method, target string) error {
+		req := httptest.NewRequest(method, target, nil)
+		req.Header = signed.Header.Clone()
+		_, err := carrier.Validate(req, 42)
+		return err
+	}
+	if err := replay("GET", "http://other.example/replicas/a%2Fb?part=2"); err != nil {
+		t.Fatalf("same method and path: %v", err)
+	}
+	for name, tc := range map[string][2]string{
+		"another method":           {"POST", "http://peer.example/replicas/a%2Fb?part=1"},
+		"another path":             {"GET", "http://peer.example/replicas/other?part=1"},
+		"a parent path":            {"GET", "http://peer.example/replicas?part=1"},
+		"the path decoded":         {"GET", "http://peer.example/replicas/a/b?part=1"},
+		"the path in the query":    {"GET", "http://peer.example/?p=/replicas/a%2Fb"},
+		"another method, no query": {"HEAD", "http://peer.example/replicas/a%2Fb"},
+	} {
+		if err := replay(tc[0], tc[1]); err == nil {
+			t.Errorf("%s: token accepted", name)
+		}
 	}
 }
 
