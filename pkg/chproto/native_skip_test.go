@@ -174,39 +174,10 @@ func TestNativeSkipper_LandsWhereTheLibraryEncoderEnds(t *testing.T) {
 		"Variant(String, UInt64)":                                       {"a", uint64(1), nil, "b"},
 		"Variant(Array(String), LowCardinality(String), UInt8)":         {[]string{"a"}, nil, uint8(3), chcol.NewVariantWithType("lc", "LowCardinality(String)")},
 		"Array(Variant(String, UInt64))":                                {[]any{"a", uint64(1)}, []any{}},
-		"QBit(Float32, 16)":                                             {make([]float32, 16), make([]float32, 16)},
-		"QBit(Float64, 9)":                                              {make([]float64, 9)},
 	} {
 		t.Run(typeName, func(t *testing.T) {
 			requireExactFraming(t, typeName, len(rows), encodeNativeColumn(t, typeName, 26, 8, rows))
 		})
-	}
-}
-
-// Dynamic and JSON write their structure before their values, in a layout
-// that depends on the server the client talks to; the skipper follows both
-// the current flat layout and the deprecated one.
-func TestNativeSkipper_DynamicAndJSON(t *testing.T) {
-	type object = map[string]any
-	for typeName, rows := range map[string][]any{
-		"Dynamic":                     {"a", int64(1), nil, []string{"x"}, "b", true},
-		"Dynamic(max_types=4)":        {int64(1), nil},
-		"Array(Dynamic)":              {[]any{"a", int64(1)}, []any{}},
-		"Tuple(a Dynamic, b Dynamic)": {[]any{"a", int64(1)}, []any{nil, "z"}},
-		"JSON":                        {object{"a": int64(1), "b": "x"}, object{}, object{"c": object{"d": []string{"y"}}}},
-		"JSON(max_dynamic_paths=8, max_dynamic_types=4)": {object{"a": int64(1)}},
-		"JSON(a.b UInt32, SKIP c, SKIP REGEXP 'x, y', s LowCardinality(String))": {
-			object{"a": object{"b": uint32(7)}, "s": "lc", "z": 1.5},
-			object{"a": object{"b": uint32(8)}, "s": "lc"},
-		},
-		"Array(JSON)":            {[]any{object{"a": int64(1)}, object{}}, []any{}},
-		"Tuple(a JSON, b UInt8)": {[]any{object{"a": "x"}, uint8(1)}},
-	} {
-		for name, server := range map[string][2]uint64{"flat": {26, 8}, "deprecated": {25, 3}} {
-			t.Run(typeName+"/"+name, func(t *testing.T) {
-				requireExactFraming(t, typeName, len(rows), encodeNativeColumn(t, typeName, server[0], server[1], rows))
-			})
-		}
 	}
 }
 
@@ -223,7 +194,6 @@ func TestNativeSkipper_HandEncodedLayouts(t *testing.T) {
 		{"IntervalDay", 2, make([]byte, 16)},
 		{"IntervalNanosecond", 1, make([]byte, 8)},
 		{"BFloat16", 3, make([]byte, 6)},
-		{"QBit(BFloat16, 8)", 2, make([]byte, 2*16)},
 		{"Point", 2, cat(point, point)},
 		{"Ring", 2, cat(le64(1), le64(3), point, point, point)},
 		{"LineString", 1, cat(le64(2), point, point)},
@@ -231,8 +201,6 @@ func TestNativeSkipper_HandEncodedLayouts(t *testing.T) {
 		{"MultiLineString", 1, cat(le64(1), le64(1), point)},
 		{"MultiPolygon", 1, cat(le64(1), le64(1), le64(2), point, point)},
 		{"Array(Tuple(Point, Point))", 1, cat(le64(1), point, point)},
-		// A JSON column whose rows are strings.
-		{"JSON", 2, cat(le64(1), []byte{2, '{', '}', 0})},
 		// An empty LowCardinality column inside an array writes no keys.
 		{"Array(LowCardinality(String))", 2, cat(le64(1), le64(0), le64(0))},
 		// LowCardinality keys of every width.
@@ -240,10 +208,6 @@ func TestNativeSkipper_HandEncodedLayouts(t *testing.T) {
 		{"LowCardinality(String)", 1, cat(le64(1), le64(1<<9|1<<10|3), le64(0), le64(1), make([]byte, 8))},
 		// A Variant row with the NULL discriminator has no value.
 		{"Variant(String, UInt8)", 3, []byte{0, 0, 0, 0, 0, 0, 0, 0, 255, 1, 255, 9}},
-		// A Dynamic column of more than 255 types has discriminators of two
-		// bytes, and the number of types marks a NULL.
-		{"Dynamic", 3, cat(le64(3), uvarint(256), bytes.Repeat([]byte{5, 'U', 'I', 'n', 't', '8'}, 256),
-			[]byte{0, 0, 0, 1, 255, 0}, []byte{7, 8})},
 	} {
 		t.Run(tc.typeName, func(t *testing.T) {
 			requireExactFraming(t, tc.typeName, tc.rows, tc.values)
@@ -263,13 +227,19 @@ func TestNativeSkipper_UnknownLayoutsAreUnsupported(t *testing.T) {
 		"Nullable(UInt8, UInt8)":         make([]byte, 8),
 		"FixedString(0)":                 nil,
 		"Decimal(0, 0)":                  nil,
-		"QBit(Int8, 8)":                  nil,
 		"LowCardinality(String)":         le64(2), // key version
 		"Variant(String, UInt8)":         le64(1), // discriminator version
-		"Dynamic":                        le64(2), // serialization version
-		"JSON":                           le64(2), // serialization version
-		"Array(Dynamic)":                 cat(le64(3), uvarint(1), []byte{3, 'F', 'o', 'o'}),
-		"JSON(a UInt8)":                  cat(le64(0), uvarint(1024), uvarint(0), le64(1), []byte{1}, le64(1)), // shared data
+		// Types whose layout follows a structure in the values.
+		"Dynamic":                   cat(le64(3), uvarint(0)),
+		"Dynamic(max_types=4)":      cat(le64(3), uvarint(0)),
+		"JSON":                      cat(le64(3), uvarint(0)),
+		"JSON(a UInt8)":             cat(le64(3), uvarint(0), []byte{1}),
+		"JSON(max_dynamic_paths=8)": cat(le64(3), uvarint(0)),
+		"Array(JSON)":               cat(le64(3), uvarint(0), le64(0)),
+		"Tuple(a Dynamic, b UInt8)": cat(le64(3), uvarint(0), []byte{1}),
+		"Variant(Dynamic, UInt8)":   cat(le64(0), []byte{1, 1}),
+		"QBit(Float32, 16)":         make([]byte, 64),
+		"SharedVariant":             []byte{0},
 	} {
 		t.Run(typeName, func(t *testing.T) {
 			for dirName, dir := range bothDirections {
@@ -308,7 +278,6 @@ func TestNativeSkipper_MalformedLayoutsAreRefused(t *testing.T) {
 		"low cardinality with a global dictionary": {"LowCardinality(String)", cat(le64(1), le64(1<<9|1<<8), le64(0), le64(1), []byte{0})},
 		"low cardinality key width":                {"LowCardinality(String)", cat(le64(1), le64(1<<9|4), le64(0), le64(1), []byte{0})},
 		"variant discriminator out of range":       {"Variant(String, UInt8)", cat(le64(0), []byte{2})},
-		"dynamic discriminator out of range":       {"Dynamic", cat(le64(3), uvarint(1), []byte{5, 'U', 'I', 'n', 't', '8'}, []byte{2})},
 	} {
 		t.Run(name, func(t *testing.T) {
 			raw := cat(dataPrefix(DirFromClient), blockHeader(1, 1, tc.typeName), tc.values, make([]byte, 64))
@@ -346,4 +315,119 @@ func TestNativeSkipper_TypeSizeIsBounded(t *testing.T) {
 	requireExactFraming(t, ok, 1, cat(bytes.Repeat(le64(1), maxNativeTypeDepth), []byte{7}))
 	tuple := "Tuple(" + strings.TrimSuffix(strings.Repeat("UInt8, ", 1000), ", ") + ")"
 	requireExactFraming(t, tuple, 2, make([]byte, 2000))
+}
+
+// A type name in any spelling but the printed one is not walked: ClickHouse
+// reads a name with its SQL lexer, and a name the two could read differently
+// would let them disagree on where the block ends.
+func TestNativeSkipper_OnlyThePrintedSpellingOfATypeIsWalked(t *testing.T) {
+	for _, name := range []string{
+		// Whitespace, case and stray bytes.
+		"", " UInt8", "UInt8 ", "uint8", "Boolean", "UInt8\x00", "Array(UInt8)\n", "Array\t(UInt8)", "Array( UInt8)",
+		"Array(UInt8 )", "Array(UInt8))", "(UInt8)", "Tuple(a  UInt8)", "Tuple(a UInt8,b UInt8)", "Tuple(a UInt8 , b UInt8)",
+		"Tuple(a\u00a0UInt8)", "Map(String,UInt8)", "Nested(a UInt8,b UInt8)",
+		// Comments.
+		"Array(UInt8)/**/", "Array(UInt8) -- x", "Nullable(UInt8)#", "Array(/**/UInt8)", "Array(UInt8//\n)",
+		"Tuple(a DateTime('UTC'/*), b FixedString(500), c DateTime(*/))",
+		// Other quoting.
+		`Tuple("a FixedString(500), b" UInt8)`, "Tuple(`a`UInt256)", "Tuple(`a``b` UInt8)", "Tuple(`\u00e9` UInt8)", "Tuple(\u00e9 UInt8)",
+		`Enum8("a" = 1)`, "Enum8('a''b' = 1)", "DateTime64(3, \"UTC\")", "DateTime('UTC''x')",
+		// Parameters a type does not have, or not in their printed form.
+		"UInt8(1)", "String()", "Date(1)", "Point()", "DateTime()", "DateTime(UTC)", "DateTime('UTC', 1)", "DateTime('U TC')",
+		"DateTime('')", "DateTime64", "DateTime64()", "DateTime64(10)", "DateTime64(03)", "DateTime64(3,'UTC')", "DateTime64(3, 'UTC', 1)",
+		"Time64", "Time64(3, 'UTC')", "Decimal", "Decimal(9)", "Decimal(09, 2)", "Decimal(9,2)", "Decimal(9, 10)", "Decimal(77, 2)",
+		"Decimal(9, 2, 1)", "Decimal32(2)", "FixedString", "FixedString(01)", "FixedString(1 )", "FixedString(-1)", "FixedString(1e3)",
+		"FixedString(0x10)", "FixedString(1, 2)", "Enum8", "Enum8()", "Enum8('a'=1)", "Enum8('a' = 1,'b' = 2)", "Enum8(a = 1)",
+		"Enum8('a' = 1", "Enum8('a' = +1)", "Enum8('a' = 1, )", "Enum8('a\x01' = 1)", "Enum8('a' = 1) ", `Enum8('\a' = 1)`, `Enum8('a\n' = 1)`, "Tuple(`\\e` UInt8)",
+		// Lists and names.
+		"Tuple(a UInt8, UInt8)", "Tuple(UInt8, b UInt8)", "Tuple(UInt8, )", "Tuple(, UInt8)", "Nested(UInt8)", "Nested()",
+		"Map(String)", "Map(String, UInt8, UInt8)", "Map(k String, v UInt8)", "Array(a UInt8)", "Array(UInt8, UInt8)",
+		"Nullable(a UInt8)", "LowCardinality(String, String)", "SimpleAggregateFunction(sum(1), UInt64)",
+		"SimpleAggregateFunction(sum,UInt64)", "SimpleAggregateFunction(sum, UInt64, UInt8)", "SimpleAggregateFunction(, UInt64)",
+		// A Variant whose types are not in the order of their names.
+		"Variant(UInt8, FixedString(500))", "Variant(UInt8, String)", "Variant(UInt8, UInt8)", "Variant(String, Variant(UInt8))",
+		"Variant(a UInt8, b String)", "Variant()", "Array(Variant(UInt64, String))", "Tuple(a Variant(UInt8, Int8))",
+		// A type inside a Variant whose name ClickHouse may print otherwise,
+		// and so order otherwise.
+		"Variant(Enum8('a' = 1), UInt8)", "Variant(DateTime('UTC'), UInt8)", "Variant(DateTime64(3, 'UTC'), UInt8)",
+		"Variant(Tuple(a UInt8), UInt8)", "Variant(Array(Tuple(`a` UInt8)), UInt8)", "Variant(Nested(a UInt8), UInt8)",
+		"Variant(Map(String, Enum8('a' = 1)), UInt8)", "Variant(SimpleAggregateFunction(sum, UInt64), UInt8)",
+		// Types whose layout follows a structure in the values.
+		"JSON", "JSON(skip UInt8)", "JSON(SKIP\t UInt8)", "JSON(`a`UInt256)", "JSON(max_dynamic_paths = 8)",
+		"JSON(b String, a FixedString(1))", "Dynamic", "Dynamic(max_types=1)", "QBit(Float32, 8)", "SharedVariant",
+	} {
+		if _, walked := NativeTypeLayout(name); walked {
+			t.Errorf("%q is walked", name)
+		}
+		raw := cat(dataPrefix(DirFromClient), blockHeader(1, 1, name), make([]byte, 600))
+		if pkt, err := boundsCodec(DirFromClient, raw, proto.CompressionDisabled).ReadPacket(); !errors.Is(err, ErrUnsupportedResultType) {
+			t.Errorf("%q: read %d bytes as a packet, err = %v; want ErrUnsupportedResultType", name, len(pkt.Raw), err)
+		}
+	}
+}
+
+// nativePrintedTypes are names in ClickHouse's printed spelling, one for
+// every form the skipper walks.
+var nativePrintedTypes = []string{
+	"UInt8", "UInt16", "UInt32", "UInt64", "UInt128", "UInt256", "Int8", "Int16", "Int32", "Int64", "Int128", "Int256",
+	"Float32", "Float64", "BFloat16", "Bool", "String", "UUID", "IPv4", "IPv6", "Date", "Date32", "Nothing",
+	"DateTime", "DateTime('UTC')", "DateTime('America/Argentina/Buenos_Aires')", "DateTime('Etc/GMT+5')",
+	"DateTime64(0)", "DateTime64(3)", "DateTime64(9, 'Asia/Tokyo')", "Time", "Time64(6)",
+	"Decimal(9, 2)", "Decimal(18, 0)", "Decimal(38, 38)", "Decimal(76, 20)", "FixedString(1)", "FixedString(4096)",
+	"Enum8('a' = 1)", "Enum8('a' = -1, 'b, (c)' = 2, 'd\\'e' = 3)", "Enum16('x y' = 1000, '\u65e5\u672c' = 2000)",
+	"IntervalNanosecond", "IntervalSecond", "IntervalDay", "IntervalYear",
+	"Point", "Ring", "LineString", "Polygon", "MultiLineString", "MultiPolygon",
+	"Nullable(String)", "Nullable(Nothing)", "Array(Nullable(UInt8))", "Array(Array(String))", "Array(Nothing)",
+	"LowCardinality(String)", "LowCardinality(Nullable(String))", "LowCardinality(FixedString(3))", "Array(LowCardinality(String))",
+	"Map(String, UInt64)", "Map(LowCardinality(String), Array(Nullable(Int32)))",
+	"Tuple(UInt8, String)", "Tuple(a UInt8, b String)", "Tuple(`a b` UInt8, `c\\`d` String)", "Tuple(a Tuple(b UInt8, c Array(String)), d Date)",
+	"Nested(a UInt8, b String)", "Nested(a UInt8, b Nested(c String, d UInt8))",
+	"SimpleAggregateFunction(sum, UInt64)", "SimpleAggregateFunction(anyLast, Nullable(String))",
+	"Variant(String, UInt64)", "Variant(Array(String), Date, UInt8)", "Array(Variant(Int8, UInt8))", "Map(String, Variant(Float64, String))",
+	"Variant(DateTime, DateTime64(3), Decimal(9, 2), FixedString(4), Tuple(String, UInt8))", "Tuple(a Variant(Int8, UInt8), b Enum8('x' = 1))",
+}
+
+func TestNativeSkipper_PrintedSpellingsAreWalked(t *testing.T) {
+	for _, name := range nativePrintedTypes {
+		if _, walked := NativeTypeLayout(name); !walked {
+			t.Errorf("%q is not walked", name)
+		}
+	}
+}
+
+// The keys of a LowCardinality column are as many as its rows. More keys
+// than rows would be bytes ClickHouse does not read as this block, fewer a
+// layout that goes on; neither is walked, at the top of a column or inside
+// another type.
+func TestNativeSkipper_LowCardinalityKeysMustMatchTheRows(t *testing.T) {
+	// The values of a LowCardinality(String) column after its key version:
+	// flags, a dictionary of one empty string, then the keys.
+	values := func(keys uint64) []byte {
+		return cat(le64(1<<9), le64(1), []byte{0}, le64(keys), make([]byte, keys))
+	}
+	column := func(keys uint64) []byte { return append(le64(1), values(keys)...) }
+	for name, tc := range map[string]struct {
+		typeName string
+		rows     int
+		values   []byte
+	}{
+		"more keys than rows":       {"LowCardinality(String)", 1, column(500)},
+		"one key more":              {"LowCardinality(String)", 3, column(4)},
+		"fewer keys than rows":      {"LowCardinality(String)", 3, column(2)},
+		"no key":                    {"LowCardinality(String)", 1, column(0)},
+		"inside an array":           {"Array(LowCardinality(String))", 1, cat(le64(1), le64(2), values(3))},
+		"inside a variant":          {"Variant(LowCardinality(String), UInt8)", 2, cat(le64(0), le64(1), []byte{0, 0}, le64(1<<9), le64(1), []byte{0}, le64(3), make([]byte, 3))},
+		"inside a tuple, elsewhere": {"Tuple(a LowCardinality(String), b UInt8)", 1, cat(column(2), []byte{1})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for dirName, dir := range bothDirections {
+				raw := cat(dataPrefix(dir), blockHeader(1, tc.rows, tc.typeName), tc.values, make([]byte, 600))
+				pkt, err := boundsCodec(dir, raw, proto.CompressionDisabled).ReadPacket()
+				if !errors.Is(err, ErrMalformed) {
+					t.Fatalf("%s: read %d bytes as a packet, err = %v; want ErrMalformed", dirName, len(pkt.Raw), err)
+				}
+			}
+		})
+	}
+	requireExactFraming(t, "LowCardinality(String)", 3, column(3))
 }

@@ -50,8 +50,11 @@ const (
 	// into blocks of max_block_size rows (65409) and reads of wide rows into
 	// blocks of about preferred_block_size_bytes (1 MB), and clients send
 	// INSERT blocks of about a million rows, so a legitimate block stays far
-	// below it; the block is decoded in memory to find its end, so the cap is
-	// also what one connection can make Housegate hold.
+	// below it. The values of a block are walked and not kept, so for a
+	// compressed packet the cap bounds work, and memory only by one frame;
+	// the bytes of an uncompressed block are captured to be forwarded as
+	// they are walked, so there the cap is also what one packet can make
+	// Housegate hold.
 	defaultMaxPacketDecompressedBytes = 1 << 30
 
 	// maxCompressedFramesPerPacket caps the compression frames one packet

@@ -5,8 +5,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
-	"math"
-	"strings"
 
 	"github.com/ClickHouse/ch-go/proto"
 )
@@ -399,9 +397,9 @@ func (r *compressedCaptureReader) admitFrameHeader() error {
 // discardBlockResult finds the end of a block by walking its columns, one at
 // a time, without keeping a value: Native column encodings are
 // type-dependent, so the values have to be read to locate where they end, and
-// nativeSkipper reads them into a fixed buffer. It covers the types
-// clickhouse-go's column factory decodes, Tuple, Map, Variant, Dynamic and
-// JSON included; anything else is ErrUnsupportedResultType. This is the
+// nativeSkipper reads them into a fixed buffer. It walks only the types, in
+// the spelling ClickHouse prints, that it can frame exactly as ClickHouse
+// does; anything else is ErrUnsupportedResultType. This is the
 // compatibility path for pre-chunked peers. Modern peers use the
 // authoritative transport boundary and never read Native result values.
 type discardBlockResult struct {
@@ -454,8 +452,7 @@ func (d discardBlockResult) DecodeResult(r *proto.Reader, version int, block pro
 			continue
 		}
 
-		skipper.nodes = 0
-		column, err := skipper.parse(typeName, 0)
+		column, err := skipper.parse(typeName)
 		if err != nil {
 			return fmt.Errorf("column [%d] %q: %w", i, name, err)
 		}
@@ -496,56 +493,13 @@ func (c *Codec) walkUncompressedBlock() error {
 	// tend to be small (system-table scans, handshake-time probes) and
 	// exercising this path with the capture reader keeps Raw bytes intact.
 	var block proto.Block
-	// Nothing is decompressed and no value is kept, so a read without a wire
-	// limit has no budget to hold the block to: its bytes have to arrive.
-	budget := uint64(c.cap.remaining(math.MaxInt))
+	// A read without a wire limit gets the default that the frames of a
+	// compressed packet get. The walk keeps no value, but every byte it reads
+	// is captured to be forwarded, so the budget is also what bounds the
+	// capture of one uncompressed block.
+	budget := uint64(c.cap.remaining(defaultMaxPacketDecompressedBytes))
 	if err := block.DecodeRawBlock(c.r, c.Revision(), c.discardBlockResult(budget)); err != nil {
 		return fmt.Errorf("block raw decode: %w", err)
 	}
 	return nil
-}
-
-// splitTypeList splits the parameter list of a type at its top-level commas,
-// leaving nested lists, quoted strings and quoted names whole. ok is false
-// when the list has more than limit parts.
-func splitTypeList(list string, limit int) (parts []string, ok bool) {
-	start := 0
-	scanTypeList(list, func(i int, c byte) {
-		if c == ',' && len(parts) <= limit {
-			parts = append(parts, strings.TrimSpace(list[start:i]))
-			start = i + 1
-		}
-	})
-	if last := strings.TrimSpace(list[start:]); last != "" || len(parts) > 0 {
-		parts = append(parts, last)
-	}
-	return parts, len(parts) <= limit
-}
-
-// scanTypeList calls visit for every byte of s that is outside a
-// parenthesised list, a single-quoted string and a backquoted name.
-func scanTypeList(s string, visit func(i int, c byte)) {
-	var (
-		depth int
-		quote byte
-	)
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case quote != 0:
-			if c == '\\' {
-				i++
-			} else if c == quote {
-				quote = 0
-			}
-		case c == '\'' || c == '`':
-			quote = c
-		case c == '(':
-			depth++
-		case c == ')':
-			depth--
-		case depth == 0:
-			visit(i, c)
-		}
-	}
 }

@@ -526,28 +526,6 @@ func TestReadPacket_RowsOfWideTypesAllocateNothing(t *testing.T) {
 	}
 }
 
-// A JSON column whose rows are all empty objects takes no byte per row, so a
-// block of them fits a limit that leaves nothing to spare.
-func TestReadPacketWithDataLimit_RowsThatTakeNoBytesPass(t *testing.T) {
-	for typeName, tail := range map[string][]byte{
-		"JSON":                       cat(le64(3), uvarint(0)),
-		"Tuple(a JSON, b JSON)":      cat(le64(3), uvarint(0), le64(3), uvarint(0)),
-		"Array(JSON)":                cat(le64(3), uvarint(0), bytes.Repeat(le64(0), 100)),
-		"JSON(max_dynamic_paths=16)": cat(le64(3), uvarint(0)),
-	} {
-		t.Run(typeName, func(t *testing.T) {
-			raw := cat(dataPrefix(DirFromClient), blockHeader(1, 100, typeName), tail)
-			pkt, err := boundsCodec(DirFromClient, raw, proto.CompressionDisabled).ReadPacketWithDataLimit(uint64(len(raw)))
-			if err != nil {
-				t.Fatalf("ReadPacketWithDataLimit: %v", err)
-			}
-			if !bytes.Equal(pkt.Raw, raw) {
-				t.Fatal("Raw differs from the wire bytes")
-			}
-		})
-	}
-}
-
 // The decompressed limit of a read holds for a compressed packet from an
 // upstream as it does for one from a client.
 func TestReadPacketWithLimit_HoldsUpstreamFramesToTheLimit(t *testing.T) {

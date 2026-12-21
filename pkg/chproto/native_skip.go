@@ -3,8 +3,6 @@ package chproto
 import (
 	"encoding/binary"
 	"fmt"
-	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/ClickHouse/ch-go/proto"
@@ -14,24 +12,43 @@ import (
 // the captured bytes; it never looks at a value. nativeSkipper therefore
 // walks the values of a column and drops them: every length, offset and count
 // a block declares is read through a fixed buffer and charged to a byte
-// budget, and none is turned into memory. The layouts are those of
-// clickhouse-go's column decoders, which framed these blocks before; a type or
-// a serialization version they do not read is ErrUnsupportedResultType here.
+// budget, and none is turned into memory.
+//
+// Where the walk ends is where the next packet begins, and the bytes are
+// forwarded as they came: if ClickHouse ended the block one byte earlier, the
+// rest would reach it as a packet nobody examined. Native has no length to
+// check the walk against, so the skipper frames only what it can prove it
+// frames as ClickHouse does:
+//
+//   - a type name is taken only in the one spelling ClickHouse prints for it
+//     (nativeTypeParser). ClickHouse reads a type name with its SQL lexer, and
+//     a name in any other spelling (a comment, another quoting, other
+//     whitespace, a lower-case keyword, a parameter the type does not have) is
+//     one the two could read differently. Servers send the printed spelling
+//     and drivers echo it;
+//   - a count on the wire that is already known is checked, not followed: the
+//     keys of a LowCardinality column are as many as its rows, array offsets
+//     are running totals, a discriminator names a variant or NULL;
+//   - a Variant is taken only with its types in the order ClickHouse keeps
+//     them in, which is the order of their names;
+//   - Dynamic, JSON and QBit are not walked: their layout depends on a
+//     structure in the values and on serialization versions that this code
+//     cannot hold to ClickHouse's reader.
+//
+// Everything else is ErrUnsupportedResultType, which closes a client session
+// and lets the relay frame a server packet by its transport chunk or relay it
+// opaquely.
 type nativeSkipper struct {
 	r *proto.Reader
 	// budget is the most bytes the rest of the block can still take.
 	budget uint64
-	// nodes counts the type nodes of the column being walked, those a
-	// Dynamic or JSON column declares in its state prefix included.
-	nodes int
-	buf   [4096]byte
+	buf    [4096]byte
 }
 
 const (
 	// maxNativeTypeNodes and maxNativeTypeDepth bound the type of one
-	// column. A type name is as long as its sender likes and a Dynamic or
-	// JSON column lists types and paths in its values, so neither the tree
-	// nor the recursion over it may grow with what a packet declares.
+	// column. A type name is as long as its sender likes, so neither the
+	// tree built from it nor the recursion over it may grow with it.
 	maxNativeTypeNodes = 1 << 16
 	maxNativeTypeDepth = 64
 )
@@ -44,110 +61,149 @@ const (
 	nativeNullable                         // a null flag a row, then elems[0]
 	nativeArray                            // an offset a row, then each of elems with the last offset as rows
 	nativeTuple                            // each of elems
-	nativeLowCardinality                   // a dictionary of elems[0], then keys
+	nativeLowCardinality                   // a dictionary of elems[0], then a key a row
 	nativeVariant                          // a discriminator a row, then each of elems
-	nativeDynamic                          // as Variant, over the types its state prefix lists
-	nativeJSON                             // elems are the typed paths, dynamic the dynamic paths
 )
 
 type nativeType struct {
 	kind  nativeKind
-	depth int
 	width uint64
 	elems []*nativeType
-	// version and dynamic are what the state prefix of a Dynamic or JSON
-	// column says: its serialization version, and the types of a Dynamic or
-	// the Dynamic column of each dynamic path of a JSON.
-	version uint64
-	dynamic []*nativeType
 }
 
-// nativeFixedWidths are the types whose values have one width, by the name
-// before any parameter list.
-var nativeFixedWidths = map[string]uint64{
-	"UInt8": 1, "Int8": 1, "Bool": 1, "Boolean": 1, "Enum8": 1, "Nothing": 1,
-	"UInt16": 2, "Int16": 2, "Enum16": 2, "Date": 2, "BFloat16": 2,
+// nativePlainTypes are the types without parameters, by their one name, with
+// the bytes of a value; zero marks the types that are not of one width.
+var nativePlainTypes = map[string]uint64{
+	"UInt8": 1, "Int8": 1, "Bool": 1, "Nothing": 1,
+	"UInt16": 2, "Int16": 2, "Date": 2, "BFloat16": 2,
 	"UInt32": 4, "Int32": 4, "Float32": 4, "Date32": 4, "DateTime": 4, "IPv4": 4, "Time": 4,
-	"UInt64": 8, "Int64": 8, "Float64": 8, "DateTime64": 8, "Time64": 8,
+	"UInt64": 8, "Int64": 8, "Float64": 8,
 	"IntervalNanosecond": 8, "IntervalMicrosecond": 8, "IntervalMillisecond": 8, "IntervalSecond": 8,
 	"IntervalMinute": 8, "IntervalHour": 8, "IntervalDay": 8, "IntervalWeek": 8,
 	"IntervalMonth": 8, "IntervalQuarter": 8, "IntervalYear": 8,
 	"UInt128": 16, "Int128": 16, "UUID": 16, "IPv6": 16, "Point": 16,
 	"UInt256": 32, "Int256": 32,
+	"String": 0,
+	// The geo types are arrays of points.
+	"Ring": 0, "LineString": 0, "Polygon": 0, "MultiLineString": 0, "MultiPolygon": 0,
 }
 
-var nativeStringType = &nativeType{kind: nativeString}
+// nativeGeoDepth is how many arrays a geo type wraps around Point.
+var nativeGeoDepth = map[string]int{"Ring": 1, "LineString": 1, "Polygon": 2, "MultiLineString": 2, "MultiPolygon": 3}
 
-// nativeTypeAliases are the geo types, which are arrays of points.
-var nativeTypeAliases = map[string]string{
-	"Ring": "Array(Point)", "LineString": "Array(Point)",
-	"Polygon": "Array(Ring)", "MultiLineString": "Array(LineString)",
-	"MultiPolygon": "Array(Polygon)",
-}
-
-func (s *nativeSkipper) parse(name string, depth int) (*nativeType, error) {
-	if s.nodes++; s.nodes > maxNativeTypeNodes || depth > maxNativeTypeDepth {
-		return nil, fmt.Errorf("%w: column type has more than %d parts or %d levels", ErrPacketTooLarge, maxNativeTypeNodes, maxNativeTypeDepth)
-	}
-	unsupported := fmt.Errorf("%w: type %.128q", ErrUnsupportedResultType, name)
-	t := &nativeType{depth: depth}
-	base, args, parameterised := strings.Cut(name, "(")
-	if parameterised {
-		var closed bool
-		if args, closed = strings.CutSuffix(args, ")"); !closed {
-			return nil, unsupported
-		}
-	}
-	if alias, ok := nativeTypeAliases[name]; ok {
-		return s.parse(alias, depth)
-	}
-	if width, ok := nativeFixedWidths[base]; ok {
-		t.width = width
-		return t, nil
-	}
-	switch base {
-	case "String", "SharedVariant":
-		t.kind = nativeString
-		return t, nil
-	case "Dynamic":
-		t.kind = nativeDynamic
-		return t, nil
-	case "FixedString":
-		if n, err := strconv.ParseUint(args, 10, 32); err == nil && n > 0 {
-			t.width = n
-			return t, nil
-		}
-		return nil, unsupported
-	}
-
-	// The types below have a list of parameters. A type name is as long as
-	// its sender likes, so the list is cut off where the column's nodes
-	// would run out.
-	list, ok := splitTypeList(args, maxNativeTypeNodes-s.nodes)
-	if !ok {
-		return nil, fmt.Errorf("%w: column type has more than %d parts", ErrPacketTooLarge, maxNativeTypeNodes)
-	}
-	// elements parses list as the element types of t, each after its name
-	// if it has one.
-	elements := func(list []string) (*nativeType, error) {
-		t.elems = make([]*nativeType, len(list))
-		for i, element := range list {
-			if space := firstTopLevelSpace(element); space >= 0 {
-				element = strings.TrimSpace(element[space+1:])
-			}
-			var err error
-			if t.elems[i], err = s.parse(element, t.depth+1); err != nil {
-				return nil, err
-			}
-		}
-		return t, nil
-	}
+// parse returns the layout of the type named name, or ErrUnsupportedResultType
+// when name is not the printed spelling of a type the skipper walks.
+func (s *nativeSkipper) parse(name string) (*nativeType, error) {
+	p := nativeTypeParser{s: name}
+	t := p.typ(0)
 	switch {
-	case base == "Decimal" && len(list) == 2:
-		precision, err := strconv.Atoi(list[0])
+	case p.tooLarge:
+		return nil, fmt.Errorf("%w: column type has more than %d parts or %d levels", ErrPacketTooLarge, maxNativeTypeNodes, maxNativeTypeDepth)
+	case t == nil || p.pos != len(name):
+		return nil, fmt.Errorf("%w: type %.128q", ErrUnsupportedResultType, name)
+	}
+	return t, nil
+}
+
+// nativeTypeParser reads a type name in the spelling ClickHouse prints: no
+// space but the one after a comma and after a field name, the parameters each
+// type has and no others, numbers without sign or leading zero. A method
+// returns nil, or false, where the name leaves that spelling, and the cursor
+// is then of no use.
+type nativeTypeParser struct {
+	s        string
+	pos      int
+	nodes    int
+	tooLarge bool
+	// inVariant counts the Variants around the cursor. The order of a
+	// Variant's types is the order of their names as ClickHouse prints them,
+	// and it is taken from the names as written here, so inside a Variant a
+	// name must have one spelling only: no quoted label or time zone, which
+	// ClickHouse may print with other escapes or in another order, and no
+	// field name, which it prints with or without quotes by version.
+	inVariant int
+}
+
+func (p *nativeTypeParser) typ(depth int) *nativeType {
+	if p.nodes++; p.nodes > maxNativeTypeNodes || depth > maxNativeTypeDepth {
+		p.tooLarge = true
+		return nil
+	}
+	name := p.word(false)
+	if !p.eat("(") {
+		width, ok := nativePlainTypes[name]
 		switch {
-		case err != nil || precision < 1:
-			return nil, unsupported
+		case !ok:
+			return nil
+		case width != 0:
+			return &nativeType{width: width}
+		case name == "String":
+			return &nativeType{kind: nativeString}
+		}
+		t := &nativeType{width: 16} // Point
+		for i := 0; i < nativeGeoDepth[name]; i++ {
+			t = &nativeType{kind: nativeArray, elems: []*nativeType{t}}
+		}
+		return t
+	}
+
+	t := &nativeType{}
+	// one parses a single type parameter and the closing parenthesis.
+	one := func(kind nativeKind) *nativeType {
+		element := p.typ(depth + 1)
+		if element == nil || !p.eat(")") {
+			return nil
+		}
+		t.kind, t.elems = kind, []*nativeType{element}
+		return t
+	}
+	// list parses "T, T, ...)" into the elements of t, each after "name " if
+	// names is 1 (allowed) or 2 (required), and reports whether it did.
+	list := func(kind nativeKind, names int) bool {
+		t.kind = kind
+		for named := false; ; {
+			// Either every element has a name or none has.
+			has := names > 0 && p.fieldName()
+			if (names == 2 && !has) || (len(t.elems) > 0 && has != named) || (has && p.inVariant > 0) {
+				return false
+			}
+			named = has
+			element := p.typ(depth + 1)
+			if element == nil {
+				return false
+			}
+			t.elems = append(t.elems, element)
+			if p.eat(")") {
+				return true
+			}
+			if !p.eat(", ") {
+				return false
+			}
+		}
+	}
+	switch name {
+	case "DateTime":
+		if p.inVariant == 0 && p.timezone() && p.eat(")") {
+			t.width = 4
+			return t
+		}
+	case "DateTime64", "Time64":
+		// A precision of one digit; DateTime64 may name a time zone too.
+		if precision, ok := p.number(); ok && precision <= 9 {
+			if p.eat(")") || (name == "DateTime64" && p.inVariant == 0 && p.eat(", ") && p.timezone() && p.eat(")")) {
+				t.width = 8
+				return t
+			}
+		}
+	case "Decimal":
+		precision, ok := p.number()
+		if !ok || precision < 1 || precision > 76 || !p.eat(", ") {
+			return nil
+		}
+		if scale, ok := p.number(); !ok || scale > precision || !p.eat(")") {
+			return nil
+		}
+		switch {
 		case precision <= 9:
 			t.width = 4
 		case precision <= 18:
@@ -157,189 +213,191 @@ func (s *nativeSkipper) parse(name string, depth int) (*nativeType, error) {
 		default:
 			t.width = 32
 		}
-		return t, nil
-	case base == "QBit" && len(list) == 2:
-		// One FixedString(ceil(dimension/8)) column for every bit of the
-		// element type.
-		bits := map[string]uint64{"BFloat16": 16, "Float32": 32, "Float64": 64}[list[0]]
-		dimension, err := strconv.ParseUint(list[1], 10, 32)
-		if err != nil || bits == 0 || dimension == 0 {
-			return nil, unsupported
+		return t
+	case "FixedString":
+		if n, ok := p.number(); ok && n > 0 && p.eat(")") {
+			t.width = n
+			return t
 		}
-		t.width = bits * ((dimension + 7) / 8)
-		return t, nil
-	case base == "SimpleAggregateFunction" && len(list) == 2:
-		return s.parse(list[1], depth)
-	case base == "Nullable" && len(list) == 1:
-		t.kind = nativeNullable
-		return elements(list)
-	case base == "Array" && len(list) == 1, base == "Map" && len(list) == 2:
-		t.kind = nativeArray
-		return elements(list)
-	case base == "LowCardinality" && len(list) == 1:
-		t.kind = nativeLowCardinality
-		if _, err := elements(list); err != nil {
-			return nil, err
+	case "Enum8", "Enum16":
+		// 'label' = value, ...: only where the list ends matters here.
+		for p.inVariant == 0 && p.quoted('\'', true) && p.eat(" = ") {
+			p.eat("-")
+			if _, ok := p.number(); !ok {
+				return nil
+			}
+			if p.eat(")") {
+				t.width = map[string]uint64{"Enum8": 1, "Enum16": 2}[name]
+				return t
+			}
+			if !p.eat(", ") {
+				return nil
+			}
+		}
+	case "Nullable":
+		return one(nativeNullable)
+	case "Array":
+		return one(nativeArray)
+	case "LowCardinality":
+		if one(nativeLowCardinality) == nil {
+			return nil
 		}
 		// The dictionary of a LowCardinality(Nullable(T)) holds plain T.
 		if t.elems[0].kind == nativeNullable {
 			t.elems = t.elems[0].elems
 		}
-		return t, nil
-	case base == "Nested" && len(list) > 0:
-		// Nested(a T, b U) is Array(Tuple(a T, b U)).
-		s.nodes++
-		array := &nativeType{kind: nativeArray, depth: depth, elems: []*nativeType{t}}
-		t.kind, t.depth = nativeTuple, depth+1
-		if _, err := elements(list); err != nil {
-			return nil, err
-		}
-		return array, nil
-	case base == "Tuple" && len(list) > 0:
-		t.kind = nativeTuple
-		return elements(list)
-	case base == "Variant" && len(list) > 0 && len(list) < 256:
-		t.kind = nativeVariant
-		return elements(list)
-	case base == "JSON":
-		// Besides its typed paths, "path Type", the list holds limits
-		// (max_dynamic_paths=N) and paths to leave out (SKIP ...), which say
-		// nothing about the layout.
-		t.kind = nativeJSON
-		typed := list[:0]
-		for _, part := range list {
-			if firstTopLevelSpace(part) >= 0 && !strings.HasPrefix(part, "SKIP ") {
-				typed = append(typed, part)
+		return t
+	case "SimpleAggregateFunction":
+		// The function's name, without parameters, then the type the
+		// values have.
+		if p.inVariant == 0 && p.word(true) != "" && p.eat(", ") {
+			if element := p.typ(depth + 1); element != nil && p.eat(")") {
+				return element
 			}
 		}
-		return elements(typed)
+	case "Map":
+		if list(nativeArray, 0) && len(t.elems) == 2 {
+			return t
+		}
+	case "Tuple":
+		if list(nativeTuple, 1) {
+			return t
+		}
+	case "Nested":
+		// Nested(a T, b U) is Array(Tuple(a T, b U)).
+		if list(nativeTuple, 2) {
+			return &nativeType{kind: nativeArray, elems: []*nativeType{t}}
+		}
+	case "Variant":
+		// ClickHouse keeps the types of a Variant sorted by name, whatever
+		// order they are written in, and a discriminator counts in that
+		// order. Only a list that is written in it is read here: each name
+		// greater than the one before, none a Variant itself.
+		start, previous := p.pos, ""
+		t.kind = nativeVariant
+		p.inVariant++
+		defer func() { p.inVariant-- }()
+		for {
+			element := p.typ(depth + 1)
+			if element == nil || element.kind == nativeVariant || len(t.elems) == 255 {
+				return nil
+			}
+			written := p.s[start:p.pos]
+			if len(t.elems) > 0 && written <= previous {
+				return nil
+			}
+			previous, t.elems = written, append(t.elems, element)
+			if p.eat(")") {
+				return t
+			}
+			if !p.eat(", ") {
+				return nil
+			}
+			start = p.pos
+		}
 	}
-	return nil, unsupported
+	return nil
+}
+
+func (p *nativeTypeParser) eat(token string) bool {
+	if len(p.s)-p.pos >= len(token) && p.s[p.pos:p.pos+len(token)] == token {
+		p.pos += len(token)
+		return true
+	}
+	return false
+}
+
+// word consumes letters and digits after a first letter, and underscores too
+// when identifier is set; it returns "" when there is none.
+func (p *nativeTypeParser) word(identifier bool) string {
+	start := p.pos
+	for ; p.pos < len(p.s); p.pos++ {
+		c := p.s[p.pos]
+		letter := c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || identifier && c == '_'
+		if !letter && (p.pos == start || c < '0' || c > '9') {
+			break
+		}
+	}
+	return p.s[start:p.pos]
+}
+
+// number consumes a decimal number without sign or leading zero.
+func (p *nativeTypeParser) number() (uint64, bool) {
+	start, n := p.pos, uint64(0)
+	for ; p.pos < len(p.s) && p.s[p.pos] >= '0' && p.s[p.pos] <= '9'; p.pos++ {
+		n = n*10 + uint64(p.s[p.pos]-'0')
+	}
+	digits := p.pos - start
+	return n, digits > 0 && digits < 10 && (digits == 1 || p.s[start] != '0')
+}
+
+// quoted consumes a token between two quote bytes, in which a backslash
+// stands before a backslash or the quote and before nothing else. That is
+// less than ClickHouse reads, and enough for a label or a name without
+// control characters. Bytes of other scripts stand for nothing else to a
+// lexer, so they pass where nonASCII allows them.
+func (p *nativeTypeParser) quoted(quote byte, nonASCII bool) bool {
+	if p.pos >= len(p.s) || p.s[p.pos] != quote {
+		return false
+	}
+	for i := p.pos + 1; i < len(p.s); i++ {
+		switch c := p.s[i]; {
+		case c == quote:
+			p.pos = i + 1
+			return true
+		case c == '\\':
+			if i++; i == len(p.s) || (p.s[i] != '\\' && p.s[i] != quote) {
+				return false
+			}
+		case c < 0x20 || c == 0x7f || (c >= 0x80 && !nonASCII):
+			return false
+		}
+	}
+	return false
+}
+
+// timezone consumes a quoted time zone name.
+func (p *nativeTypeParser) timezone() bool {
+	start := p.pos
+	if !p.quoted('\'', false) || p.pos-start < 3 {
+		return false
+	}
+	for _, c := range []byte(p.s[start+1 : p.pos-1]) {
+		letter := c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
+		if !letter && c != '_' && c != '/' && c != '+' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// fieldName consumes a field name and the space after it: an identifier, or
+// a backquoted name. It leaves the cursor where it was when what stands
+// there is no name but a type.
+func (p *nativeTypeParser) fieldName() bool {
+	start := p.pos
+	if (p.quoted('`', false) || p.word(true) != "") && p.eat(" ") {
+		return true
+	}
+	p.pos = start
+	return false
 }
 
 // prefix reads what a column writes before its values: the serialization
-// versions of the types that have one, and the structure of Dynamic and JSON.
+// version of each type that has one.
 func (s *nativeSkipper) prefix(t *nativeType) error {
 	switch t.kind {
 	case nativeLowCardinality:
 		// Shared dictionaries with additional keys, the one layout there is.
 		return s.expect(1, "LowCardinality key version")
 	case nativeVariant:
+		// Discriminators a row; the compact layout is not walked.
 		if err := s.expect(0, "Variant discriminator version"); err != nil {
 			return err
 		}
-	case nativeDynamic:
-		return s.dynamicPrefix(t)
-	case nativeJSON:
-		return s.jsonPrefix(t)
 	}
 	for _, element := range t.elems {
 		if err := s.prefix(element); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *nativeSkipper) dynamicPrefix(t *nativeType) (err error) {
-	if t.version, err = s.u64(); err != nil {
-		return err
-	}
-	if t.version != 1 && t.version != 3 {
-		return fmt.Errorf("%w: Dynamic serialization version %d", ErrUnsupportedResultType, t.version)
-	}
-	if t.version == 1 {
-		// The limit on the types; the count that follows is what matters.
-		if _, err := s.uvarint(); err != nil {
-			return err
-		}
-	}
-	count, err := s.uvarint()
-	if err != nil {
-		return err
-	}
-	// The deprecated layout is a Variant over the sorted types and the
-	// shared variant, so its names are kept until all are read: at most 254
-	// short ones, since its discriminator is a byte.
-	var names []string
-	nameLimit := uint64(DefaultMaxClientControlPacketBytes)
-	if t.version == 1 {
-		if nameLimit = strReadChunk; count > 254 {
-			return fmt.Errorf("%w: Dynamic column declares %d types", ErrMalformed, count)
-		}
-	}
-	add := func(name string) error {
-		element, err := s.parse(name, t.depth+1)
-		t.dynamic = append(t.dynamic, element)
-		return err
-	}
-	for i := uint64(0); i < count; i++ {
-		name, err := readStrBounded(s.r, int(min(s.budget, nameLimit)))
-		if err != nil {
-			return err
-		}
-		s.budget -= uint64(len(name))
-		if t.version == 1 {
-			names = append(names, name)
-		} else if err := add(name); err != nil {
-			return err
-		}
-	}
-	if t.version == 1 {
-		names = append(names, "SharedVariant")
-		slices.Sort(names)
-		for _, name := range names {
-			if err := add(name); err != nil {
-				return err
-			}
-		}
-		if err := s.expect(0, "Variant discriminator version"); err != nil {
-			return err
-		}
-	}
-	for _, element := range t.dynamic {
-		if err := s.prefix(element); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *nativeSkipper) jsonPrefix(t *nativeType) (err error) {
-	if t.version, err = s.u64(); err != nil {
-		return err
-	}
-	switch t.version {
-	case 1: // every row is a string
-		return nil
-	case 0: // the limit on the dynamic paths, then as version 3
-		if _, err := s.uvarint(); err != nil {
-			return err
-		}
-	case 3:
-	default:
-		return fmt.Errorf("%w: JSON serialization version %d", ErrUnsupportedResultType, t.version)
-	}
-	paths, err := s.uvarint()
-	if err != nil {
-		return err
-	}
-	for i := uint64(0); i < paths; i++ {
-		if s.nodes++; s.nodes > maxNativeTypeNodes {
-			return fmt.Errorf("%w: JSON column declares %d dynamic paths", ErrPacketTooLarge, paths)
-		}
-		if err := s.data(nativeStringType, 1); err != nil { // the path's name
-			return err
-		}
-		t.dynamic = append(t.dynamic, &nativeType{kind: nativeDynamic, depth: t.depth + 1})
-	}
-	for _, typed := range t.elems {
-		if err := s.prefix(typed); err != nil {
-			return err
-		}
-	}
-	for _, path := range t.dynamic {
-		if err := s.dynamicPrefix(path); err != nil {
 			return err
 		}
 	}
@@ -382,6 +440,7 @@ func (s *nativeSkipper) data(t *nativeType, rows uint64) error {
 		}
 		rows = last
 	case nativeLowCardinality:
+		// A column without rows writes nothing.
 		if rows == 0 {
 			return nil
 		}
@@ -400,44 +459,37 @@ func (s *nativeSkipper) data(t *nativeType, rows uint64) error {
 		if err := s.data(t.elems[0], dictionary); err != nil {
 			return err
 		}
+		// ClickHouse reads keys until it has the rows of the block, across
+		// as many dictionaries as that takes; the writers there are put one
+		// dictionary and all the keys in a block. A count of keys that is
+		// not the rows is therefore either more than ClickHouse would read
+		// here or a layout that goes on, and is not walked either way.
 		keys, err := s.u64()
 		if err != nil {
 			return err
 		}
+		if keys != rows {
+			return fmt.Errorf("%w: LowCardinality column of %d rows declares %d keys", ErrMalformed, rows, keys)
+		}
 		return s.skipRows(keys, 1<<(flags&0xff))
 	case nativeVariant:
-		return s.variants(t.elems, rows, 1, 255)
-	case nativeDynamic:
-		if t.version == 1 {
-			return s.variants(t.dynamic, rows, 1, 255)
-		}
-		// The discriminator is as wide as the number of types needs, and
-		// that number itself marks a NULL.
-		types, width := uint64(len(t.dynamic)), uint64(1)
-		for width < 8 && types >= 1<<(8*width) {
-			width *= 2
-		}
-		return s.variants(t.dynamic, rows, width, types)
-	case nativeJSON:
-		if t.version == 1 {
-			return s.data(nativeStringType, rows)
-		}
-		for _, path := range append(t.elems[:len(t.elems):len(t.elems)], t.dynamic...) {
-			if err := s.data(path, rows); err != nil {
-				return err
+		// A discriminator a row names the variant that has the row's value,
+		// or NULL; then each variant has the values of its rows.
+		counts := make([]uint64, len(t.elems)) // at most 255
+		err := s.each(rows, 1, func(discriminator uint64) error {
+			switch {
+			case discriminator < uint64(len(counts)):
+				counts[discriminator]++
+			case discriminator != 255:
+				return fmt.Errorf("%w: discriminator %d of %d variants", ErrMalformed, discriminator, len(counts))
 			}
+			return nil
+		})
+		if err != nil {
+			return err
 		}
-		if t.version == 0 {
-			// The shared data, an offset a row. The decoder that framed
-			// these blocks read no value behind the offsets, so a block
-			// that has one is not a layout known here.
-			err := s.each(rows, 8, func(offset uint64) error {
-				if offset != 0 {
-					return fmt.Errorf("%w: JSON column with shared data", ErrUnsupportedResultType)
-				}
-				return nil
-			})
-			if err != nil {
+		for i, element := range t.elems {
+			if err := s.data(element, counts[i]); err != nil {
 				return err
 			}
 		}
@@ -445,30 +497,6 @@ func (s *nativeSkipper) data(t *nativeType, rows uint64) error {
 	}
 	for _, element := range t.elems {
 		if err := s.data(element, rows); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// variants reads a discriminator of width bytes for each row, then the values
-// of each type for the rows that chose it.
-func (s *nativeSkipper) variants(types []*nativeType, rows, width, null uint64) error {
-	counts := make([]uint64, len(types)) // at most maxNativeTypeNodes
-	err := s.each(rows, width, func(discriminator uint64) error {
-		switch {
-		case discriminator < uint64(len(counts)):
-			counts[discriminator]++
-		case discriminator != null:
-			return fmt.Errorf("%w: discriminator %d of %d types", ErrMalformed, discriminator, len(counts))
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	for i, element := range types {
-		if err := s.data(element, counts[i]); err != nil {
 			return err
 		}
 	}
@@ -557,14 +585,31 @@ func (s *nativeSkipper) expect(want uint64, what string) error {
 	return nil
 }
 
-// firstTopLevelSpace is the offset of the first space of s outside a
-// parameter list, a quoted string and a backquoted name, or -1.
-func firstTopLevelSpace(s string) int {
-	first := -1
-	scanTypeList(s, func(i int, c byte) {
-		if c == ' ' && first < 0 {
-			first = i
+// NativeTypeLayout returns a description of how Housegate walks a column of
+// the type named name, and false when it does not walk one: when name is
+// not, byte for byte, the printed spelling of a type the skipper knows. Two
+// names with one layout are framed alike. Tests outside this package hold
+// the names that are walked to how a ClickHouse server reads them.
+func NativeTypeLayout(name string) (string, bool) {
+	t, err := (&nativeSkipper{}).parse(name)
+	if err != nil {
+		return "", false
+	}
+	var b strings.Builder
+	var write func(t *nativeType)
+	write = func(t *nativeType) {
+		fmt.Fprintf(&b, "%c", "FSNATLV"[t.kind])
+		if t.kind == nativeFixed {
+			fmt.Fprintf(&b, "%d", t.width)
 		}
-	})
-	return first
+		if len(t.elems) > 0 {
+			b.WriteByte('(')
+			for _, element := range t.elems {
+				write(element)
+			}
+			b.WriteByte(')')
+		}
+	}
+	write(t)
+	return b.String(), true
 }
