@@ -73,6 +73,16 @@ type inputLimits struct {
 	refuseRows   bool
 }
 
+// decompressedLimit is the most the compression frames of the packet being
+// read may declare together: the limit of the read, or the default when the
+// read set none. Reads from an upstream never set one.
+func (c *Codec) decompressedLimit() uint64 {
+	if c.input.decompressed > 0 {
+		return c.input.decompressed
+	}
+	return defaultMaxPacketDecompressedBytes
+}
+
 // SetMaxClientControlPacketBytes overrides the on-wire cap on client packets
 // other than Data and Scalar. Zero restores DefaultMaxClientControlPacketBytes.
 func (c *Codec) SetMaxClientControlPacketBytes(n uint64) { c.maxClientControlBytes = n }
@@ -302,10 +312,10 @@ func (c *Codec) ReadPacketRefusingData(maxDataBytes uint64, decodeTypes ...uint6
 // dataLimitDecompressedBudget bounds the total decompressed size of one
 // packet read under a wire data limit. Compressed input legitimately expands
 // many times over, so the budget is a generous multiple of the wire limit,
-// never below ClickHouse's own 1 GiB block bound, and never unbounded.
+// never below the default of a read without a limit, and never unbounded.
 func dataLimitDecompressedBudget(maxDataBytes uint64) uint64 {
 	const (
-		floor     = 1 << 30
+		floor     = defaultMaxPacketDecompressedBytes
 		expansion = 64
 		ceiling   = 16 << 30
 	)
@@ -336,7 +346,8 @@ type readOpts struct {
 	dataLimit   uint64
 	dataLimited bool
 	// decompressedLimit bounds the total decompressed size the frames of
-	// one compressed packet may declare. Zero leaves only the per-frame cap.
+	// one compressed packet may declare. Zero means the default,
+	// defaultMaxPacketDecompressedBytes.
 	decompressedLimit uint64
 	// refuseRows refuses a client Data or Scalar block that carries rows.
 	refuseRows bool

@@ -34,6 +34,7 @@ go_test(
     name = "chproto_test",
     srcs = [
         "addendum_test.go",
+        "block_bounds_test.go",
         "client_error_test.go",
         "codec_test.go",
         "compress_test.go",

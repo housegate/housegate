@@ -5,9 +5,11 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
+	"strconv"
+	"strings"
 	"time"
 
-	"github.com/ClickHouse/ch-go/compress"
 	"github.com/ClickHouse/ch-go/proto"
 	chcolumn "github.com/ClickHouse/clickhouse-go/v2/lib/column"
 )
@@ -92,15 +94,22 @@ type blockInfoCompat struct {
 // handles the optional field 3 added in ClickHouse 26.x. Bytes are consumed
 // from the proto.Reader (which is tee-backed), so the tee captures them.
 // Returns the number of bytes consumed for the caller to Advance the tee cursor.
+//
+// ClickHouse writes each field at most once. The decoder still takes a field
+// that repeats, but only maxBlockInfoFields of them: a BlockInfo that never
+// reaches its end sentinel must not keep the reader busy for a whole packet.
 func decodeBlockInfoCompat(r *proto.Reader) (*blockInfoCompat, int, error) {
 	info := &blockInfoCompat{BucketNum: -1}
 	consumed := 0
-	for {
+	for fields := 0; ; fields++ {
 		f, err := r.UVarInt()
 		if err != nil {
 			return nil, consumed, fmt.Errorf("BlockInfo field id: %w", err)
 		}
 		consumed += uvarintEncLen(f)
+		if f != 0 && fields == maxBlockInfoFields {
+			return nil, consumed, fmt.Errorf("%w: BlockInfo has more than %d fields", ErrMalformed, maxBlockInfoFields)
+		}
 		switch f {
 		case 0: // end sentinel
 			return info, consumed, nil
@@ -183,15 +192,18 @@ func (c *Codec) walkCompressedDataBlock() error {
 	}
 
 	var block proto.Block
-	if err := block.DecodeRawBlock(r.reader, c.Revision(), c.discardBlockResult()); err != nil {
+	if err := block.DecodeRawBlock(r.reader, c.Revision(), c.discardBlockResult(r.frames.raw.maxDecompressed)); err != nil {
 		return fmt.Errorf("compressed block raw decode: %w", err)
 	}
 	return r.assertFrameExhausted()
 }
 
-func (c *Codec) discardBlockResult() discardBlockResult {
+// discardBlockResult returns the decoder of one block's columns. budget is
+// the most bytes those columns can still take in the packet being read.
+func (c *Codec) discardBlockResult(budget uint64) discardBlockResult {
 	return discardBlockResult{
 		refuseRows: c.input.refuseRows,
+		budget:     budget,
 		serverContext: &chcolumn.ServerContext{
 			Revision:     uint64(c.Revision()),
 			VersionMajor: uint64(c.serverMajor.Load()),
@@ -215,20 +227,15 @@ func (c *Codec) walkCompressedTableColumns() error {
 }
 
 func (c *Codec) newCompressedCaptureReader() *compressedPacketReader {
-	raw := &compressedCaptureReader{codec: c, maxDecompressed: c.input.decompressed}
-	// Client frames are untrusted and go through the bounded decoder;
-	// upstream frames keep ch-go's.
-	var source io.Reader
-	if c.dir == DirFromClient {
-		source = newClientFrameReader(raw)
-	} else {
-		source = compress.NewReader(raw)
-	}
+	raw := &compressedCaptureReader{codec: c, maxDecompressed: c.decompressedLimit()}
+	// Frames go through the bounded decoder in both directions: an upstream
+	// is a peer proxy or a remote server as often as a local ClickHouse, and
+	// ch-go's decoder inflates a ZSTD frame in full before it compares the
+	// result with the size the frame declares.
 	frames := &compressedFrameBoundaryReader{
-		source:       source,
-		raw:          raw,
-		captureStart: len(c.cap.cap),
-		frameIndex:   -1,
+		source:     newClientFrameReader(raw),
+		raw:        raw,
+		frameIndex: -1,
 	}
 	return &compressedPacketReader{
 		reader: proto.NewReader(frames),
@@ -257,25 +264,24 @@ func (r *compressedPacketReader) assertFrameExhausted() error {
 	return nil
 }
 
-// compressedFrameBoundaryReader preserves frame boundaries around ch-go's
+// compressedFrameBoundaryReader preserves frame boundaries around the
 // streaming decompressor. Once frozen, it lets proto.Reader drain only bytes
 // from the current frame and returns EOF before the next frame. That exposes
 // bytes prefetched inside proto.Reader without consuming the following packet.
+//
+// The decompressed size of every frame comes from raw.sizes, which the
+// capture reader fills as each frame header passes it, so a read costs the
+// same however many frames the packet already holds.
 type compressedFrameBoundaryReader struct {
-	source       io.Reader
-	raw          *compressedCaptureReader
-	captureStart int
-	frameIndex   int
-	delivered    int
-	frozen       bool
+	source     io.Reader
+	raw        *compressedCaptureReader
+	frameIndex int
+	delivered  int
+	frozen     bool
 }
 
 func (r *compressedFrameBoundaryReader) Read(p []byte) (int, error) {
-	sizes, err := compressedFrameDataSizes(r.raw.codec.cap.cap[r.captureStart:])
-	if err != nil {
-		return 0, err
-	}
-	if r.frameIndex >= 0 && r.frameIndex < len(sizes) && r.delivered == sizes[r.frameIndex] {
+	if sizes := r.raw.sizes; r.frameIndex >= 0 && r.frameIndex < len(sizes) && r.delivered == sizes[r.frameIndex] {
 		if r.frozen {
 			return 0, io.EOF
 		}
@@ -287,10 +293,7 @@ func (r *compressedFrameBoundaryReader) Read(p []byte) (int, error) {
 	if n == 0 {
 		return 0, readErr
 	}
-	sizes, err = compressedFrameDataSizes(r.raw.codec.cap.cap[r.captureStart:])
-	if err != nil {
-		return 0, err
-	}
+	sizes := r.raw.sizes
 	if r.frameIndex < 0 {
 		r.frameIndex = 0
 	}
@@ -309,57 +312,26 @@ func (r *compressedFrameBoundaryReader) Read(p []byte) (int, error) {
 	return n, readErr
 }
 
-func compressedFrameDataSizes(raw []byte) ([]int, error) {
-	const (
-		checksumSize        = 16
-		compressHeaderSize  = 9
-		frameHeaderSize     = checksumSize + compressHeaderSize
-		compressedSizeStart = 17
-		dataSizeStart       = 21
-	)
-
-	sizes := make([]int, 0, 1)
-	for pos := 0; pos < len(raw); {
-		if len(raw)-pos < frameHeaderSize {
-			return nil, fmt.Errorf("%w: truncated compressed frame header", ErrMalformed)
-		}
-		compressedSize := uint64(binary.LittleEndian.Uint32(raw[pos+compressedSizeStart:]))
-		if compressedSize < compressHeaderSize {
-			return nil, fmt.Errorf("%w: compressed frame size %d is smaller than header", ErrMalformed, compressedSize)
-		}
-		frameSize := uint64(checksumSize) + compressedSize
-		if frameSize > uint64(len(raw)-pos) {
-			return nil, fmt.Errorf("%w: truncated compressed frame payload", ErrMalformed)
-		}
-		dataSize := uint64(binary.LittleEndian.Uint32(raw[pos+dataSizeStart:]))
-		maxInt := uint64(^uint(0) >> 1)
-		if dataSize > maxInt {
-			return nil, fmt.Errorf("%w: compressed frame data size %d overflows int", ErrMalformed, dataSize)
-		}
-		sizes = append(sizes, int(dataSize))
-		pos += int(frameSize)
-	}
-	return sizes, nil
-}
-
 // compressedCaptureReader lets the compression decoder read raw frames in
 // normal-sized chunks while preserving the exact on-wire bytes in Packet.Raw.
-// compress.Reader uses io.ReadFull for frame headers and payloads, so this
+// The frame decoder reads each frame header and payload in full, so this
 // reader never consumes beyond the current compressed frame.
 //
-// It also checks every frame header before the decoder sees it: ch-go
-// allocates the decompressed size a header declares before decompressing, so
-// a tiny frame declaring a large size is refused here, in the read that
-// completes its header, instead of after the allocation.
+// It also checks every frame header before the decoder sees it, so a tiny
+// frame declaring a large size is refused here, in the read that completes
+// its header, before anything is sized from it.
 type compressedCaptureReader struct {
 	codec *Codec
 	// maxDecompressed bounds the decompressed bytes all frames of this
-	// packet may declare together; zero leaves only the per-frame cap.
+	// packet may declare together.
 	maxDecompressed uint64
 	declared        uint64
-	header          [compressedFrameHeaderBytes]byte
-	headerN         int
-	payloadLeft     int
+	// sizes holds the decompressed size each admitted frame declares, in
+	// wire order.
+	sizes       []int
+	header      [compressedFrameHeaderBytes]byte
+	headerN     int
+	payloadLeft int
 }
 
 func (r *compressedCaptureReader) Read(p []byte) (int, error) {
@@ -417,10 +389,14 @@ func (r *compressedCaptureReader) admitFrameHeader() error {
 	if r.codec.cap.wouldExceed(int(compressedSize - compressedFrameMethodBytes)) {
 		return fmt.Errorf("%w: compressed frame payload %d exceeds the bytes left in the packet", ErrPacketTooLarge, compressedSize-compressedFrameMethodBytes)
 	}
-	if r.maxDecompressed > 0 && r.declared+dataSize > r.maxDecompressed {
+	if r.declared+dataSize > r.maxDecompressed {
 		return fmt.Errorf("%w: compressed frames declare %d decompressed bytes, at most %d allowed", ErrPacketTooLarge, r.declared+dataSize, r.maxDecompressed)
 	}
+	if len(r.sizes) == maxCompressedFramesPerPacket {
+		return fmt.Errorf("%w: packet has more than %d compressed frames", ErrPacketTooLarge, maxCompressedFramesPerPacket)
+	}
 	r.declared += dataSize
+	r.sizes = append(r.sizes, int(dataSize))
 	r.payloadLeft = int(compressedSize - compressedFrameMethodBytes)
 	return nil
 }
@@ -439,13 +415,31 @@ type discardBlockResult struct {
 	// before any column is decoded: column decoders size their buffers from
 	// the row count and value lengths the block declares.
 	refuseRows bool
+	// budget is the most bytes the block's columns can still take in the
+	// packet: what the wire limit leaves, or what the frames of a compressed
+	// packet may declare. A block whose header declares more than that is
+	// refused before a column buffer is sized from the declaration.
+	budget uint64
 }
 
-func (d discardBlockResult) DecodeResult(r *proto.Reader, version int, block proto.Block) error {
+func (d discardBlockResult) DecodeResult(r *proto.Reader, version int, block proto.Block) (err error) {
+	// The column decoders also size buffers from lengths declared inside a
+	// column's values, and panic on one that is out of range. The packet is
+	// malformed then; the process must not end with it.
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("%w: column decoder panicked: %v", ErrMalformed, p)
+		}
+	}()
 	// DecodeRawBlock only calls this for a block that is not the empty
 	// end-of-input marker (zero columns and zero rows).
 	if d.refuseRows {
 		return fmt.Errorf("%w: block declares %d columns and %d rows", ErrClientDataRefused, block.Columns, block.Rows)
+	}
+	// Every column takes at least the two length bytes of its name and type.
+	need := uint64(block.Columns) * nativeMinColumnHeaderBytes
+	if need > d.budget {
+		return fmt.Errorf("%w: block declares %d columns, more than the %d bytes left for it can hold", ErrPacketTooLarge, block.Columns, d.budget)
 	}
 	for i := 0; i < block.Columns; i++ {
 		// Column names and types are short; the bound only stops a
@@ -481,6 +475,17 @@ func (d discardBlockResult) DecodeResult(r *proto.Reader, version int, block pro
 				"%w: column [%d] %q type %q construction: %v",
 				ErrUnsupportedResultType, i, name, typeName, err,
 			)
+		}
+		// The decoder allocates for block.Rows rows before it reads the first
+		// of them, so the rows must fit in what the packet can still carry.
+		if perRow := nativeMinRowBytes(typeName); perRow > 0 {
+			if left := d.budget - need; uint64(block.Rows) > left/perRow {
+				return fmt.Errorf(
+					"%w: column [%d] %q declares %d rows of %q, more than the %d bytes left for the block can hold",
+					ErrPacketTooLarge, i, name, block.Rows, typeName, left,
+				)
+			}
+			need += uint64(block.Rows) * perRow
 		}
 		if stateful, ok := column.(chcolumn.CustomSerialization); ok {
 			if err := stateful.ReadStatePrefix(r); err != nil {
@@ -521,8 +526,135 @@ func (c *Codec) walkUncompressedBlock() error {
 	// tend to be small (system-table scans, handshake-time probes) and
 	// exercising this path with the capture reader keeps Raw bytes intact.
 	var block proto.Block
-	if err := block.DecodeRawBlock(c.r, c.Revision(), c.discardBlockResult()); err != nil {
+	budget := uint64(c.cap.remaining(defaultMaxPacketDecompressedBytes))
+	if err := block.DecodeRawBlock(c.r, c.Revision(), c.discardBlockResult(budget)); err != nil {
 		return fmt.Errorf("block raw decode: %w", err)
 	}
 	return nil
+}
+
+// nativeMinColumnHeaderBytes is the least a column's header takes in a Native
+// block: the length bytes of its name and of its type.
+const nativeMinColumnHeaderBytes = 2
+
+// nativeFixedWidths are the Native types whose values have one fixed width,
+// by the name before any parameter list.
+var nativeFixedWidths = map[string]uint64{
+	"UInt8": 1, "Int8": 1, "Bool": 1, "Enum8": 1,
+	"UInt16": 2, "Int16": 2, "Enum16": 2, "Date": 2,
+	"UInt32": 4, "Int32": 4, "Float32": 4, "Date32": 4, "DateTime": 4, "IPv4": 4, "Decimal32": 4,
+	"UInt64": 8, "Int64": 8, "Float64": 8, "DateTime64": 8, "Decimal64": 8,
+	"UInt128": 16, "Int128": 16, "UUID": 16, "IPv6": 16, "Decimal128": 16,
+	"UInt256": 32, "Int256": 32, "Decimal256": 32,
+	// Decimal(P, S) is 4 to 32 bytes wide, by its precision.
+	"Decimal": 4,
+}
+
+// nativeMinRowBytes returns a lower bound on the bytes one row of a column of
+// the given type takes in a Native block. It must never exceed what a row
+// really takes, or a legitimate block would be refused, so every type it does
+// not know counts as one byte: each ClickHouse serialization writes at least
+// that per row (a length, an offset, a null flag, a discriminator).
+func nativeMinRowBytes(typeName string) uint64 {
+	name, args, parameterised := strings.Cut(typeName, "(")
+	if parameterised {
+		var closed bool
+		if args, closed = strings.CutSuffix(args, ")"); !closed {
+			return 1
+		}
+	}
+	if width, ok := nativeFixedWidths[name]; ok {
+		return width
+	}
+	switch name {
+	case "FixedString":
+		if n, err := strconv.ParseUint(args, 10, 64); err == nil && n > 0 {
+			return n
+		}
+	case "Nullable":
+		// One null flag, then the value.
+		return satAdd(1, nativeMinRowBytes(args))
+	case "Array", "Map":
+		// One 64-bit offset; a row may hold no element.
+		return 8
+	case "Tuple":
+		if !parameterised {
+			return 1
+		}
+		var sum uint64
+		for _, element := range splitTypeList(args) {
+			// A named element is "name Type"; no type name has a space
+			// outside its parameter list.
+			if i := lastTopLevelSpace(element); i >= 0 {
+				element = element[i+1:]
+			}
+			sum = satAdd(sum, nativeMinRowBytes(element))
+		}
+		return sum
+	}
+	return 1
+}
+
+func satAdd(a, b uint64) uint64 {
+	if a+b < a {
+		return math.MaxUint64
+	}
+	return a + b
+}
+
+// splitTypeList splits the parameter list of a type at its top-level commas,
+// leaving nested lists, quoted strings and quoted names whole.
+func splitTypeList(list string) []string {
+	var (
+		parts []string
+		start int
+	)
+	scanTypeList(list, func(i int, c byte) {
+		if c == ',' {
+			parts = append(parts, strings.TrimSpace(list[start:i]))
+			start = i + 1
+		}
+	})
+	if last := strings.TrimSpace(list[start:]); last != "" || len(parts) > 0 {
+		parts = append(parts, last)
+	}
+	return parts
+}
+
+func lastTopLevelSpace(s string) int {
+	last := -1
+	scanTypeList(s, func(i int, c byte) {
+		if c == ' ' {
+			last = i
+		}
+	})
+	return last
+}
+
+// scanTypeList calls visit for every byte of s that is outside a
+// parenthesised list, a single-quoted string and a backquoted name.
+func scanTypeList(s string, visit func(i int, c byte)) {
+	var (
+		depth int
+		quote byte
+	)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote != 0:
+			if c == '\\' {
+				i++
+			} else if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '`':
+			quote = c
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+		case depth == 0:
+			visit(i, c)
+		}
+	}
 }
