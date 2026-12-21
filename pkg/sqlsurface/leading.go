@@ -180,9 +180,9 @@ func WithListLeadsASelect(sql string) bool {
 // Scanner is a cursor over one SQL text for callers that read a statement
 // token by token from its start: SQL is the text and Pos the offset of the
 // next unread byte. It is a smaller lexer than Scan. Between tokens it skips
-// whitespace (IsScannerSpace), "--" line comments, "# " and "#!" line
-// comments and block comments that do not nest; it does not read "//"
-// comments, heredocs or string escapes as Scan does. The zero Pos starts at
+// whitespace (IsScannerSpace), "--" and "//" line comments, "# " and "#!"
+// line comments and block comments that do not nest; it does not read
+// heredocs or string escapes as Scan does. The zero Pos starts at
 // the beginning of SQL, and a caller may set Pos to resume a scan.
 type Scanner struct {
 	SQL string
@@ -203,6 +203,11 @@ func (s *Scanner) Skip() error {
 			}
 			s.skipLineComment(2)
 		case s.Pos+1 < len(s.SQL) && s.SQL[s.Pos] == '-' && s.SQL[s.Pos+1] == '-':
+			s.skipLineComment(2)
+		case s.Pos+1 < len(s.SQL) && s.SQL[s.Pos] == '/' && s.SQL[s.Pos+1] == '/':
+			// ClickHouse reads "//" as a line comment wherever it stands
+			// (measured on 25.8 and 26.8); a token that hid behind one would
+			// be executed without having been read here.
 			s.skipLineComment(2)
 		case s.Pos+1 < len(s.SQL) && s.SQL[s.Pos] == '/' && s.SQL[s.Pos+1] == '*':
 			if err := s.skipBlockComment(); err != nil {
@@ -351,9 +356,9 @@ func (s *Scanner) Take(ch byte) bool {
 }
 
 // IsScannerSpace reports whether ch is whitespace to a Scanner: space, \t,
-// \n, \r or \f. Scan also takes \v as whitespace; a Scanner does not.
+// \n, \r, \f or \v, the ASCII whitespace of ClickHouse's lexer and of Scan.
 func IsScannerSpace(ch byte) bool {
-	return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f'
+	return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f' || ch == '\v'
 }
 
 // IsIdentifierStartByte reports whether ch can start an unquoted word:
