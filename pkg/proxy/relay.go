@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1949,30 +1950,6 @@ func (p *insertText) str() bool {
 	return true
 }
 
-// number takes the digits of a number: decimal ones, with an exponent after
-// them or not, or hexadecimal ones after "0x".
-func (p *insertText) number() bool {
-	tok, ok := p.peek()
-	if !ok || tok.Kind != sqlsurface.TokenWord {
-		return false
-	}
-	digits := strings.ToLower(tok.Text)
-	set := "0123456789"
-	if hex, found := strings.CutPrefix(digits, "0x"); found {
-		digits, set = hex, "0123456789abcdef"
-	} else if mantissa, exponent, found := strings.Cut(digits, "e"); found {
-		if mantissa == "" || strings.Trim(mantissa, set) != "" {
-			return false
-		}
-		digits = exponent
-	}
-	if digits == "" || strings.Trim(digits, set) != "" {
-		return false
-	}
-	p.take()
-	return true
-}
-
 // group takes a bracketed run of tokens, with the brackets inside it paired.
 func (p *insertText) group(open, closing byte) bool {
 	if !p.punct(open) {
@@ -2046,25 +2023,41 @@ func (p *insertText) column() bool {
 }
 
 // settingValue takes the value of a setting as the server reads one in an
-// INSERT: a number, a string, true or false, or a map in braces.
+// INSERT: DEFAULT, true or false, a string, a map in braces, or a number
+// with one sign before it or none.
 func (p *insertText) settingValue() bool {
-	if p.str() || p.word("TRUE") || p.word("FALSE") || p.group('{', '}') {
+	if p.word("DEFAULT") || p.word("TRUE") || p.word("FALSE") || p.str() || p.group('{', '}') {
 		return true
 	}
 	if !p.punct('-') {
 		p.punct('+')
 	}
-	if p.punct('.') {
-		return p.number()
-	}
-	if !p.number() {
+	// A number is one token to the server and several to the cursor, whose
+	// words stop at a dot and at the sign of an exponent, so it is read
+	// from the text: from where the next token begins, and up to a byte
+	// that cannot continue it.
+	if p.failed {
 		return false
 	}
-	if p.punct('.') {
-		p.number()
+	if p.loaded {
+		p.cur.Pos, p.loaded = p.start, false
 	}
+	if p.cur.SkipIgnored() != nil {
+		return false
+	}
+	end := p.cur.Pos + len(settingNumber.FindString(p.cur.SQL[p.cur.Pos:]))
+	if end == p.cur.Pos || end < len(p.cur.SQL) && sqlsurface.IsIdentifierByte(p.cur.SQL[end]) {
+		return false
+	}
+	p.cur.Pos = end
 	return true
 }
+
+// settingNumber matches a number as the server's lexer takes one: hexadecimal
+// after "0x" with an optional fraction and "p" exponent, binary after "0b",
+// or decimal, where single underscores may part the digits before the point,
+// with an optional fraction and "e" exponent.
+var settingNumber = regexp.MustCompile(`^(?:0[xX][0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?(?:[pP][+-]?[0-9]+)?|0b[01]+|(?:[0-9]+(?:_[0-9]+)*\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)`)
 
 // nothingFollows reports whether the rest of the text, from the end of the
 // last token taken, holds only what ends a statement: whitespace, closed

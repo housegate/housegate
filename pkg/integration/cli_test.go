@@ -197,6 +197,7 @@ func TestCLI_InsertValuesIntoATableNamedValues(t *testing.T) {
 		"INSERT INTO values VALUES",
 		"INSERT INTO values VALUES -- rows follow",
 		"INSERT INTO `values` VALUES;;",
+		"INSERT INTO values SETTINGS max_execution_time = 1.0e+2, max_threads = DEFAULT VALUES",
 	} {
 		if out, err := testenv.RunCLIStdin(t, bin, proxy.Addr, chEnv.Database, query, "(10),(20)\n"); err != nil {
 			t.Fatalf("%q with rows on standard input: %v\nout: %s", query, err, out)
@@ -209,7 +210,7 @@ func TestCLI_InsertValuesIntoATableNamedValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("several statements on one session: %v\nout: %s", err, out)
 	}
-	if out != "11\t396" {
-		t.Fatalf("count and sum = %q, want 11 rows that sum to 396", out)
+	if out != "13\t426" {
+		t.Fatalf("count and sum = %q, want 13 rows that sum to 426", out)
 	}
 }

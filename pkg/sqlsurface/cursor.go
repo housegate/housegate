@@ -2,9 +2,11 @@ package sqlsurface
 
 // Cursor reads the tokens of ScanWith one at a time, for a caller that
 // decides on the first few and must not lex, or copy, the rest of a long
-// statement. It lexes with ScanWith's rules and in ScanWith's order, and
-// refuses what ScanWith refuses: for any text, the tokens Next returns up to
-// its first error are the ones ScanWith puts in Surfaces.Tokens.
+// statement. It lexes with ScanWith's rules and in ScanWith's order: a text
+// ScanWith accepts yields the tokens of its Surfaces.Tokens, and a text
+// ScanWith refuses yields that error where the cursor reaches the place.
+// ScanWith returns nothing of a text it refuses; the cursor has by then
+// returned the tokens that stand before the error.
 type Cursor struct {
 	SQL  string
 	Pos  int
