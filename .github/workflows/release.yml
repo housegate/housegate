@@ -52,7 +52,9 @@ jobs:
     if: github.ref == 'refs/heads/main'
     # The environment is where the repository's settings can require a
     # reviewer or restrict the branch before this job gets its token; without
-    # such rules it changes nothing.
+    # such rules it changes nothing. Protection of the release tags
+    # (refs/tags/v*) is a repository setting too, a tag ruleset: a branch can
+    # edit its own copy of this file, so nothing written here replaces it.
     environment: release
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 45
