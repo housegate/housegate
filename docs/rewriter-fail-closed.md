@@ -116,7 +116,7 @@ rewriter:
 Configuration rules (`Config.Validate`, repeated at startup for embedding hosts):
 
 - `service_addr`, `native_library_release` and `native_library_sha256` are required; `native_library_path` is refused.
-- `native_library_release` must be the release providing the matching Polyglot library (`ffifetch.DefaultRelease`). Any other release is refused. The Go engine at `310c2a5cfb4f` uses the v0.25.0 library because both revisions pin the same Polyglot source and v0.13.5 binding.
+- `native_library_release` must be the release providing the matching Polyglot library (`ffifetch.DefaultRelease`). Any other release is refused. The Go engine and the library both come from that release (v0.27.0), built from the same Polyglot source with the v0.13.5 binding.
 - `auto` cannot be combined with `storage_integrity.enabled`. The two engines do not yet answer every statement identically, so which engine serves would depend on whether the sidecar was up at startup. Pin `engine: grpc` or `engine: native` on storage-integrity servers. This restriction will be lifted once the engines pass a zero-divergence differential on a shared corpus.
 - The agent's `materialize.engine` does not accept `auto`.
 

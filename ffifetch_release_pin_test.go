@@ -8,19 +8,19 @@ import (
 	"github.com/housegate/housegate/pkg/ffifetch"
 )
 
-// The Go-only changes after v0.25.0 still use the same Polyglot source
-// (5a25f6559a7c) and binding. Pin this exact combination until the next
-// engine release ships its own verified FFI artifacts.
+// The engine module and the FFI artifacts are those of one release, built
+// from Polyglot source 5a25f6559a7c with the binding below. Change the three
+// together.
 func TestFFIDefaultReleaseMatchesGoMod(t *testing.T) {
 	raw, err := os.ReadFile("go.mod")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ffifetch.DefaultRelease != "v0.25.0" {
+	if ffifetch.DefaultRelease != "v0.27.0" {
 		t.Fatalf("unexpected native release %s; verify the engine, binding and platform digests together", ffifetch.DefaultRelease)
 	}
 	for module, want := range map[string]string{
-		"github.com/housegate/rewriter-go":       "v0.25.1-0.20261214025759-310c2a5cfb4f",
+		"github.com/housegate/rewriter-go":       "v0.27.0",
 		"github.com/tobilg/polyglot/packages/go": "v0.13.5",
 	} {
 		pattern := regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(module) + `\s+(v\S+)`)
