@@ -396,9 +396,9 @@ func (v *EthValidator) ValidatePeerLogin(token, expectedAudience string) (string
 // its purpose is InterserverPurpose (a peer-login token is refused here, as
 // an interserver token is refused by ValidatePeerLogin), its audience is
 // expectedAudience, it is within its validity window, it was issued for this
-// method and escaped path, and its signer is a trusted peer by the rule of a
-// peer login (checkPeerSigner).
-func (v *EthValidator) ValidateInterserverRequest(token, expectedAudience, method, path string) (string, error) {
+// method and this target, byte for byte, and its signer is a trusted peer by
+// the rule of a peer login (checkPeerSigner).
+func (v *EthValidator) ValidateInterserverRequest(token, expectedAudience, method, target string) (string, error) {
 	payload, recoveredAddr, err := parsePeerToken(token, InterserverPurpose)
 	if err != nil {
 		return "", err
@@ -406,8 +406,8 @@ func (v *EthValidator) ValidateInterserverRequest(token, expectedAudience, metho
 	if payload.Aud != expectedAudience {
 		return "", fmt.Errorf("audience mismatch: got %q, expected %q", payload.Aud, expectedAudience)
 	}
-	if payload.Method != method || payload.Path != path {
-		return "", fmt.Errorf("interserver token is for %s %q, not for %s %q", payload.Method, payload.Path, method, path)
+	if payload.Method != method || payload.Target != target {
+		return "", fmt.Errorf("interserver token is for %s %q, not for %s %q", payload.Method, payload.Target, method, target)
 	}
 	if err := v.checkPeerSigner(recoveredAddr); err != nil {
 		return "", err
@@ -446,7 +446,7 @@ func parsePeerLogin(token string) (JWSPeerPayload, string, error) {
 }
 
 // parsePeerToken is parsePeerLogin for a token of the given purpose, which is
-// the only one it accepts; the method and path are empty in a peer login.
+// the only one it accepts; the method and target are empty in a peer login.
 func parsePeerToken(token, purpose string) (JWSInterserverPayload, string, error) {
 	parts := strings.Split(strings.Trim(token, "\"'"), ".")
 	if len(parts) != 3 {

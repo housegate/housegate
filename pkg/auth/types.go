@@ -177,11 +177,15 @@ const InterserverPurpose = "interserver-request"
 
 // JWSInterserverPayload is the payload of an interserver request token: the
 // claims of a peer login under InterserverPurpose, and the HTTP method and
-// escaped path of the one kind of request it authorises.
+// the target of the one request it authorises. The target is the request's
+// escaped path and, when the request has one, a question mark and its query
+// exactly as sent (http.Request.URL.RequestURI): ClickHouse names what an
+// interserver request fetches in the query, so a token bound to less would
+// authorise fetching anything else.
 type JWSInterserverPayload struct {
 	JWSPeerPayload
 	Method string `json:"method"`
-	Path   string `json:"path"`
+	Target string `json:"target"`
 }
 
 // JWSJSON is the JWS JSON Serialization shape accepted by the validator

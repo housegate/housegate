@@ -201,17 +201,20 @@ func TestInterserverRequestTokenIsBoundToItsRequest(t *testing.T) {
 	signer, _ := NewRelaySigner(peerTestKey)
 	v := NewEthValidator(nil, time.Minute, true, false, "", nil)
 	v.PeerSigners = indexerSigners{strings.ToLower(signer.Address()): true}
-	token, _ := SignInterserverRequest(signer, "42", "POST", "/a%2Fb", time.Minute)
+	token, _ := SignInterserverRequest(signer, "42", "POST", "/a%2Fb?part=1", time.Minute)
 
-	if _, err := v.ValidateInterserverRequest(token, "42", "POST", "/a%2Fb"); err != nil {
+	if _, err := v.ValidateInterserverRequest(token, "42", "POST", "/a%2Fb?part=1"); err != nil {
 		t.Fatalf("the request it was signed for: %v", err)
 	}
 	for name, tc := range map[string][3]string{
-		"another method":   {"42", "GET", "/a%2Fb"},
-		"another path":     {"42", "POST", "/a/b"},
-		"a path prefix":    {"42", "POST", "/"},
-		"another audience": {"43", "POST", "/a%2Fb"},
-		"method case":      {"42", "post", "/a%2Fb"},
+		"another method":   {"42", "GET", "/a%2Fb?part=1"},
+		"another path":     {"42", "POST", "/a/b?part=1"},
+		"a path prefix":    {"42", "POST", "/?part=1"},
+		"another query":    {"42", "POST", "/a%2Fb?part=2"},
+		"no query":         {"42", "POST", "/a%2Fb"},
+		"an empty query":   {"42", "POST", "/a%2Fb?"},
+		"another audience": {"43", "POST", "/a%2Fb?part=1"},
+		"method case":      {"42", "post", "/a%2Fb?part=1"},
 	} {
 		if _, err := v.ValidateInterserverRequest(token, tc[0], tc[1], tc[2]); err == nil {
 			t.Errorf("%s: token accepted", name)

@@ -118,11 +118,11 @@ func (s *RelaySigner) signToken(sql, purpose string) (string, error) {
 // ttl caps the token's validity window relative to now. Callers should
 // pick a value short enough to limit replay impact (a few minutes is
 // typical) but long enough to absorb clock skew between peers.
-// SignInterserverRequest returns a token that authorises interserver
-// requests of one HTTP method and escaped path to the proxy identified by
-// audience, for ttl. Any CompactSigner can mint one, so a host that injects
-// its own signer needs no method for it.
-func SignInterserverRequest(signer CompactSigner, audience, method, path string, ttl time.Duration) (string, error) {
+// SignInterserverRequest returns a token that authorises the interserver
+// request of one HTTP method and target (JWSInterserverPayload.Target) to
+// the proxy identified by audience, for ttl. Any CompactSigner can mint one,
+// so a host that injects its own signer needs no method for it.
+func SignInterserverRequest(signer CompactSigner, audience, method, target string, ttl time.Duration) (string, error) {
 	now := time.Now().Unix()
 	return signer.SignCompactJWS(JWSInterserverPayload{
 		JWSPeerPayload: JWSPeerPayload{
@@ -132,7 +132,7 @@ func SignInterserverRequest(signer CompactSigner, audience, method, path string,
 			Purpose: InterserverPurpose,
 		},
 		Method: method,
-		Path:   path,
+		Target: target,
 	})
 }
 

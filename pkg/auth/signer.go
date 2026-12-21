@@ -62,11 +62,11 @@ type PeerSigner interface {
 
 // InterserverValidator verifies the token of one interserver request and
 // returns the recovered signer address. The token must carry
-// InterserverPurpose, the audience, and the method and escaped path of the
-// request it is presented with, and its signer must be a trusted peer by the
-// rule of a peer login.
+// InterserverPurpose, the audience, and the method and target of the request
+// it is presented with, and its signer must be a trusted peer by the rule of
+// a peer login.
 type InterserverValidator interface {
-	ValidateInterserverRequest(token, expectedAudience, method, path string) (string, error)
+	ValidateInterserverRequest(token, expectedAudience, method, target string) (string, error)
 }
 
 // PeerValidator verifies peer-relay JWS tokens and returns the

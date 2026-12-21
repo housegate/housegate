@@ -1,6 +1,7 @@
 package housegate
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -82,5 +83,51 @@ func TestBuildServer_ReplicationProxyInterserverAddsListenerRunner(t *testing.T)
 	}
 	if got["replication-interserver"] != "127.0.0.1:9010" {
 		t.Fatalf("replication interserver listen addr: got %q", got["replication-interserver"])
+	}
+}
+
+// compactOnlySigner signs queries and compact tokens but no peer login: what
+// a host's own signer may look like.
+type compactOnlySigner struct{ inner *auth.RelaySigner }
+
+func (s compactOnlySigner) Address() string                      { return s.inner.Address() }
+func (s compactOnlySigner) SignToken(sql string) (string, error) { return s.inner.SignToken(sql) }
+func (s compactOnlySigner) SignCompactJWS(payload any) (string, error) {
+	return s.inner.SignCompactJWS(payload)
+}
+
+// queryOnlySigner signs queries and nothing else.
+type queryOnlySigner struct{ inner *auth.RelaySigner }
+
+func (s queryOnlySigner) Address() string                      { return s.inner.Address() }
+func (s queryOnlySigner) SignToken(sql string) (string, error) { return s.inner.SignToken(sql) }
+
+// The interserver proxy asks of the build's signer and validator what its
+// own token lane needs, not what a peer login needs: a signer that mints
+// compact tokens is enough, and one that cannot, or a validator that cannot
+// check the lane, is refused by the name of the interface it lacks.
+func TestBuildReplicationInterserverPeerAuth_AsksForItsOwnInterfaces(t *testing.T) {
+	relay, err := auth.NewRelaySigner("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	validator := auth.NewEthValidator(nil, time.Minute, true, false, "", nil)
+	defaults := config.Default()
+	cfg := &defaults
+
+	if _, ok := any(compactOnlySigner{relay}).(auth.PeerSigner); ok {
+		t.Fatal("the test signer signs peer logins; it must not")
+	}
+	if _, err := buildReplicationInterserverPeerAuth(cfg, compactOnlySigner{relay}, validator); err != nil {
+		t.Fatalf("a signer of compact tokens that signs no peer login: %v", err)
+	}
+	if _, err := buildReplicationInterserverPeerAuth(cfg, queryOnlySigner{relay}, validator); err == nil || !strings.Contains(err.Error(), "auth.CompactSigner") {
+		t.Fatalf("a signer of queries only: err = %v, want the missing interface named", err)
+	}
+	if _, err := buildReplicationInterserverPeerAuth(cfg, relay, auth.NoopValidator{}); err == nil || !strings.Contains(err.Error(), "auth.InterserverValidator") {
+		t.Fatalf("a validator of queries only: err = %v, want the missing interface named", err)
+	}
+	if _, err := buildReplicationInterserverPeerAuth(cfg, nil, validator); err == nil {
+		t.Fatal("no signer at all was accepted")
 	}
 }

@@ -48,7 +48,7 @@ func TestProxy_Run_ReplicationProxyForwardsLocalFakeUpstreams(t *testing.T) {
 			t.Errorf("peer url=%s, want /replicas/path?part=abc", r.URL.String())
 		}
 		token := r.Header.Get(replicationproxy.DefaultInterserverPeerTokenHeader)
-		if _, err := peerValidator.ValidateInterserverRequest(token, "1001", http.MethodGet, "/replicas/path"); err != nil {
+		if _, err := peerValidator.ValidateInterserverRequest(token, "1001", http.MethodGet, "/replicas/path?part=abc"); err != nil {
 			t.Errorf("peer token validation: %v", err)
 		}
 		// What leaves this proxy over plain HTTP is no peer login.
@@ -137,16 +137,25 @@ func TestProxy_Run_ReplicationProxyForwardsLocalFakeUpstreams(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRequest inbound: %v", err)
 	}
-	// A peer login for this proxy, and a token for another path, are refused.
+	// A peer login for this proxy, and a token for another path or for
+	// another part, are refused.
 	peerLogin, err := peerSigner.SignPeerLogin("1000", time.Minute)
 	if err != nil {
 		t.Fatalf("SignPeerLogin: %v", err)
 	}
-	otherPath, err := auth.SignInterserverRequest(peerSigner, "1000", http.MethodGet, "/replicas/other", time.Minute)
+	otherPath, err := auth.SignInterserverRequest(peerSigner, "1000", http.MethodGet, "/replicas/other?part=local", time.Minute)
 	if err != nil {
 		t.Fatalf("SignInterserverRequest: %v", err)
 	}
-	for name, refused := range map[string]string{"peer login": peerLogin, "token for another path": otherPath} {
+	otherPart, err := auth.SignInterserverRequest(peerSigner, "1000", http.MethodGet, "/replicas/inbound?part=other", time.Minute)
+	if err != nil {
+		t.Fatalf("SignInterserverRequest: %v", err)
+	}
+	noQuery, err := auth.SignInterserverRequest(peerSigner, "1000", http.MethodGet, "/replicas/inbound", time.Minute)
+	if err != nil {
+		t.Fatalf("SignInterserverRequest: %v", err)
+	}
+	for name, refused := range map[string]string{"peer login": peerLogin, "token for another path": otherPath, "token for another part": otherPart, "token without the query": noQuery} {
 		req := inboundReq.Clone(ctx)
 		req.Header.Set(replicationproxy.DefaultInterserverPeerUserHeader, peerSigner.Address())
 		req.Header.Set(replicationproxy.DefaultInterserverPeerTokenHeader, refused)
@@ -154,7 +163,7 @@ func TestProxy_Run_ReplicationProxyForwardsLocalFakeUpstreams(t *testing.T) {
 			t.Fatalf("inbound with a %s: status=%d body=%q, want 401", name, resp.StatusCode, body)
 		}
 	}
-	token, err := auth.SignInterserverRequest(peerSigner, "1000", http.MethodGet, "/replicas/inbound", time.Minute)
+	token, err := auth.SignInterserverRequest(peerSigner, "1000", http.MethodGet, "/replicas/inbound?part=local", time.Minute)
 	if err != nil {
 		t.Fatalf("SignInterserverRequest: %v", err)
 	}
