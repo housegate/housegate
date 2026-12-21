@@ -33,7 +33,7 @@ auth:
 
 rewriter:
   engine: native
-  native_library_release: v0.25.0   # fetched once from the rewriter-go releases and cached
+  native_library_release: v0.27.0   # fetched once from the rewriter-go releases and cached
   # The ClickHouse database that holds the tables of every logical database.
   # "default" exists in a new ClickHouse. A client that names it as its
   # database (many drivers do) is admitted, and without it every write, DDL

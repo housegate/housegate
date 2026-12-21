@@ -153,8 +153,8 @@ github.com/holiman/bloomfilter/v2 v2.0.3 h1:73e0e/V0tCydx14a0SCYS/EWCxgwLZ18CZcZ
 github.com/holiman/bloomfilter/v2 v2.0.3/go.mod h1:zpoh+gs7qcpqrHr3dB55AMiJwo0iURXE7ZOP9L9hSkA=
 github.com/holiman/uint256 v1.3.2 h1:a9EgMPSC1AAaj1SZL5zIQD3WbwTuHrMGOerLjGmM/TA=
 github.com/holiman/uint256 v1.3.2/go.mod h1:EOMSn4q6Nyt9P6efbI3bueV4e1b3dGlUCXeiRV4ng7E=
-github.com/housegate/rewriter-go v0.25.1-0.20261214025759-310c2a5cfb4f h1:snOuLLLXNn7YEEBn3ZMaRFYbq11Y9ujg+MihANxCrTo=
-github.com/housegate/rewriter-go v0.25.1-0.20261214025759-310c2a5cfb4f/go.mod h1:M5Fq0qYTiFypYMoFU571QqxLibYfYfLgFv5plvN9xKc=
+github.com/housegate/rewriter-go v0.27.0 h1:lxuwkNUwAJG+WpszMV+vKRobTuRJJ68qO7Tst8z2dkk=
+github.com/housegate/rewriter-go v0.27.0/go.mod h1:M5Fq0qYTiFypYMoFU571QqxLibYfYfLgFv5plvN9xKc=
 github.com/housegate/rewriter-proto v0.6.1-0.20261214021630-ccbea425255e h1:k+fBXU7GljdhyJn+Nuo+1gLWa4N46BzDvMBN4qjlkFE=
 github.com/housegate/rewriter-proto v0.6.1-0.20261214021630-ccbea425255e/go.mod h1:+ejCXZWmByrR9Wj/Do37ZOi5LD6J5IGcLBFxgG6/02Y=
 github.com/huin/goupnp v1.3.0 h1:UvLUlWDNpoUdYzb2TCn+MuTWtcjXKSza2n6CBdQ0xXc=

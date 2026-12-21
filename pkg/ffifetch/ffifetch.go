@@ -29,16 +29,16 @@ const DefaultBaseURL = "https://github.com/housegate/rewriter-go/releases/downlo
 // DefaultRelease is the rewriter-go release whose FFI library matches the Go
 // Polyglot binding this binary uses. TestFFIDefaultReleaseMatchesGoMod
 // pins the engine, binding and artifact together.
-const DefaultRelease = "v0.25.0"
+const DefaultRelease = "v0.27.0"
 
 // These digests are part of the binary's trust root. Update them from
 // independently verified release assets together with DefaultRelease.
 func defaultDigest(asset string) string {
 	switch asset {
 	case "libpolyglot_sql_ffi-linux-x86_64.so":
-		return "9d614df349c70855880eee001352768f277cb0ef64797b5f87a8e22f16ad4772"
+		return "c7d9d9b155bcbfa36256f59e12e38aeedb2c01e9c8ff5a2e4ef5c7320714ad25"
 	case "libpolyglot_sql_ffi-macos-arm64.dylib":
-		return "a393e5d35152231c1ca841ea9a98ca8b5cf7fece6882b4b301c8a236962694d6"
+		return "9901093e07bf2041927c6919c181a7e4901e941824de5856acd39653b4cef89c"
 	}
 	return ""
 }

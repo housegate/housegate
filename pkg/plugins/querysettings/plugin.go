@@ -129,8 +129,11 @@ var refusedWhateverTheValue = map[string]bool{
 	"analyzer_compatibility_multiple_joins_qualify_column_names": true,
 	"analyzer_inline_views":                                      true,
 	"enable_streaming_queries":                                   true,
-	"ai_function_text_default_credentials":                       true,
-	"ai_function_embedding_default_credentials":                  true,
+	// Makes the server parse a statement-level SETTINGS clause after an
+	// INSERT's FORMAT name, where the engines read inline data.
+	"allow_settings_after_format_in_insert":     true,
+	"ai_function_text_default_credentials":      true,
+	"ai_function_embedding_default_credentials": true,
 }
 
 // analyzerSettings mirrors rewriter-go internal/engine/settings.go:71-74 and
