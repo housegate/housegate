@@ -3,6 +3,7 @@ package chproto
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"math/big"
 	"strings"
 	"testing"
@@ -325,6 +326,7 @@ func TestNativeSkipper_MalformedLayoutsAreRefused(t *testing.T) {
 		"older dynamic types out of order":         {"Dynamic", cat(le64(1), uvarint(32), uvarint(2), []byte{6, 'S', 't', 'r', 'i', 'n', 'g', 5, 'I', 'n', 't', '6', '4'}, le64(0))},
 		"older dynamic type listed twice":          {"Dynamic", cat(le64(1), uvarint(32), uvarint(2), []byte{5, 'I', 'n', 't', '6', '4', 5, 'I', 'n', 't', '6', '4'}, le64(0))},
 		"older dynamic names the shared type":      {"Dynamic", cat(le64(1), uvarint(32), uvarint(1), []byte{13}, []byte("SharedVariant"), le64(0))},
+		"older dynamic lists a variant":            {"Dynamic", cat(le64(1), uvarint(32), uvarint(1), []byte{22}, []byte("Variant(String, UInt8)"), le64(0), le64(0), []byte{0, 0})},
 		"older dynamic with too many types":        {"Dynamic", cat(le64(1), uvarint(32), uvarint(255))},
 		"variant discriminator out of range":       {"Variant(String, UInt8)", cat(le64(0), []byte{2})},
 	} {
@@ -407,7 +409,8 @@ func TestNativeSkipper_OnlyThePrintedSpellingOfATypeIsWalked(t *testing.T) {
 		"JSON(max_dynamic_paths=8, max_dynamic_types=4)", "JSON(max_dynamic_paths=1024)", "JSON(max_dynamic_types=32)",
 		"JSON(max_dynamic_types=255)", "JSON(max_dynamic_paths=08)", "JSON(max_dynamic_paths=8, max_dynamic_paths=9)",
 		"JSON(SKIP b, SKIP a)", "JSON(SKIP a, SKIP a)", "JSON(SKIP a, b UInt8)", "JSON(SKIP REGEXP 'a', SKIP b)",
-		"JSON(SKIP REGEXP 'b', SKIP REGEXP 'a')", "JSON(SKIP REGEXP \"a\")", "JSON(SKIP REGEXP a)", "JSON(a UInt8, max_dynamic_paths=8)",
+		"JSON(SKIP REGEXP 'b', SKIP REGEXP 'a')", `JSON(SKIP REGEXP '^tmp$', SKIP REGEXP '^tmp')`, `JSON(SKIP REGEXP '0a', SKIP REGEXP '\'a')`,
+		`JSON(SKIP REGEXP 'a', SKIP REGEXP '')`, `JSON(SKIP REGEXP 'a\\b', SKIP REGEXP 'aZ')`, `JSON(SKIP REGEXP 'a\$')`, "JSON(SKIP REGEXP \"a\")", "JSON(SKIP REGEXP a)", "JSON(a UInt8, max_dynamic_paths=8)",
 		"JSON(a. UInt8)", "JSON(.a UInt8)", "JSON(a..b UInt8)", "JSON(`` UInt8)", "JSON(\u00e9 UInt8)", "JSON(`\u00e9` UInt8)", "JSON(a  UInt8)",
 		"JSON(a UInt8,b UInt8)", "JSON(a Unknown)", "JSON(a)",
 		"Dynamic()", "Dynamic(max_types=32)", "Dynamic(max_types = 4)", "Dynamic(max_types=255)", "Dynamic(max_types=04)",
@@ -450,7 +453,11 @@ var nativePrintedTypes = []string{
 	"JSON(a UInt8, b String)", "JSON(`1` UInt8, A UInt8, _x UInt8, `a b` UInt8, `a.b` UInt8, `a.c` UInt8, a1 UInt8)",
 	"JSON(max_dynamic_types=3, max_dynamic_paths=10, `a.b` UInt32, z Array(String), SKIP `a.z`, SKIP c, SKIP REGEXP 'x, y')",
 	"JSON(SKIP REGEXP 'a\\\\.b', SKIP REGEXP 'b', SKIP REGEXP 'it\\'s')", "JSON(a Dynamic, b JSON, c Variant(String, UInt8))",
-	"JSON(skipped UInt8)", "JSON(SKIP UInt8, SKIP skipped)", "JSON(`skip` UInt8)", "Array(JSON(a UInt8))", "Tuple(a JSON, b Dynamic)", "QBit(BFloat16, 1)", "QBit(Float32, 16)", "QBit(Float64, 9)",
+	"JSON(skipped UInt8)", "JSON(SKIP UInt8, SKIP skipped)", "JSON(`skip` UInt8)",
+	// Patterns in the order of what they are, not of how they are printed.
+	`JSON(SKIP REGEXP '^tmp', SKIP REGEXP '^tmp$')`, `JSON(SKIP REGEXP '\'a', SKIP REGEXP '0a')`, `JSON(SKIP REGEXP '')`,
+	`JSON(SKIP REGEXP '', SKIP REGEXP 'a')`, `JSON(SKIP REGEXP 'a', SKIP REGEXP 'a')`, `JSON(SKIP REGEXP 'aZ', SKIP REGEXP 'a\\b')`,
+	"Array(JSON(a UInt8))", "Tuple(a JSON, b Dynamic)", "QBit(BFloat16, 1)", "QBit(Float32, 16)", "QBit(Float64, 9)",
 }
 
 func TestNativeSkipper_PrintedSpellingsAreWalked(t *testing.T) {
@@ -496,4 +503,56 @@ func TestNativeSkipper_LowCardinalityKeysMustMatchTheRows(t *testing.T) {
 		})
 	}
 	requireExactFraming(t, "LowCardinality(String)", 3, column(3))
+}
+
+// The paths and patterns a JSON type leaves out are counted against the
+// bound on a column's type like its typed paths: a name is as long as its
+// sender likes.
+func TestNativeSkipper_JSONSkipListsAreCountedAgainstTheTypeBound(t *testing.T) {
+	list := func(item string, n int) string {
+		var b strings.Builder
+		b.WriteString("JSON(")
+		for i := 0; i < n; i++ {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			fmt.Fprintf(&b, item, i)
+		}
+		b.WriteString(")")
+		return b.String()
+	}
+	for name, item := range map[string]string{"paths": "SKIP p%06d", "patterns": "SKIP REGEXP 'p%06d'"} {
+		// The JSON itself is one node.
+		if _, walked := NativeTypeLayout(list(item, maxNativeTypeNodes-1)); !walked {
+			t.Errorf("%s: a list at the bound is not walked", name)
+		}
+		over := list(item, maxNativeTypeNodes)
+		if _, walked := NativeTypeLayout(over); walked {
+			t.Errorf("%s: a list past the bound is walked", name)
+		}
+		raw := cat(dataPrefix(DirFromClient), blockHeader(1, 1, over), make([]byte, 64))
+		if _, err := boundsCodec(DirFromClient, raw, proto.CompressionDisabled).ReadPacket(); !errors.Is(err, ErrPacketTooLarge) {
+			t.Errorf("%s: err = %v, want ErrPacketTooLarge", name, err)
+		}
+	}
+}
+
+// The name of a type that a Dynamic column lists, and the length before it,
+// are bytes of the block and are charged to its budget.
+func TestNativeSkipper_DynamicTypeNamesAreChargedToTheBudget(t *testing.T) {
+	structure := cat(le64(3), uvarint(2), []byte{5, 'U', 'I', 'n', 't', '8', 6, 'S', 't', 'r', 'i', 'n', 'g'})
+	walk := func(budget uint64) (uint64, error) {
+		s := nativeSkipper{r: proto.NewReader(bytes.NewReader(structure)), budget: budget}
+		t := &nativeType{kind: nativeDynamic}
+		err := s.prefix(t)
+		return s.budget, err
+	}
+	if left, err := walk(uint64(len(structure))); err != nil || left != 0 {
+		t.Fatalf("a budget of the structure's size: %d left, err = %v", left, err)
+	}
+	for budget := uint64(0); budget < uint64(len(structure)); budget++ {
+		if _, err := walk(budget); !errors.Is(err, ErrPacketTooLarge) {
+			t.Fatalf("a budget of %d of %d bytes: err = %v, want ErrPacketTooLarge", budget, len(structure), err)
+		}
+	}
 }

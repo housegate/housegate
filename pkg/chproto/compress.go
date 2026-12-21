@@ -161,6 +161,12 @@ func (c *Codec) walkDataBlock() error {
 }
 
 func (c *Codec) walkDataBlockWithCompression(compression proto.Compression) error {
+	if compression != proto.CompressionEnabled {
+		// Before the block name, so that it is bounded with the rest.
+		if err := c.boundUncompressedBlock(); err != nil {
+			return err
+		}
+	}
 	// block_name is always a short uncompressed string in the plaintext stream.
 	if _, err := c.str(); err != nil {
 		return fmt.Errorf("data block name: %w", err)
@@ -467,6 +473,18 @@ func (d discardBlockResult) DecodeResult(r *proto.Reader, version int, block pro
 	return nil
 }
 
+// boundUncompressedBlock gives a read without a wire limit one, where an
+// uncompressed block begins. Every byte of such a block is captured to be
+// forwarded, so the limit, the default that the frames of a compressed
+// packet get, bounds the whole block in one place: its name, BlockInfo,
+// column headers and values alike. A limit that is already set stays.
+func (c *Codec) boundUncompressedBlock() error {
+	if c.cap.limited {
+		return nil
+	}
+	return c.cap.setLimit(uint64(len(c.cap.cap)) + defaultMaxPacketDecompressedBytes)
+}
+
 // walkUncompressedBlock consumes an uncompressed Data-block body:
 //   - BlockInfo (compat decoder, handles ClickHouse 26.x field 3)
 //   - Empty-block fast path: if num_columns == 0 and num_rows == 0, consume 2 bytes
@@ -474,15 +492,8 @@ func (d discardBlockResult) DecodeResult(r *proto.Reader, version int, block pro
 //
 // Port of pkg/proxy/proxy.go:handleDataBlock uncompressed branch.
 func (c *Codec) walkUncompressedBlock() error {
-	// Every byte of an uncompressed block is captured to be forwarded. A read
-	// without a wire limit therefore gets one here, the default that the
-	// frames of a compressed packet get, counted from where the block
-	// begins: it bounds the whole block in one place, its BlockInfo, column
-	// headers and values alike.
-	if !c.cap.limited {
-		if err := c.cap.setLimit(uint64(len(c.cap.cap)) + defaultMaxPacketDecompressedBytes); err != nil {
-			return err
-		}
+	if err := c.boundUncompressedBlock(); err != nil {
+		return err
 	}
 	if _, _, err := decodeBlockInfoCompat(c.r); err != nil {
 		return fmt.Errorf("BlockInfo decode: %w", err)

@@ -36,10 +36,12 @@ type CompactSigner interface {
 	SignCompactJWS(payload any) (string, error)
 }
 
-// Compile-time guards: *RelaySigner must satisfy Signer and CompactSigner.
+// Compile-time guards: *RelaySigner must satisfy Signer and CompactSigner,
+// *EthValidator the validator of interserver request tokens.
 var (
-	_ Signer        = (*RelaySigner)(nil)
-	_ CompactSigner = (*RelaySigner)(nil)
+	_ Signer               = (*RelaySigner)(nil)
+	_ CompactSigner        = (*RelaySigner)(nil)
+	_ InterserverValidator = (*EthValidator)(nil)
 )
 
 // PeerSigner produces peer-relay JWS tokens that authenticate one

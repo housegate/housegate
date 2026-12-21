@@ -229,7 +229,10 @@ var printedTypes = []string{
 	"JSON(a UInt8, b String)", "JSON(`1` UInt8, A UInt8, _x UInt8, `a b` UInt8, `a.b` UInt8, `a.c` UInt8, a1 UInt8)",
 	"JSON(max_dynamic_types=3, max_dynamic_paths=10, `a.b` UInt32, z Array(String), SKIP `a.z`, SKIP c, SKIP REGEXP 'x, y')",
 	"JSON(SKIP REGEXP 'a\\\\.b', SKIP REGEXP 'b', SKIP REGEXP 'it\\'s')", "JSON(a Dynamic, b JSON, c Variant(String, UInt8))",
-	"JSON(skipped UInt8)", "JSON(SKIP UInt8, SKIP skipped)", "Array(JSON(a UInt8))", "Tuple(a JSON, b Dynamic)",
+	"JSON(skipped UInt8)", "JSON(SKIP UInt8, SKIP skipped)",
+	"JSON(SKIP REGEXP '^tmp', SKIP REGEXP '^tmp$')", "JSON(SKIP REGEXP '\\'a', SKIP REGEXP '0a')", "JSON(SKIP REGEXP '')",
+	"JSON(SKIP REGEXP '', SKIP REGEXP 'a')", "JSON(SKIP REGEXP 'a', SKIP REGEXP 'a')", "JSON(SKIP REGEXP 'aZ', SKIP REGEXP 'a\\\\b')",
+	"Array(JSON(a UInt8))", "Tuple(a JSON, b Dynamic)",
 	"QBit(BFloat16, 1)", "QBit(Float32, 16)", "QBit(Float64, 9)",
 }
 

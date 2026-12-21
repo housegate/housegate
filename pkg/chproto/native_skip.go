@@ -370,13 +370,22 @@ func (p *nativeTypeParser) json(t *nativeType, depth int) *nativeType {
 	)
 	group, previous := 0, ""
 	// next moves to group g, which must not lie before the current one, and
-	// within one group requires name to follow the name before it.
+	// within one group requires name to follow the name before it; a pattern
+	// may stand twice, as ClickHouse prints one that was given twice.
 	next := func(g int, name string, ok bool) bool {
-		if !ok || g < group || (g == group && (g < typed || name <= previous)) {
+		if !ok || g < group || (g == group && (g < typed || name < previous || (name == previous && g != patterns))) {
 			return false
 		}
 		group, previous = g, name
 		return true
+	}
+	// A path or a pattern to leave out shapes no value, but the list of them
+	// is as long as the name, so each is counted like a type.
+	counted := func() bool {
+		if *p.nodes++; *p.nodes > maxNativeTypeNodes {
+			p.tooLarge = true
+		}
+		return !p.tooLarge
 	}
 	for {
 		switch {
@@ -389,12 +398,15 @@ func (p *nativeTypeParser) json(t *nativeType, depth int) *nativeType {
 				return nil
 			}
 		case p.eat("SKIP REGEXP "):
+			// ClickHouse orders the patterns by what they are, not by how
+			// they are printed, so they are compared without their quotes
+			// and escapes.
 			start := p.pos
-			if ok := p.quoted('\'', false); !next(patterns, p.s[start:p.pos], ok && p.inVariant == 0) {
+			if ok := p.quoted('\'', false); !next(patterns, p.unquote(start), ok && p.inVariant == 0 && counted()) {
 				return nil
 			}
 		case p.eat("SKIP "):
-			if name, ok := p.path(); !next(skipped, name, ok && p.inVariant == 0) {
+			if name, ok := p.path(); !next(skipped, name, ok && p.inVariant == 0 && counted()) {
 				return nil
 			}
 		default:
@@ -426,19 +438,29 @@ func (p *nativeTypeParser) json(t *nativeType, depth int) *nativeType {
 func (p *nativeTypeParser) path() (string, bool) {
 	start := p.pos
 	if p.quoted('`', false) {
-		// Without the quotes and the backslash before an escaped byte.
-		var name strings.Builder
-		for i := start + 1; i < p.pos-1; i++ {
-			if p.s[i] == '\\' {
-				i++
-			}
-			name.WriteByte(p.s[i])
-		}
-		return name.String(), name.Len() > 0
+		name := p.unquote(start)
+		return name, name != ""
 	}
 	for p.word(true) != "" && p.eat(".") {
 	}
 	return p.s[start:p.pos], p.pos > start && p.s[p.pos-1] != '.'
+}
+
+// unquote returns what the quoted token from start to the cursor stands for:
+// its text without the quotes and without the backslash before an escaped
+// byte.
+func (p *nativeTypeParser) unquote(start int) string {
+	if p.pos-start < 2 {
+		return ""
+	}
+	var text strings.Builder
+	for i := start + 1; i < p.pos-1; i++ {
+		if p.s[i] == '\\' {
+			i++
+		}
+		text.WriteByte(p.s[i])
+	}
+	return text.String()
 }
 
 func (p *nativeTypeParser) eat(token string) bool {
@@ -587,11 +609,19 @@ func (s *nativeSkipper) dynamicPrefix(t *nativeType) (err error) {
 		if s.nodes++; s.nodes > maxNativeTypeNodes {
 			return fmt.Errorf("%w: Dynamic column declares %d types", ErrPacketTooLarge, count)
 		}
-		name, err := readStrBounded(s.r, int(min(s.budget, strReadChunk)))
+		// The name and its length are bytes of the block like any other.
+		if s.budget == 0 {
+			return s.tooLarge(1, 1)
+		}
+		name, err := readStrBounded(s.r, int(min(s.budget-1, strReadChunk)))
 		if err != nil {
 			return err
 		}
-		s.budget -= uint64(len(name))
+		cost := uint64(uvarintEncLen(uint64(len(name))) + len(name))
+		if cost > s.budget {
+			return s.tooLarge(cost, 1)
+		}
+		s.budget -= cost
 		if variant {
 			if (i > 0 && name <= previous) || name == shared {
 				return fmt.Errorf("%w: Dynamic column lists type %.64q after %.64q", ErrMalformed, name, previous)
@@ -603,6 +633,10 @@ func (s *nativeSkipper) dynamicPrefix(t *nativeType) (err error) {
 		element, err := s.parseAt(name, t.depth+1, variant)
 		if err != nil {
 			return err
+		}
+		// The older layout is a Variant, which holds no Variant.
+		if variant && element.kind == nativeVariant {
+			return fmt.Errorf("%w: Dynamic column lists a Variant among the types of a Variant", ErrMalformed)
 		}
 		t.dynamic = append(t.dynamic, element)
 	}

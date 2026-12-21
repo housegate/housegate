@@ -637,7 +637,8 @@ func TestReadPacket_UncompressedBlockCaptureIsBoundedWithoutAWireLimit(t *testin
 		if _, err := c.ReadPacket(); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if !c.cap.limited || c.cap.limit != len(dataPrefix(dir))+defaultMaxPacketDecompressedBytes {
+		// The block begins after the packet's type, before its name.
+		if !c.cap.limited || c.cap.limit != 1+defaultMaxPacketDecompressedBytes {
 			t.Fatalf("%s: capture limit = %d (set: %v), want the block's start plus the default", name, c.cap.limit, c.cap.limited)
 		}
 		// The limit belongs to that packet: the next one starts without it.
