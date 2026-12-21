@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,7 +19,6 @@ import (
 	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/endpointtls"
 	"github.com/housegate/housegate/pkg/plugin"
-	"github.com/housegate/housegate/pkg/sqlsurface"
 )
 
 // PacketObserver is the narrow, wire-level metrics surface the Relay
@@ -1789,297 +1787,170 @@ func (r *Relay) markSignedQueryWriteBegun(queryID string) (done func()) {
 	return func() { r.signedQueryWriteID.CompareAndSwap(id, nil) }
 }
 
-// queryMayStreamClientData reports whether the client of an INSERT sends its
-// rows as Data blocks after the query: the first empty block that follows the
-// Query then only ends the external tables, and the input ends at the second.
-// It does when the server reads the text as an INSERT whose rows are not in
-// it:
-//
-//	INSERT INTO [TABLE] name[.name] | [TABLE] FUNCTION f(...)
-//	    [(columns)] [FROM INFILE 'file' [COMPRESSION 'method']]
-//	    [SETTINGS name = value, ...]
-//	    VALUES | FORMAT name
-//
-// with no rows after VALUES or after the format name. Any other text streams
-// nothing: an INSERT with a SELECT, one whose rows are in the text, and one
-// the server does not take, which it answers with an error after the first
-// block. A client older than 26.3 cuts the text at its rows, so its
-// INSERT ... VALUES arrives as "INSERT INTO t VALUES" followed by the rows as
-// blocks; a newer one sends the rows in the text and no block.
-//
-// The text is read with the server's lexical rules (sqlsurface.Cursor), and a
-// text they do not cover, such as one with an unclosed comment or string or
-// with a non-ASCII byte between two tokens, streams nothing.
 func queryMayStreamClientData(qctx *plugin.QueryContext) bool {
 	if qctx == nil || qctx.Query == nil {
 		return false
 	}
-	p := insertText{cur: sqlsurface.Cursor{
-		SQL:  qctx.Query.Body,
-		Opts: sqlsurface.Options{AllowStringEscapes: true, DecodeIdentifierEscapes: true},
-	}}
-	if !p.word("INSERT") || !p.word("INTO") {
+	source, ok := insertSourceKeyword(qctx.Query.Body)
+	if !ok {
 		return false
 	}
-	// The name of the table is no keyword, whatever it is called, and has
-	// one part or two.
-	p.word("TABLE")
-	if p.word("FUNCTION") {
-		if !p.name() || !p.group('(', ')') {
-			return false
-		}
-	} else if !p.name() || p.punct('.') && !p.name() {
+	switch source {
+	case "VALUES", "SELECT", "WITH", "FORMAT_INLINE":
 		return false
-	}
-	if p.punct('(') && !p.columns() {
-		return false
-	}
-	// The client reads the file of FROM INFILE and sends its rows as blocks;
-	// the format may be left to the file's name.
-	infile := false
-	if p.word("FROM") {
-		if !p.word("INFILE") || !p.str() || p.word("COMPRESSION") && !p.str() {
-			return false
-		}
-		infile = true
-	}
-	if p.word("SETTINGS") {
-		for {
-			if !p.name() || !p.punct('=') || !p.settingValue() {
-				return false
-			}
-			if !p.punct(',') {
-				break
-			}
-		}
-	}
-	switch {
-	case p.word("FORMAT"):
-		if !p.name() {
-			return false
-		}
-		if infile {
-			return p.nothingFollows()
-		}
-		// The rows of a format begin right after its name: the server skips
-		// blanks, one carriage return and one line feed, and reads the rest
-		// as rows, a comment or a semicolon included.
-		rest := strings.TrimLeft(p.cur.SQL[p.cur.Pos:], " \t\f")
-		rest = strings.TrimPrefix(rest, "\r")
-		return rest == "" || rest == "\n"
-	case p.word("VALUES"):
-		// A client that streams its rows cuts the text where they begin, so
-		// blanks and comments before them are still there, and are nothing.
-		return !infile && p.nothingFollows()
 	default:
-		return infile && p.nothingFollows()
-	}
-}
-
-// insertText reads the tokens of an INSERT, one ahead. Every method that
-// takes a token reports false, and takes nothing, when the next token is not
-// the one it asks for, when there is none, and when the text cannot be lexed.
-type insertText struct {
-	cur    sqlsurface.Cursor
-	tok    sqlsurface.Token
-	loaded bool // tok is the next token; it began at or after start
-	start  int
-	failed bool
-}
-
-func (p *insertText) peek() (sqlsurface.Token, bool) {
-	if !p.loaded && !p.failed {
-		p.start = p.cur.Pos
-		tok, ok, err := p.cur.Next()
-		if err != nil || !ok {
-			p.failed = true
-		}
-		p.tok, p.loaded = tok, ok && err == nil
-	}
-	return p.tok, p.loaded
-}
-
-func (p *insertText) take() { p.loaded = false }
-
-// word takes the unquoted keyword w.
-func (p *insertText) word(w string) bool {
-	tok, ok := p.peek()
-	if !ok || tok.Kind != sqlsurface.TokenWord || !strings.EqualFold(tok.Text, w) {
-		return false
-	}
-	p.take()
-	return true
-}
-
-func (p *insertText) isPunct(b byte) bool {
-	tok, ok := p.peek()
-	return ok && tok.Kind == sqlsurface.TokenPunct && tok.Text[0] == b
-}
-
-func (p *insertText) punct(b byte) bool {
-	if !p.isPunct(b) {
-		return false
-	}
-	p.take()
-	return true
-}
-
-// name takes an identifier: a word that does not begin with a digit, or a
-// quoted name that is not empty.
-func (p *insertText) name() bool {
-	tok, ok := p.peek()
-	switch {
-	case !ok || tok.Text == "":
-		return false
-	case tok.Kind == sqlsurface.TokenWord && sqlsurface.IsIdentifierStartByte(tok.Text[0]):
-	case tok.Kind == sqlsurface.TokenQuoted:
-	default:
-		return false
-	}
-	p.take()
-	return true
-}
-
-// str takes a string literal.
-func (p *insertText) str() bool {
-	tok, ok := p.peek()
-	if !ok || tok.Kind != sqlsurface.TokenString {
-		return false
-	}
-	p.take()
-	return true
-}
-
-// group takes a bracketed run of tokens, with the brackets inside it paired.
-func (p *insertText) group(open, closing byte) bool {
-	if !p.punct(open) {
-		return false
-	}
-	for depth := 1; depth > 0; p.take() {
-		switch {
-		case p.isPunct(open):
-			depth++
-		case p.isPunct(closing):
-			depth--
-		default:
-			if _, ok := p.peek(); !ok {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// columns takes the rest of a column list whose opening parenthesis has been
-// taken: columns separated by commas, the last of which a comma may follow.
-// A subquery in parentheses is no column list.
-func (p *insertText) columns() bool {
-	for {
-		if !p.column() {
-			return false
-		}
-		if p.punct(')') {
-			return true
-		}
-		if !p.punct(',') {
-			return false
-		}
-		if p.punct(')') {
-			return true
-		}
-	}
-}
-
-// column takes a name of one part or more, or one of the matchers "*",
-// "name.*" and "COLUMNS(...)" with what modifies it (EXCEPT, APPLY, REPLACE),
-// which runs to the next comma or to the end of the list.
-func (p *insertText) column() bool {
-	matcher := p.punct('*')
-	if !matcher {
-		tok, _ := p.peek()
-		if !p.name() {
-			return false
-		}
-		matcher = tok.Kind == sqlsurface.TokenWord && strings.EqualFold(tok.Text, "COLUMNS") && p.group('(', ')')
-		for !matcher && p.punct('.') {
-			if matcher = p.punct('*'); !matcher && !p.name() {
-				return false
-			}
-		}
-	}
-	for matcher && !p.isPunct(',') && !p.isPunct(')') {
-		if p.isPunct('(') {
-			if !p.group('(', ')') {
-				return false
-			}
-			continue
-		}
-		if _, ok := p.peek(); !ok {
-			return false
-		}
-		p.take()
-	}
-	return true
-}
-
-// settingValue takes the value of a setting as the server reads one in an
-// INSERT: DEFAULT, true or false, a string, a map in braces, or a number
-// with one sign before it or none.
-func (p *insertText) settingValue() bool {
-	if p.word("DEFAULT") || p.word("TRUE") || p.word("FALSE") || p.str() || p.group('{', '}') {
 		return true
 	}
-	if !p.punct('-') {
-		p.punct('+')
-	}
-	// A number is one token to the server and several to the cursor, whose
-	// words stop at a dot and at the sign of an exponent, so it is read
-	// from the text: from where the next token begins, and up to a byte
-	// that cannot continue it.
-	if p.failed {
-		return false
-	}
-	if p.loaded {
-		p.cur.Pos, p.loaded = p.start, false
-	}
-	if p.cur.SkipIgnored() != nil {
-		return false
-	}
-	end := p.cur.Pos + len(settingNumber.FindString(p.cur.SQL[p.cur.Pos:]))
-	if end == p.cur.Pos || end < len(p.cur.SQL) && sqlsurface.IsIdentifierByte(p.cur.SQL[end]) {
-		return false
-	}
-	p.cur.Pos = end
-	return true
 }
 
-// settingNumber matches a number as the server's lexer takes one: hexadecimal
-// after "0x" with an optional fraction and "p" exponent, binary after "0b",
-// or decimal, where single underscores may part the digits before the point,
-// with an optional fraction and "e" exponent.
-var settingNumber = regexp.MustCompile(`^(?:0[xX][0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?(?:[pP][+-]?[0-9]+)?|0b[01]+|(?:[0-9]+(?:_[0-9]+)*\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)`)
+func insertSourceKeyword(sql string) (string, bool) {
+	tok, pos, ok := nextSQLToken(sql, 0)
+	if !ok || tok.kind != sqlTokenWord || tok.text != "INSERT" {
+		return "", false
+	}
 
-// nothingFollows reports whether the rest of the text, from the end of the
-// last token taken, holds only what ends a statement: whitespace, closed
-// comments, and semicolons. Anything else is something, an open comment and
-// a byte the lexer does not skip included. It reads none of a token.
-func (p *insertText) nothingFollows() bool {
-	rest := p.cur
-	if p.loaded || p.failed {
-		rest.Pos = p.start
-	}
+	depth := 0
 	for {
-		if err := rest.SkipIgnored(); err != nil {
-			return false
+		tok, next, ok := nextSQLToken(sql, pos)
+		if !ok {
+			return "", true
 		}
-		if rest.Pos >= len(rest.SQL) {
-			return true
+		pos = next
+		switch tok.kind {
+		case sqlTokenLParen:
+			depth++
+		case sqlTokenRParen:
+			if depth > 0 {
+				depth--
+			}
+		case sqlTokenWord:
+			if depth != 0 {
+				continue
+			}
+			switch tok.text {
+			case "FORMAT":
+				// `FORMAT <name> <data>` carries its rows in the query
+				// text; such a query streams no ClientData.
+				if nameTok, nameEnd, ok := nextSQLToken(sql, pos); ok && nameTok.kind == sqlTokenWord {
+					rest := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(sql[nameEnd:]), ";"))
+					if rest != "" {
+						return "FORMAT_INLINE", true
+					}
+				}
+				return tok.text, true
+			case "VALUES", "SELECT", "WITH":
+				return tok.text, true
+			}
 		}
-		if rest.SQL[rest.Pos] != ';' {
-			return false
-		}
-		rest.Pos++
 	}
+}
+
+type sqlTokenKind int
+
+const (
+	sqlTokenOther sqlTokenKind = iota
+	sqlTokenWord
+	sqlTokenLParen
+	sqlTokenRParen
+)
+
+type sqlToken struct {
+	kind sqlTokenKind
+	text string
+}
+
+func nextSQLToken(sql string, pos int) (sqlToken, int, bool) {
+	for {
+		pos = skipSQLSpaceAndComments(sql, pos)
+		if pos >= len(sql) {
+			return sqlToken{}, pos, false
+		}
+		switch sql[pos] {
+		case '\'', '"', '`':
+			pos = skipSQLQuoted(sql, pos)
+			continue
+		}
+		break
+	}
+
+	switch sql[pos] {
+	case '(':
+		return sqlToken{kind: sqlTokenLParen}, pos + 1, true
+	case ')':
+		return sqlToken{kind: sqlTokenRParen}, pos + 1, true
+	}
+	if isSQLIdentStart(sql[pos]) {
+		start := pos
+		pos++
+		for pos < len(sql) && isSQLIdentPart(sql[pos]) {
+			pos++
+		}
+		return sqlToken{
+			kind: sqlTokenWord,
+			text: strings.ToUpper(sql[start:pos]),
+		}, pos, true
+	}
+	return sqlToken{kind: sqlTokenOther}, pos + 1, true
+}
+
+func skipSQLSpaceAndComments(sql string, pos int) int {
+	for pos < len(sql) {
+		switch {
+		case sql[pos] == ' ' || sql[pos] == '\t' || sql[pos] == '\n' || sql[pos] == '\r' || sql[pos] == '\f':
+			pos++
+		case sql[pos] == '#':
+			pos = skipSQLLineComment(sql, pos+1)
+		case pos+1 < len(sql) && sql[pos] == '-' && sql[pos+1] == '-':
+			pos = skipSQLLineComment(sql, pos+2)
+		case pos+1 < len(sql) && sql[pos] == '/' && sql[pos+1] == '*':
+			pos += 2
+			for pos+1 < len(sql) && !(sql[pos] == '*' && sql[pos+1] == '/') {
+				pos++
+			}
+			if pos+1 < len(sql) {
+				pos += 2
+			}
+		default:
+			return pos
+		}
+	}
+	return pos
+}
+
+func skipSQLLineComment(sql string, pos int) int {
+	for pos < len(sql) && sql[pos] != '\n' && sql[pos] != '\r' {
+		pos++
+	}
+	return pos
+}
+
+func skipSQLQuoted(sql string, pos int) int {
+	quote := sql[pos]
+	pos++
+	for pos < len(sql) {
+		if sql[pos] == '\\' {
+			pos += 2
+			continue
+		}
+		if sql[pos] == quote {
+			pos++
+			if pos < len(sql) && sql[pos] == quote {
+				pos++
+				continue
+			}
+			return pos
+		}
+		pos++
+	}
+	return pos
+}
+
+func isSQLIdentStart(c byte) bool {
+	return c == '_' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
+}
+
+func isSQLIdentPart(c byte) bool {
+	return isSQLIdentStart(c) || c >= '0' && c <= '9'
 }
 
 // upstreamToClient frames every server packet before relaying it. Query
