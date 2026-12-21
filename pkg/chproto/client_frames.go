@@ -45,7 +45,7 @@ var (
 	clientZstdErr  error
 )
 
-// clientZstdDecoder is shared by every client frame reader. DecodeAll is safe
+// clientZstdDecoder is shared by every frame reader. DecodeAll is safe
 // for concurrent use. WithDecodeAllCapLimit stops a frame from decoding past
 // the capacity of its destination, which clientFrameReader sizes to the
 // decompressed length the frame declares, so a frame lying about its size
@@ -62,9 +62,9 @@ func clientZstdDecoder() (*zstd.Decoder, error) {
 	return clientZstd, clientZstdErr
 }
 
-// clientFrameReader decodes ClickHouse compression frames sent by a client.
-// It replaces ch-go's compress.Reader on the client side, where frames are
-// untrusted: ch-go allocates the payload and decompressed sizes a header
+// clientFrameReader decodes ClickHouse compression frames sent by a client or
+// by an upstream. It replaces ch-go's compress.Reader, because frames are
+// untrusted in both directions: ch-go allocates the payload and decompressed sizes a header
 // declares before reading anything, and its ZSTD path decodes the whole
 // stream before comparing the result with the declared size. Here the
 // payload buffer grows only with bytes actually received, LZ4 output is
@@ -113,6 +113,9 @@ func (r *clientFrameReader) next() error {
 	}
 	if dataSize > maxCompressedFrameDataBytes {
 		return fmt.Errorf("%w: compressed frame declares %d decompressed bytes, at most %d allowed", ErrPacketTooLarge, dataSize, maxCompressedFrameDataBytes)
+	}
+	if dataSize == 0 {
+		return fmt.Errorf("%w: compressed frame declares no decompressed bytes", ErrMalformed)
 	}
 
 	// The checksum covers the method byte, both sizes and the payload.

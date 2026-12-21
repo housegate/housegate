@@ -435,8 +435,6 @@ func (r serveFuncRunner) Serve(ctx context.Context, ln net.Listener) error {
 	return r.serve(ctx, ln)
 }
 
-const defaultReplicationInterserverPeerTokenTTL = time.Hour
-
 // serverListener pairs a runner with the address it should bind
 // and a human-readable label used in logs and error messages.
 type serverListener struct {
@@ -1091,7 +1089,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 	}
 
 	if cfg.ReplicationProxy.Interserver.Enabled {
-		interserverPeerAuth, err := buildReplicationInterserverPeerAuth(cfg, peerSigner, peerValidator)
+		interserverPeerAuth, err := buildReplicationInterserverPeerAuth(cfg, relaySigner, validator)
 		if err != nil {
 			return refuseStartup(err)
 		}
@@ -1177,15 +1175,23 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 	}, nil
 }
 
-func buildReplicationInterserverPeerAuth(cfg *config.Config, peerSigner auth.PeerSigner, peerValidator auth.PeerValidator) (*replicationproxy.InterserverPeerAuth, error) {
-	ttl := cfg.PeerTokenTTL.Duration
-	if ttl <= 0 {
-		ttl = defaultReplicationInterserverPeerTokenTTL
+// buildReplicationInterserverPeerAuth takes the signer and the validator of
+// the build as they are, not narrowed to the peer-login interfaces: the
+// interserver proxy has a token lane of its own, and what it needs of them
+// is that they can sign and check that lane. One that cannot is refused by
+// the name of the interface it lacks.
+func buildReplicationInterserverPeerAuth(cfg *config.Config, relaySigner auth.Signer, queryValidator auth.Validator) (*replicationproxy.InterserverPeerAuth, error) {
+	signer, ok := relaySigner.(auth.CompactSigner)
+	if relaySigner != nil && !ok {
+		return nil, fmt.Errorf("build replication interserver peer auth: the signer %T cannot sign interserver request tokens (it is no auth.CompactSigner)", relaySigner)
+	}
+	validator, ok := queryValidator.(auth.InterserverValidator)
+	if queryValidator != nil && !ok {
+		return nil, fmt.Errorf("build replication interserver peer auth: the validator %T cannot check interserver request tokens (it is no auth.InterserverValidator)", queryValidator)
 	}
 	peerAuth, err := replicationproxy.NewInterserverPeerAuth(replicationproxy.InterserverPeerAuthOptions{
-		Signer:      peerSigner,
-		Validator:   peerValidator,
-		TokenTTL:    ttl,
+		Signer:      signer,
+		Validator:   validator,
 		UserHeader:  cfg.ReplicationProxy.Interserver.PeerUserHeader,
 		TokenHeader: cfg.ReplicationProxy.Interserver.PeerTokenHeader,
 	})

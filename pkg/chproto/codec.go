@@ -73,6 +73,16 @@ type inputLimits struct {
 	refuseRows   bool
 }
 
+// decompressedLimit is the most the compression frames of the packet being
+// read may declare together: the limit of the read, or the default when the
+// read set none.
+func (c *Codec) decompressedLimit() uint64 {
+	if c.input.decompressed > 0 {
+		return c.input.decompressed
+	}
+	return defaultMaxPacketDecompressedBytes
+}
+
 // SetMaxClientControlPacketBytes overrides the on-wire cap on client packets
 // other than Data and Scalar. Zero restores DefaultMaxClientControlPacketBytes.
 func (c *Codec) SetMaxClientControlPacketBytes(n uint64) { c.maxClientControlBytes = n }
@@ -280,7 +290,17 @@ func (c *Codec) ReadPacketWithLimit(maxBytes uint64, decodeTypes ...uint64) (*Pa
 // client Data and Scalar packets while they are being captured. Other client
 // packets keep the default control-packet limit.
 func (c *Codec) ReadPacketWithDataLimit(maxDataBytes uint64, decodeTypes ...uint64) (*Packet, error) {
-	return c.readPacket(readOpts{dataLimit: maxDataBytes, dataLimited: true, decompressedLimit: dataLimitDecompressedBudget(maxDataBytes)}, decodeTypes...)
+	return c.ReadPacketWithDataLimits(maxDataBytes, dataLimitDecompressedBudget(maxDataBytes), decodeTypes...)
+}
+
+// ReadPacketWithDataLimits is ReadPacketWithDataLimit with the caller's own
+// limit on what the compression frames of the packet may declare together,
+// instead of the generous multiple of the wire limit. It is for a read that
+// expects no payload, such as an empty marker block: a block with rows is
+// still framed, so the caller can tell what it got, but a packet that would
+// inflate past maxDecompressedBytes is refused.
+func (c *Codec) ReadPacketWithDataLimits(maxDataBytes, maxDecompressedBytes uint64, decodeTypes ...uint64) (*Packet, error) {
+	return c.readPacket(readOpts{dataLimit: maxDataBytes, dataLimited: true, decompressedLimit: maxDecompressedBytes}, decodeTypes...)
 }
 
 // ReadPacketRefusingData is ReadPacket for a client stream that has no
@@ -302,10 +322,10 @@ func (c *Codec) ReadPacketRefusingData(maxDataBytes uint64, decodeTypes ...uint6
 // dataLimitDecompressedBudget bounds the total decompressed size of one
 // packet read under a wire data limit. Compressed input legitimately expands
 // many times over, so the budget is a generous multiple of the wire limit,
-// never below ClickHouse's own 1 GiB block bound, and never unbounded.
+// never below the default of a read without a limit, and never unbounded.
 func dataLimitDecompressedBudget(maxDataBytes uint64) uint64 {
 	const (
-		floor     = 1 << 30
+		floor     = defaultMaxPacketDecompressedBytes
 		expansion = 64
 		ceiling   = 16 << 30
 	)
@@ -336,7 +356,8 @@ type readOpts struct {
 	dataLimit   uint64
 	dataLimited bool
 	// decompressedLimit bounds the total decompressed size the frames of
-	// one compressed packet may declare. Zero leaves only the per-frame cap.
+	// one compressed packet may declare. Zero means the default,
+	// defaultMaxPacketDecompressedBytes.
 	decompressedLimit uint64
 	// refuseRows refuses a client Data or Scalar block that carries rows.
 	refuseRows bool
@@ -355,7 +376,9 @@ func (c *Codec) readPacket(opts readOpts, decodeTypes ...uint64) (*Packet, error
 	// bufio is empty at a packet boundary, so it's safe to drop the capture
 	// buffer from the previous packet here.
 	c.cap.reset()
-	c.input = inputLimits{}
+	// The decompressed limit of a read holds for whatever compressed packet
+	// it reads, from either side.
+	c.input = inputLimits{decompressed: opts.decompressedLimit}
 
 	typeVar, err := c.r.UVarInt()
 	if err != nil {
@@ -379,7 +402,7 @@ func (c *Codec) readPacket(opts readOpts, decodeTypes ...uint64) (*Packet, error
 			raw := c.cap.snapshot()
 			return &Packet{Type: typeVar, RawLen: len(raw), Raw: raw}, fmt.Errorf("%w: Scalar packet", ErrClientDataRefused)
 		}
-		c.input = inputLimits{decompressed: opts.decompressedLimit, refuseRows: opts.refuseRows}
+		c.input.refuseRows = opts.refuseRows
 	}
 
 	wantDecode := false

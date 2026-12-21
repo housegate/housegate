@@ -29,6 +29,13 @@ var (
 	// It is the Scanner's counterpart of ErrBareHash, which Scan returns for
 	// the same input under another text; the two values are distinct.
 	ErrScannerBareHash = errors.New("storage_integrity: # that is not followed by a space or ! opens no ClickHouse comment")
+	// ErrScannerNonASCII reports a byte >= 0x80 between tokens. Measured on
+	// ClickHouse 26.8, such a byte outside a quoted token and a comment is
+	// either Unicode whitespace (U+00A0, U+0085, U+200B, U+2028, U+3000 and
+	// U+FEFF separate tokens) or a syntax error, and the scanner reads
+	// neither: taking the byte for the start of a token would hide the tokens
+	// after it. It is the Scanner's counterpart of ErrNonASCII.
+	ErrScannerNonASCII = errors.New("storage_integrity: non-ASCII byte outside a quoted identifier, string literal or comment is not supported on the SI lane")
 )
 
 // ParseUseDatabase returns the decoded database for a standalone USE command.
@@ -79,7 +86,8 @@ func ParseUseDatabaseStrict(sql string) (string, bool, error) {
 // LeadingKeywords returns up to n leading bare words of sql, upper-cased,
 // skipping comments and whitespace with the lexer ParseUseDatabaseStrict
 // uses. It stops at the first token that is not a bare word; a lexer error
-// (an unterminated or nested block comment, a bare '#') is returned.
+// (an unterminated or nested block comment, a bare '#', a non-ASCII byte
+// between tokens) is returned.
 func LeadingKeywords(sql string, n int) ([]string, error) {
 	s := Scanner{SQL: sql}
 	var out []string
@@ -180,9 +188,9 @@ func WithListLeadsASelect(sql string) bool {
 // Scanner is a cursor over one SQL text for callers that read a statement
 // token by token from its start: SQL is the text and Pos the offset of the
 // next unread byte. It is a smaller lexer than Scan. Between tokens it skips
-// whitespace (IsScannerSpace), "--" line comments, "# " and "#!" line
-// comments and block comments that do not nest; it does not read "//"
-// comments, heredocs or string escapes as Scan does. The zero Pos starts at
+// whitespace (IsScannerSpace), "--" and "//" line comments, "# " and "#!"
+// line comments and block comments that do not nest; it does not read
+// heredocs or string escapes as Scan does. The zero Pos starts at
 // the beginning of SQL, and a caller may set Pos to resume a scan.
 type Scanner struct {
 	SQL string
@@ -190,8 +198,9 @@ type Scanner struct {
 }
 
 // Skip advances Pos past whitespace and comments. It returns
-// ErrScannerBareHash, ErrNestedBlockComment or an unterminated-comment error
-// for a span it does not read the way ClickHouse does.
+// ErrScannerBareHash, ErrNestedBlockComment, ErrScannerNonASCII or an
+// unterminated-comment error for a span it does not read the way ClickHouse
+// does.
 func (s *Scanner) Skip() error {
 	for s.Pos < len(s.SQL) {
 		switch {
@@ -204,10 +213,17 @@ func (s *Scanner) Skip() error {
 			s.skipLineComment(2)
 		case s.Pos+1 < len(s.SQL) && s.SQL[s.Pos] == '-' && s.SQL[s.Pos+1] == '-':
 			s.skipLineComment(2)
+		case s.Pos+1 < len(s.SQL) && s.SQL[s.Pos] == '/' && s.SQL[s.Pos+1] == '/':
+			// ClickHouse reads "//" as a line comment wherever it stands
+			// (measured on 25.8 and 26.8); a token that hid behind one would
+			// be executed without having been read here.
+			s.skipLineComment(2)
 		case s.Pos+1 < len(s.SQL) && s.SQL[s.Pos] == '/' && s.SQL[s.Pos+1] == '*':
 			if err := s.skipBlockComment(); err != nil {
 				return err
 			}
+		case s.SQL[s.Pos] >= 0x80:
+			return fmt.Errorf("%w at SQL byte %d", ErrScannerNonASCII, s.Pos)
 		default:
 			return nil
 		}
@@ -351,9 +367,9 @@ func (s *Scanner) Take(ch byte) bool {
 }
 
 // IsScannerSpace reports whether ch is whitespace to a Scanner: space, \t,
-// \n, \r or \f. Scan also takes \v as whitespace; a Scanner does not.
+// \n, \r, \f or \v, the ASCII whitespace of ClickHouse's lexer and of Scan.
 func IsScannerSpace(ch byte) bool {
-	return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f'
+	return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f' || ch == '\v'
 }
 
 // IsIdentifierStartByte reports whether ch can start an unquoted word:

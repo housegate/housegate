@@ -16,8 +16,13 @@ on:
         required: true
         type: string
     secrets:
+      # Not required here: the job below runs in the environment `release`,
+      # and a secret of that name stored in the environment is used instead
+      # of the one a caller passes. The caller still passes the repository
+      # secret, so the token works wherever it is stored; with neither, the
+      # tap checkout fails.
       HOMEBREW_SYNC_TOKEN:
-        required: true
+        required: false
   workflow_dispatch:
     inputs:
       tag:
@@ -35,6 +40,16 @@ permissions:
 jobs:
   homebrew:
     name: Validate and publish formula
+    # The formula is published from main only, whether release.yml calls this
+    # workflow or someone dispatches it: against another ref no job starts
+    # and no token is handed out. The step below stays as a second check.
+    if: github.ref == 'refs/heads/main'
+    # The same environment as the release job, so its protection rules
+    # (reviewers, allowed branches) and its secrets cover the token that
+    # writes to the tap. Those rules, and the protection of the release tags
+    # (refs/tags/v*), are repository settings: a branch can edit its own copy
+    # of this file, so nothing written here can stand in for them.
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:

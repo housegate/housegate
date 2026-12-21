@@ -2623,3 +2623,103 @@ func TestRelay_ClientToUpstream_RefusesRowsAfterQueryRejection(t *testing.T) {
 		t.Fatalf("abort IDs = %v, want the rejected query aborted exactly once", hooks.abortIDs)
 	}
 }
+
+// A client Data packet is forwarded as the bytes Housegate framed. One whose
+// block Housegate cannot hold to where ClickHouse would end it is therefore
+// not forwarded at all: the session ends, and no byte of the packet reaches
+// the upstream, whatever follows the block.
+func TestRelay_ClientToUpstream_DataPacketItCannotFrameIsNotForwarded(t *testing.T) {
+	const rev = 54460
+	filler := bytes.Repeat([]byte{0xEE}, 64)
+	header := func(typeName string) *proto.Buffer {
+		var b proto.Buffer
+		(proto.BlockInfo{BucketNum: -1}).Encode(&b)
+		b.PutUVarInt(1)
+		b.PutUVarInt(1)
+		b.PutString("c")
+		b.PutString(typeName)
+		b.PutBool(false)
+		return &b
+	}
+	packet := func(body []byte) []byte {
+		var b proto.Buffer
+		b.PutUVarInt(uint64(proto.ClientCodeData))
+		b.PutString("_ext")
+		return append(b.Buf, body...)
+	}
+	le64 := func(v uint64) []byte { return binary.LittleEndian.AppendUint64(nil, v) }
+
+	// A LowCardinality column of one row that declares 65 keys.
+	keys := header("LowCardinality(String)")
+	keys.Buf = append(keys.Buf, bytes.Join([][]byte{le64(1), le64(1 << 9), le64(1), {0}, le64(1 + uint64(len(filler))), {0}, filler}, nil)...)
+	// A Variant whose types are not written in the order of their names.
+	variant := header("Variant(UInt8, FixedString(64))")
+	variant.Buf = append(variant.Buf, bytes.Join([][]byte{le64(0), {1}, {7}, filler}, nil)...)
+	// A compressed block with bytes after its end in the same frame.
+	whole := header("UInt8")
+	whole.Buf = append(append(whole.Buf, 7), filler...)
+	compressor := chcompress.NewWriter(0, chcompress.LZ4)
+	if err := compressor.Compress(whole.Buf); err != nil {
+		t.Fatalf("Compress: %v", err)
+	}
+
+	for name, tc := range map[string]struct {
+		compression proto.Compression
+		data        []byte
+	}{
+		"more keys than rows":      {proto.CompressionDisabled, packet(keys.Buf)},
+		"variants out of order":    {proto.CompressionDisabled, packet(variant.Buf)},
+		"bytes after the block":    {proto.CompressionEnabled, packet(compressor.Data)},
+		"a type it does not know":  {proto.CompressionDisabled, packet(append(header("JSON").Buf, filler...))},
+		"a name in other spelling": {proto.CompressionDisabled, packet(append(header("Array( UInt8)").Buf, filler...))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clientProxy, proxyClient := net.Pipe()
+			upstreamProxy, proxyUpstream := net.Pipe()
+			defer clientProxy.Close()
+			defer upstreamProxy.Close()
+
+			upstreamBytes := make(chan []byte, 1)
+			go func() {
+				got, _ := io.ReadAll(upstreamProxy)
+				upstreamBytes <- got
+			}()
+			go func() {
+				var qb proto.Buffer
+				(&proto.Query{
+					ID: "query-a", Body: "SELECT 1",
+					Compression: tc.compression,
+					Info: proto.ClientInfo{
+						ProtocolVersion: rev, Major: 24, Minor: 1,
+						Interface: proto.InterfaceTCP,
+						Query:     proto.ClientQueryInitial,
+					},
+				}).EncodeAware(&qb, rev)
+				_, _ = clientProxy.Write(qb.Buf)
+				_, _ = clientProxy.Write(tc.data)
+				_, _ = io.Copy(io.Discard, clientProxy)
+			}()
+
+			sess := chsession.New(1, proxyClient)
+			sess.Client().SetRevision(rev)
+			up := chproto.NewCodec(proxyUpstream, chproto.DirToUpstream)
+			up.SetRevision(rev)
+			if err := sess.BindUpstream(context.Background(), up); err != nil {
+				t.Fatalf("BindUpstream: %v", err)
+			}
+			r := NewRelay(sess, plugin.NoopHooks{}, nil, nil)
+			if err := r.clientToUpstream(context.Background()); err == nil {
+				t.Fatal("clientToUpstream forwarded the packet")
+			}
+			_ = proxyUpstream.Close()
+			_ = proxyClient.Close()
+			got := <-upstreamBytes
+			if !bytes.Contains(got, []byte("SELECT 1")) {
+				t.Fatalf("the admitted query did not reach the upstream (%d bytes)", len(got))
+			}
+			if bytes.Contains(got, []byte("_ext")) || bytes.Contains(got, filler[:16]) {
+				t.Fatalf("bytes of the refused Data packet reached the upstream: %x", got)
+			}
+		})
+	}
+}

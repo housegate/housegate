@@ -435,6 +435,66 @@ func TestPermission_ViewMustStayInItsDatabase(t *testing.T) {
 	})
 }
 
+// TestPermission_AlterTableMustStayInItsDatabase: ALTER TABLE is held to the
+// rule of CREATE VIEW. ALTER TABLE ... MODIFY QUERY replaces the body of a
+// materialized view, so an ALTER that names a second database, or a table
+// hosted on another indexer, is refused whatever the account holds on both.
+func TestPermission_AlterTableMustStayInItsDatabase(t *testing.T) {
+	newState := func() *InMemoryNetworkState {
+		st := fixturePerm("foo", "alice", "bob", registry.DbAuthOwner)
+		st.DatabaseInfos["bar"] = DatabaseInfo{DatabaseId: "bar", Tables: []TableInfo{}}
+		st.DatabasePermissions["bob"]["bar"] = registry.DbAuthOwner
+		return st
+	}
+	alter := sqlmeta.StatementTypeAlterTable
+	for _, tc := range []struct {
+		name    string
+		ev      *commitgate.Event
+		foreign string // "" = allowed
+	}{
+		{"alter of one table", viewEvent(alter, "bob", "foo.t"), ""},
+		{"modify query within its database", viewEvent(alter, "bob", "foo.mv", "foo.src"), ""},
+		{"modify query reading another database", viewEvent(alter, "bob", "foo.mv", "bar.secret"), "bar"},
+		{"modify query reading both databases", viewEvent(alter, "bob", "foo.mv", "foo.src", "bar.secret"), "bar"},
+		{"modify query reading a system table", viewEvent(alter, "bob", "foo.mv", "system.numbers"), "system"},
+		{"altered table not reported first", viewEvent(alter, "bob", "bar.secret", "foo.mv"), "foo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := newPermObserver(newState()).BeforeStatement(context.Background(), tc.ev)
+			if tc.foreign == "" {
+				if err != nil {
+					t.Fatalf("expected allow, got %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected the same-database refusal, got nil")
+			}
+			if !strings.Contains(err.Error(), `database "`+tc.foreign+`"`) ||
+				!strings.Contains(err.Error(), "an ALTER TABLE may only reference its own database") {
+				t.Errorf("error should name %q and the same-database rule, got %v", tc.foreign, err)
+			}
+		})
+	}
+
+	t.Run("remote source", func(t *testing.T) {
+		ev := viewEvent(alter, "bob", "foo.mv", "foo.src")
+		ev.AccessedTables[1].IsRemote = true
+		err := newPermObserver(newState()).BeforeStatement(context.Background(), ev)
+		if err == nil || !strings.Contains(err.Error(), "hosted on another indexer") {
+			t.Fatalf("an ALTER TABLE over a table hosted on another indexer must be refused, got %v", err)
+		}
+	})
+
+	// The altered table's own database still needs Admin.
+	t.Run("write only on the database", func(t *testing.T) {
+		st := fixturePerm("foo", "alice", "bob", registry.DbAuthWrite)
+		if err := newPermObserver(st).BeforeStatement(context.Background(), viewEvent(alter, "bob", "foo.t")); err == nil {
+			t.Fatal("Write on the table's database must not satisfy ALTER TABLE")
+		}
+	})
+}
+
 // TestPermission_RenameStaysInOneDatabase: RENAME TABLE and EXCHANGE TABLES
 // (classified RENAME TABLE) may not move a name to another database
 // (housegate#330), or a view created over its own database could be renamed

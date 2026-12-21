@@ -275,10 +275,25 @@ func (o *PermissionCommitGateObserver) BeforeStatement(ctx context.Context, ev *
 // indexer is rewritten into a remote() call that carries a peer-relay JWS,
 // which ClickHouse would store in the view's DDL.
 //
+// ALTER TABLE is held to the same rule. ALTER TABLE ... MODIFY QUERY replaces
+// the body of a materialized view, so without the rule a view created within
+// its database could be pointed at another one afterwards; a mutation whose
+// subquery reads a database hosted by another indexer would store the
+// remote() call, with its peer-relay JWS, in the mutation's text; and a
+// partition moved or attached from another database is a cross-database move
+// like the RENAME that renameStaysInOneDatabase refuses. HouseGate sees an
+// ALTER only as its statement type and the tables it names, so every ALTER
+// TABLE that names a second database or a remote table is refused.
+//
 // The check runs before the per-database permission checks, so the refusal
 // names the rule rather than a missing grant on the other database.
 func viewStaysInItsDatabase(ev *commitgate.Event) error {
-	if ev.Type != sqlmeta.StatementTypeCreateView && ev.Type != sqlmeta.StatementTypeCreateMaterializedView {
+	subject := "a view or materialized view"
+	switch ev.Type {
+	case sqlmeta.StatementTypeCreateView, sqlmeta.StatementTypeCreateMaterializedView:
+	case sqlmeta.StatementTypeAlterTable:
+		subject = "an ALTER TABLE"
+	default:
 		return nil
 	}
 	if len(ev.AccessedTables) == 0 {
@@ -287,12 +302,12 @@ func viewStaysInItsDatabase(ev *commitgate.Event) error {
 	home := ev.AccessedTables[0].LogicalDatabase
 	for _, a := range ev.AccessedTables {
 		if a.LogicalDatabase != home {
-			return fmt.Errorf("permission: %s references table %q of database %q; a view or materialized view may only reference its own database %q",
-				ev.Type, a.OriginalTable, a.LogicalDatabase, home)
+			return fmt.Errorf("permission: %s references table %q of database %q; %s may only reference its own database %q",
+				ev.Type, a.OriginalTable, a.LogicalDatabase, subject, home)
 		}
 		if a.IsRemote {
-			return fmt.Errorf("permission: %s references table %q of database %q, which is hosted on another indexer; a view or materialized view may only reference its own database %q",
-				ev.Type, a.OriginalTable, a.LogicalDatabase, home)
+			return fmt.Errorf("permission: %s references table %q of database %q, which is hosted on another indexer; %s may only reference its own database %q",
+				ev.Type, a.OriginalTable, a.LogicalDatabase, subject, home)
 		}
 	}
 	return nil

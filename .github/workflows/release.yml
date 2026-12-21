@@ -14,12 +14,15 @@ name: Release
 #   - No prior tag → bootstrap to v0.1.0
 # Override by selecting `major`, `minor`, or `patch` explicitly.
 #
-# This is one workflow on purpose: the default GITHUB_TOKEN cannot
-# trigger another workflow from a tag-push event, so splitting "cut tag"
-# and "build+publish" into separate workflows would leave the second
-# stage stranded. Anyone who wants to release from a manually-pushed
-# tag can re-run this workflow with `bump=patch` after retracting the
-# bad tag, or push the tag with a PAT.
+# This is one workflow on purpose: cutting the tag and building from it
+# are one decision, made once, in one protected environment, and a second
+# workflow started by the tag push would have to be protected again on its
+# own. The tag is pushed over SSH with a deploy key, since the release tags
+# are protected and the default GITHUB_TOKEN may not create them; every
+# other step (the GitHub Release, the container image, the Homebrew sync)
+# keeps using GITHUB_TOKEN or its own token. Anyone who wants to release
+# from a manually-pushed tag can re-run this workflow with `bump=patch`
+# after retracting the bad tag.
 
 on:
   workflow_dispatch:
@@ -46,6 +49,20 @@ permissions:
 jobs:
   release:
     name: Cut, build, publish
+    # A release is cut from main only: a dispatch against another ref starts
+    # no job at all, on the runner or anywhere else. The step below stays as
+    # a second check.
+    if: github.ref == 'refs/heads/main'
+    # The environment is where the repository's settings can require a
+    # reviewer or restrict the branch before this job gets its token; without
+    # such rules it changes nothing. The tag is pushed with a deploy key
+    # that is stored in this environment only (RELEASE_TAG_DEPLOY_KEY), so
+    # the job cannot do without it; the key is handed to the step that
+    # pushes the tag and to no other. Protection of the release tags
+    # (refs/tags/v*) is a repository setting too, a tag ruleset that lets
+    # deploy keys and admins through: a branch can edit its own copy of this
+    # file, so nothing written here replaces it.
+    environment: release
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 45
     outputs:
@@ -60,10 +77,17 @@ jobs:
             exit 1
           fi
 
+      # The checkout keeps no credentials in the work tree: the steps after
+      # the tag push build and run code of the repository, and nothing they
+      # could read there may be able to write to it. The history and the tags
+      # are fetched here with the token, which is then gone from the git
+      # configuration; the steps that talk to the API or to the registry
+      # take GITHUB_TOKEN themselves.
       - name: Checkout
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Compute next tag
         id: next
@@ -136,9 +160,32 @@ jobs:
         env:
           NEW_TAG: ${{ steps.next.outputs.next }}
           REASON: ${{ steps.next.outputs.reason }}
+          # The only step that is given the deploy key.
+          RELEASE_TAG_DEPLOY_KEY: ${{ secrets.RELEASE_TAG_DEPLOY_KEY }}
         run: |
+          set -euo pipefail
+          # The tag is pushed over SSH as the deploy key, or not at all: with
+          # the secret missing there is no fallback to a token.
+          if [[ -z "${RELEASE_TAG_DEPLOY_KEY:-}" ]]; then
+            echo "::error::The secret RELEASE_TAG_DEPLOY_KEY is not set in the environment 'release'; the release tag is pushed with that deploy key and with nothing else."
+            exit 1
+          fi
+          # The key exists as a file for this step only, readable by this
+          # user only, and is removed when the step ends, however it ends.
+          umask 077
+          keydir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/release-tag.XXXXXX")"
+          trap 'rm -rf "$keydir"' EXIT
+          printf '%s\n' "$RELEASE_TAG_DEPLOY_KEY" > "$keydir/key"
+          # GitHub's Ed25519 host key, as published at
+          # https://api.github.com/meta (ssh_keys) and in GitHub's
+          # documentation of its SSH key fingerprints
+          # (SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU). No other
+          # host key is accepted and no configuration of the runner is read.
+          printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$keydir/known_hosts"
+
           git tag -a "$NEW_TAG" -m "Release $NEW_TAG ($REASON)"
-          git push origin "$NEW_TAG"
+          GIT_SSH_COMMAND="ssh -F /dev/null -i '$keydir/key' -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$keydir/known_hosts' -o GlobalKnownHostsFile=/dev/null -o HostKeyAlgorithms=ssh-ed25519 -o BatchMode=yes" \
+            git push "git@github.com:${GITHUB_REPOSITORY}.git" "refs/tags/$NEW_TAG"
 
       - uses: bazelbuild/setup-bazelisk@v3
 

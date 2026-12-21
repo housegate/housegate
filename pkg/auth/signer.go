@@ -36,10 +36,12 @@ type CompactSigner interface {
 	SignCompactJWS(payload any) (string, error)
 }
 
-// Compile-time guards: *RelaySigner must satisfy Signer and CompactSigner.
+// Compile-time guards: *RelaySigner must satisfy Signer and CompactSigner,
+// *EthValidator the validator of interserver request tokens.
 var (
-	_ Signer        = (*RelaySigner)(nil)
-	_ CompactSigner = (*RelaySigner)(nil)
+	_ Signer               = (*RelaySigner)(nil)
+	_ CompactSigner        = (*RelaySigner)(nil)
+	_ InterserverValidator = (*EthValidator)(nil)
 )
 
 // PeerSigner produces peer-relay JWS tokens that authenticate one
@@ -58,6 +60,15 @@ type PeerSigner interface {
 	// SignPeerLogin returns a JWS compact-serialized token whose
 	// payload binds (audience, iat, exp, purpose=peer-relay).
 	SignPeerLogin(audience string, ttl time.Duration) (string, error)
+}
+
+// InterserverValidator verifies the token of one interserver request and
+// returns the recovered signer address. The token must carry
+// InterserverPurpose, the audience, and the method and target of the request
+// it is presented with, and its signer must be a trusted peer by the rule of
+// a peer login.
+type InterserverValidator interface {
+	ValidateInterserverRequest(token, expectedAudience, method, target string) (string, error)
 }
 
 // PeerValidator verifies peer-relay JWS tokens and returns the

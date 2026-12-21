@@ -392,6 +392,29 @@ func (v *EthValidator) ValidatePeerLogin(token, expectedAudience string) (string
 	return recoveredAddr, nil
 }
 
+// ValidateInterserverRequest verifies the token of one interserver request:
+// its purpose is InterserverPurpose (a peer-login token is refused here, as
+// an interserver token is refused by ValidatePeerLogin), its audience is
+// expectedAudience, it is within its validity window, it was issued for this
+// method and this target, byte for byte, and its signer is a trusted peer by
+// the rule of a peer login (checkPeerSigner).
+func (v *EthValidator) ValidateInterserverRequest(token, expectedAudience, method, target string) (string, error) {
+	payload, recoveredAddr, err := parsePeerToken(token, InterserverPurpose)
+	if err != nil {
+		return "", err
+	}
+	if payload.Aud != expectedAudience {
+		return "", fmt.Errorf("audience mismatch: got %q, expected %q", payload.Aud, expectedAudience)
+	}
+	if payload.Method != method || payload.Target != target {
+		return "", fmt.Errorf("interserver token is for %s %q, not for %s %q", payload.Method, payload.Target, method, target)
+	}
+	if err := v.checkPeerSigner(recoveredAddr); err != nil {
+		return "", err
+	}
+	return recoveredAddr, nil
+}
+
 // VerifyOwnPeerLogin checks that token is an unexpired peer-relay login
 // signed by signerAddress for an audience audienceOK accepts. It lets a proxy
 // recognise a peer login it minted itself (for example the inner credential
@@ -418,50 +441,57 @@ func VerifyOwnPeerLogin(token, signerAddress string, audienceOK func(string) boo
 // of a compact peer-relay JWS and returns its payload with the recovered
 // signer address. It makes no trust decision about the signer or audience.
 func parsePeerLogin(token string) (JWSPeerPayload, string, error) {
+	payload, recoveredAddr, err := parsePeerToken(token, PeerLoginPurpose)
+	return payload.JWSPeerPayload, recoveredAddr, err
+}
+
+// parsePeerToken is parsePeerLogin for a token of the given purpose, which is
+// the only one it accepts; the method and target are empty in a peer login.
+func parsePeerToken(token, purpose string) (JWSInterserverPayload, string, error) {
 	parts := strings.Split(strings.Trim(token, "\"'"), ".")
 	if len(parts) != 3 {
-		return JWSPeerPayload{}, "", errors.New("invalid peer JWS format: expected 3 parts")
+		return JWSInterserverPayload{}, "", errors.New("invalid peer JWS format: expected 3 parts")
 	}
 
 	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return JWSPeerPayload{}, "", fmt.Errorf("invalid header encoding: %w", err)
+		return JWSInterserverPayload{}, "", fmt.Errorf("invalid header encoding: %w", err)
 	}
 	var header JWSHeader
 	if err := json.Unmarshal(headerBytes, &header); err != nil {
-		return JWSPeerPayload{}, "", fmt.Errorf("invalid header JSON: %w", err)
+		return JWSInterserverPayload{}, "", fmt.Errorf("invalid header JSON: %w", err)
 	}
 	if header.Alg != "ES256K" && header.Alg != "secp256k1" {
-		return JWSPeerPayload{}, "", fmt.Errorf("unsupported algorithm: %s", header.Alg)
+		return JWSInterserverPayload{}, "", fmt.Errorf("unsupported algorithm: %s", header.Alg)
 	}
 
 	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return JWSPeerPayload{}, "", fmt.Errorf("invalid payload encoding: %w", err)
+		return JWSInterserverPayload{}, "", fmt.Errorf("invalid payload encoding: %w", err)
 	}
-	var payload JWSPeerPayload
+	var payload JWSInterserverPayload
 	if err := json.Unmarshal(payloadBytes, &payload); err != nil {
-		return JWSPeerPayload{}, "", fmt.Errorf("invalid peer payload JSON: %w", err)
+		return JWSInterserverPayload{}, "", fmt.Errorf("invalid peer payload JSON: %w", err)
 	}
-	if payload.Purpose != PeerLoginPurpose {
-		return JWSPeerPayload{}, "", fmt.Errorf("unexpected purpose %q (want %q)", payload.Purpose, PeerLoginPurpose)
+	if payload.Purpose != purpose {
+		return JWSInterserverPayload{}, "", fmt.Errorf("unexpected purpose %q (want %q)", payload.Purpose, purpose)
 	}
 	const clockSkewTolerance int64 = 5
 	now := time.Now().Unix()
 	if payload.Iat-now > clockSkewTolerance {
-		return JWSPeerPayload{}, "", errors.New("peer token issued in the future")
+		return JWSInterserverPayload{}, "", errors.New("peer token issued in the future")
 	}
 	if payload.Exp == 0 || now-payload.Exp > clockSkewTolerance {
-		return JWSPeerPayload{}, "", fmt.Errorf("peer token expired: now=%d exp=%d", now, payload.Exp)
+		return JWSInterserverPayload{}, "", fmt.Errorf("peer token expired: now=%d exp=%d", now, payload.Exp)
 	}
 
 	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
-		return JWSPeerPayload{}, "", fmt.Errorf("invalid signature encoding: %w", err)
+		return JWSInterserverPayload{}, "", fmt.Errorf("invalid signature encoding: %w", err)
 	}
 	recoveredAddr, err := RecoverAddress(Keccak256([]byte(parts[0]+"."+parts[1])), signature)
 	if err != nil {
-		return JWSPeerPayload{}, "", fmt.Errorf("peer signature recovery failed: %w", err)
+		return JWSInterserverPayload{}, "", fmt.Errorf("peer signature recovery failed: %w", err)
 	}
 	return payload, recoveredAddr, nil
 }
