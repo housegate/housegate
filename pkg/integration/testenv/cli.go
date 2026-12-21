@@ -25,7 +25,8 @@ import (
 //	curl -sL https://clickhouse.com/install.sh | bash
 //	mv clickhouse tests/bin/
 //
-// CI does the same in a workflow step. The binary itself is gitignored.
+// CI copies it out of the ClickHouse server image it tests against. The
+// binary itself is gitignored.
 var cliBinaryRelPath = filepath.Join("tests", "bin", "clickhouse")
 
 // CLIVersion reports the installed client's actual major/minor version. The

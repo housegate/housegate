@@ -46,6 +46,14 @@ permissions:
 jobs:
   release:
     name: Cut, build, publish
+    # A release is cut from main only: a dispatch against another ref starts
+    # no job at all, on the runner or anywhere else. The step below stays as
+    # a second check.
+    if: github.ref == 'refs/heads/main'
+    # The environment is where the repository's settings can require a
+    # reviewer or restrict the branch before this job gets its token; without
+    # such rules it changes nothing.
+    environment: release
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 45
     outputs:

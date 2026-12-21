@@ -9,6 +9,10 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# No job writes to the repository, packages or checks: every job reads the
+# source and nothing else. A job that needs more names it itself.
+permissions:
+  contents: read
 
 jobs:
   release-tooling:
@@ -124,16 +128,21 @@ jobs:
       # Install the clickhouse fat binary for CLI integration tests.
       # ClickHouseCLI(t) probes tests/bin/clickhouse and t.Skip's when
       # missing, so this step is what makes the CLI cases actually run
-      # in CI. Idempotent: install.sh writes a new binary in cwd each
-      # time, but the test only cares that one exists at the path.
+      # in CI. The binary is copied out of the server image of this matrix
+      # leg, which the step above pulled and the suite runs anyway: the
+      # client has the version of the server it talks to, and nothing is
+      # downloaded and executed that the job does not already pin.
       - name: Install clickhouse client binary
+        shell: bash
         run: |
+          set -euo pipefail
           mkdir -p tests/bin
-          if [ ! -x tests/bin/clickhouse ]; then
-            curl -sSL https://clickhouse.com/install.sh | sh
-            mv clickhouse tests/bin/
-          fi
-          tests/bin/clickhouse --version
+          rm -f tests/bin/clickhouse
+          cid="$(docker create "$HOUSEGATE_CH_IMAGE")"
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+          docker cp -L "$cid:/usr/bin/clickhouse" tests/bin/clickhouse
+          chmod 0755 tests/bin/clickhouse
+          tests/bin/clickhouse client --version
 
       - name: Fetch rewriter FFI lib
         shell: bash
