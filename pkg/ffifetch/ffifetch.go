@@ -58,10 +58,18 @@ type Options struct {
 	// SHA256 is an optional hex pin; when set the download (and any cached
 	// copy) must match it.
 	SHA256 string
-	// RequireChecksum, when SHA256 is empty, makes the release's SHA256SUMS
-	// entry for the asset mandatory and checks the cached copy against it
-	// too, so a missing manifest or entry fails instead of falling back to
-	// TLS alone. A cache hit then costs one small manifest request.
+	// AllowUnverified, when SHA256 is empty, lets a release without a
+	// SHA256SUMS entry for the asset through with a warning, its integrity
+	// resting on TLS alone, and trusts a cached copy without a request. The
+	// zero value is the safe one: the release's SHA256SUMS entry is
+	// mandatory and the cached copy is checked against it too, so a missing
+	// manifest or entry fails. A cache hit then costs one small manifest
+	// request.
+	AllowUnverified bool
+	// RequireChecksum is what Fetch does unless AllowUnverified is set; it
+	// is kept for callers that set it and wins over AllowUnverified.
+	//
+	// Deprecated: leave AllowUnverified unset instead.
 	RequireChecksum bool
 	// CacheDir overrides the cache root (default
 	// os.UserCacheDir()/housegate/rewriter-ffi); layout is
@@ -140,7 +148,7 @@ func Fetch(ctx context.Context, opts Options) (string, error) {
 	if base == "" {
 		base = DefaultBaseURL
 	}
-	if opts.SHA256 == "" && opts.RequireChecksum {
+	if opts.SHA256 == "" && (opts.RequireChecksum || !opts.AllowUnverified) {
 		// The manifest entry becomes the pin, so the cached copy and the
 		// download are both held to it below.
 		want, sumsErr := releaseSum(ctx, client, base+"/"+opts.Tag+"/SHA256SUMS", asset)

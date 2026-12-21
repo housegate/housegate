@@ -41,7 +41,7 @@ func runFetchRewriterLib(name string, args []string) int {
 		DestDir:         *dest,
 		SHA256:          *sha,
 		BaseURL:         *baseURL,
-		RequireChecksum: *requireChecksum,
+		AllowUnverified: !*requireChecksum,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "fetch-rewriter-lib:", err)

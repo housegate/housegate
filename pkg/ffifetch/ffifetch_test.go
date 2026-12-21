@@ -71,7 +71,7 @@ func TestFetch_HappyPath_ThenCacheHitOffline(t *testing.T) {
 	srv := fakeRelease(t, "v9.9.9", asset, lib, sums)
 	cache := t.TempDir()
 
-	path, err := Fetch(context.Background(), Options{Tag: "v9.9.9", BaseURL: srv.URL, CacheDir: cache})
+	path, err := Fetch(context.Background(), Options{Tag: "v9.9.9", BaseURL: srv.URL, CacheDir: cache, AllowUnverified: true})
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestFetch_HappyPath_ThenCacheHitOffline(t *testing.T) {
 	}
 
 	srv.Close() // cache hit must need NO network
-	path2, err := Fetch(context.Background(), Options{Tag: "v9.9.9", BaseURL: srv.URL, CacheDir: cache})
+	path2, err := Fetch(context.Background(), Options{Tag: "v9.9.9", BaseURL: srv.URL, CacheDir: cache, AllowUnverified: true})
 	if err != nil || path2 != path {
 		t.Fatalf("cache hit: path=%q err=%v", path2, err)
 	}
@@ -102,7 +102,7 @@ func TestFetch_SumsMismatchFails(t *testing.T) {
 	defer srv.Close()
 	cache := t.TempDir()
 
-	_, err := Fetch(context.Background(), Options{Tag: "v1.0.0", BaseURL: srv.URL, CacheDir: cache})
+	_, err := Fetch(context.Background(), Options{Tag: "v1.0.0", BaseURL: srv.URL, CacheDir: cache, AllowUnverified: true})
 	if err == nil || !strings.Contains(err.Error(), "SHA256SUMS") {
 		t.Fatalf("err = %v, want SHA256SUMS mismatch", err)
 	}
@@ -120,7 +120,7 @@ func TestFetch_NoSumsAssetSucceedsWithWarning(t *testing.T) {
 	srv := fakeRelease(t, "v0.2.0", asset, lib, "") // no SHA256SUMS route → 404
 	defer srv.Close()
 
-	path, err := Fetch(context.Background(), Options{Tag: "v0.2.0", BaseURL: srv.URL, CacheDir: t.TempDir()})
+	path, err := Fetch(context.Background(), Options{Tag: "v0.2.0", BaseURL: srv.URL, CacheDir: t.TempDir(), AllowUnverified: true})
 	if err != nil {
 		t.Fatalf("Fetch without SHA256SUMS must succeed (TLS-only warning): %v", err)
 	}
@@ -192,7 +192,7 @@ func TestFetch_DestDirBypassesCacheLayout(t *testing.T) {
 	defer srv.Close()
 	dest := t.TempDir()
 
-	path, err := Fetch(context.Background(), Options{Tag: "v1.3.0", BaseURL: srv.URL, DestDir: dest})
+	path, err := Fetch(context.Background(), Options{Tag: "v1.3.0", BaseURL: srv.URL, DestDir: dest, AllowUnverified: true})
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
@@ -224,6 +224,49 @@ func TestSupported(t *testing.T) {
 		if got := Supported(platform[0], platform[1]); got != want {
 			t.Errorf("Supported(%s/%s) = %v, want %v", platform[0], platform[1], got, want)
 		}
+	}
+}
+
+// The zero value of the two switches is the safe one: a library caller that
+// sets neither gets a release without SHA256SUMS, or without an entry for the
+// library, refused, and a cached copy checked against the manifest.
+func TestFetch_ChecksumIsRequiredByDefault(t *testing.T) {
+	asset, _ := testAsset(t)
+	lib := []byte("unlisted-library")
+
+	noSums := fakeRelease(t, "v0.2.0", asset, lib, "")
+	defer noSums.Close()
+	if _, err := Fetch(context.Background(), Options{Tag: "v0.2.0", BaseURL: noSums.URL, CacheDir: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "checksum is required") {
+		t.Fatalf("release without SHA256SUMS: err = %v, want the required-checksum refusal", err)
+	}
+
+	noEntry := fakeRelease(t, "v0.2.0", asset, lib, sumOf(lib)+"  some-other-file\n")
+	defer noEntry.Close()
+	if _, err := Fetch(context.Background(), Options{Tag: "v0.2.0", BaseURL: noEntry.URL, CacheDir: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "checksum is required") {
+		t.Fatalf("manifest without the library: err = %v, want the required-checksum refusal", err)
+	}
+
+	listed := fakeRelease(t, "v0.2.0", asset, lib, sumOf(lib)+"  "+asset+"\n")
+	defer listed.Close()
+	cache := t.TempDir()
+	path, err := Fetch(context.Background(), Options{Tag: "v0.2.0", BaseURL: listed.URL, CacheDir: cache})
+	if err != nil {
+		t.Fatalf("listed library: %v", err)
+	}
+	// A cached copy that no longer matches the manifest is replaced.
+	if err := os.WriteFile(path, []byte("tampered"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Fetch(context.Background(), Options{Tag: "v0.2.0", BaseURL: listed.URL, CacheDir: cache}); err != nil {
+		t.Fatalf("refetch over a tampered cached copy: %v", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != string(lib) {
+		t.Fatalf("cached copy = %q, want the listed library", got)
+	}
+
+	// RequireChecksum wins over AllowUnverified.
+	if _, err := Fetch(context.Background(), Options{Tag: "v0.2.0", BaseURL: noSums.URL, CacheDir: t.TempDir(), RequireChecksum: true, AllowUnverified: true}); err == nil {
+		t.Fatal("RequireChecksum with AllowUnverified accepted a release without SHA256SUMS")
 	}
 }
 
