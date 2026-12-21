@@ -1816,8 +1816,12 @@ func insertSourceKeyword(sql string) (string, bool) {
 	if !ok || tok.kind != sqlTokenWord || tok.text != "INSERT" {
 		return "", false
 	}
-	// The name of the table is no keyword, whatever it is called.
-	pos = skipInsertTarget(sql, pos)
+	// The name of the table is no keyword, whatever it is called. A target
+	// the server does not take is no INSERT that streams anything.
+	pos, ok = skipInsertTarget(sql, pos)
+	if !ok {
+		return "", false
+	}
 
 	depth := 0
 	for {
@@ -1867,10 +1871,13 @@ func insertSourceKeyword(sql string) (string, bool) {
 
 // skipInsertTarget returns the offset after the target of an INSERT, given
 // the offset after the word INSERT: "INTO", an optional "TABLE", and a name
-// of one or two parts, each a word or a quoted name; or "INTO FUNCTION" and
-// the function's name, whose arguments follow in parentheses. It returns pos
-// unchanged when the text does not begin that way.
-func skipInsertTarget(sql string, pos int) int {
+// of one part or of two with a dot between them, each a word or a quoted
+// name; or "INTO FUNCTION" and the function's name, whose arguments follow
+// in parentheses. It returns pos unchanged when the text does not begin that
+// way. ok is false for a name that goes on after its second part: the
+// server takes a database and a table and no third part, and refuses the
+// statement.
+func skipInsertTarget(sql string, pos int) (end int, ok bool) {
 	// part consumes one word or quoted name and returns the word in upper
 	// case, "" for a quoted name.
 	part := func() (string, bool) {
@@ -1890,32 +1897,38 @@ func skipInsertTarget(sql string, pos int) int {
 		}
 		return strings.ToUpper(sql[start:pos]), true
 	}
-	start := pos
-	if word, ok := part(); !ok || word != "INTO" {
-		return start
+	// dot reports whether a dot follows, and steps over it.
+	dot := func() bool {
+		next := skipSQLSpaceAndComments(sql, pos)
+		if next >= len(sql) || sql[next] != '.' {
+			return false
+		}
+		pos = next + 1
+		return true
 	}
-	word, ok := part()
-	if !ok {
-		return start
+	start := pos
+	if word, found := part(); !found || word != "INTO" {
+		return start, true
+	}
+	word, found := part()
+	if !found {
+		return start, true
 	}
 	if word == "FUNCTION" || word == "TABLE" {
-		if _, ok := part(); !ok {
-			return start
+		if _, found := part(); !found {
+			return start, true
 		}
 		if word == "FUNCTION" {
-			return pos
+			return pos, true
 		}
 	}
-	for {
-		dot := skipSQLSpaceAndComments(sql, pos)
-		if dot >= len(sql) || sql[dot] != '.' {
-			return pos
-		}
-		pos = dot + 1
-		if _, ok := part(); !ok {
-			return start
-		}
+	if !dot() {
+		return pos, true
 	}
+	if _, found := part(); !found {
+		return start, true
+	}
+	return pos, !dot()
 }
 
 // nothingFollows reports whether rest holds only what ClickHouse's lexer

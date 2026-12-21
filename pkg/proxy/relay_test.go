@@ -2789,6 +2789,15 @@ func TestRelay_ClientToUpstream_ValuesInsertWithStreamedRows(t *testing.T) {
 		"a table named values, rows in the text": {"INSERT INTO values VALUES (1)", [][]byte{emptyBlock}, 0, false},
 		"values table, rows in text, a block":    {"INSERT INTO values VALUES (1)", [][]byte{emptyBlock, rowsBlock}, 0, true},
 		"a table named values, a SELECT source":  {"INSERT INTO values SELECT 1", [][]byte{emptyBlock, rowsBlock}, 0, true},
+		// A name of three parts is a syntax error to the server, which then
+		// waits for no rows: no block belongs to such a query.
+		"three parts ending in values":         {"INSERT INTO a.b.values VALUES", [][]byte{emptyBlock, rowsBlock}, 0, true},
+		"three parts":                          {"INSERT INTO a.b.c VALUES", [][]byte{emptyBlock, rowsBlock}, 0, true},
+		"three parts and only the empty block": {"INSERT INTO a.b.c VALUES", [][]byte{emptyBlock}, 0, false},
+		// A dot inside a quoted name belongs to the name.
+		"a quoted name with a dot":               {"INSERT INTO `a.values` VALUES", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
+		"a quoted database with a dot":           {"INSERT INTO \"a.b\".values VALUES", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
+		"a quoted name with a dot, a block more": {"INSERT INTO `a.values` VALUES", [][]byte{emptyBlock, rowsBlock, emptyBlock, rowsBlock}, 1, true},
 		// A setting after VALUES: the relay cannot tell what the session
 		// makes of it, and takes no rows after it.
 		"a setting after VALUES, then a block": {"INSERT INTO t VALUES SETTINGS max_threads=1", [][]byte{emptyBlock, rowsBlock}, 0, true},

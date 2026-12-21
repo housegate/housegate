@@ -1415,6 +1415,25 @@ func TestQueryMayStreamClientDataTreatsInlineFormatDataAsNoPayload(t *testing.T)
 		"INSERT INTO FUNCTION null('x UInt8') SELECT 1":  false,
 		"INSERT INTO /* c */ values /* d */ VALUES -- e": true,
 		"INSERT INTO values":                             true,
+		// A name has one part or two. The server refuses a third with a
+		// syntax error and waits for nothing.
+		"INSERT INTO a.b.values VALUES":  false,
+		"INSERT INTO a.b.c VALUES":       false,
+		"INSERT INTO a.b.c.d VALUES":     false,
+		"INSERT INTO a . b . c VALUES":   false,
+		"INSERT INTO TABLE a.b.c VALUES": false,
+		"INSERT INTO a.b.c FORMAT CSV":   false,
+		"INSERT INTO `a`.`b`.`c` VALUES": false,
+		"INSERT INTO a.b. VALUES":        false,
+		// A dot inside a quoted name is part of the name: the server reads
+		// one table, or a database and a table, and waits for the rows.
+		"INSERT INTO `a.values` VALUES":      true,
+		"INSERT INTO \"a.b\".values VALUES":  true,
+		"INSERT INTO `a.b`.`c.d` VALUES":     true,
+		"INSERT INTO `a.b`.`c.d` VALUES (1)": false,
+		"INSERT INTO a.b VALUES":             true,
+		"INSERT INTO a . b VALUES":           true,
+		"INSERT INTO a.b (c.d) VALUES":       true,
 		// A setting after VALUES is read as rows or as a setting by a
 		// setting of the session; it stays on the side that streams nothing.
 		"INSERT INTO t VALUES SETTINGS max_threads=1": false,
