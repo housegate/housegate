@@ -1,6 +1,7 @@
 package sqlsurface
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -91,5 +92,65 @@ func TestScannerSkipsSlashSlashCommentsAndVerticalTabs(t *testing.T) {
 	}
 	if !IsScannerSpace('\v') {
 		t.Fatal(`IsScannerSpace('\v') = false`)
+	}
+}
+
+// ClickHouse lexes several non-ASCII code points as whitespace (measured on
+// 26.8: U+00A0, U+0085, U+200B, U+2028, U+3000, U+FEFF) and refuses the rest
+// outside quoted tokens. The scanner reads none of them, so it refuses a
+// statement that has one between tokens instead of misreading where its
+// tokens are.
+func TestScannerRefusesNonASCIIBetweenTokens(t *testing.T) {
+	for _, space := range []string{"\u00a0", "\u0085", "\u200b", "\u2028", "\u3000", "\ufeff", "\u00e9", "\xff"} {
+		for _, sql := range []string{
+			space + "USE db2",
+			"USE" + space + "db2",
+			"USE db2" + space,
+			"USE db2;" + space,
+			"/* c */" + space + "USE db2",
+		} {
+			if db, ok, err := ParseUseDatabaseStrict(sql); !errors.Is(err, ErrScannerNonASCII) {
+				t.Errorf("ParseUseDatabaseStrict(%q) = %q, %v, %v; want ErrScannerNonASCII", sql, db, ok, err)
+			}
+			// The fail-open form reports no match, as for every scanner error.
+			if db, ok := ParseUseDatabase(sql); ok {
+				t.Errorf("ParseUseDatabase(%q) = %q, true; want no match", sql, db)
+			}
+		}
+		for _, sql := range []string{
+			space + "CREATE TEMPORARY TABLE t (a UInt8)",
+			"CREATE" + space + "TEMPORARY TABLE t (a UInt8)",
+			"CREATE OR" + space + "REPLACE TEMPORARY TABLE t (a UInt8)",
+		} {
+			if words, err := LeadingKeywords(sql, 4); !errors.Is(err, ErrScannerNonASCII) {
+				t.Errorf("LeadingKeywords(%q) = %v, %v; want ErrScannerNonASCII", sql, words, err)
+			}
+		}
+		// A column list after a table name, as an INSERT has it.
+		s := Scanner{SQL: "t" + space + "(b, a)"}
+		if _, _, _, err := s.Identifier(); err != nil {
+			t.Fatalf("Identifier: %v", err)
+		}
+		if err := s.Skip(); !errors.Is(err, ErrScannerNonASCII) {
+			t.Errorf("Skip before a column list after %q: err = %v, want ErrScannerNonASCII", space, err)
+		}
+	}
+
+	// Inside a comment or a quoted name the bytes are not between tokens.
+	for sql, want := range map[string]string{
+		"-- caf\u00e9\nUSE db2":        "db2",
+		"// \u00a0\nUSE db2":           "db2",
+		"# \u3000\nUSE db2":            "db2",
+		"/* \u200b */ USE db2":         "db2",
+		"USE `d\u00e9j\u00e0`":         "d\u00e9j\u00e0",
+		"USE \"\u00a0\" /* \ufeff */;": "\u00a0",
+	} {
+		if db, ok, err := ParseUseDatabaseStrict(sql); err != nil || !ok || db != want {
+			t.Errorf("ParseUseDatabaseStrict(%q) = %q, %v, %v; want %q", sql, db, ok, err, want)
+		}
+	}
+	// The first word of a statement is read before the byte is met.
+	if words, err := LeadingKeywords("SELECT\u00a01", 1); err != nil || len(words) != 1 || words[0] != "SELECT" {
+		t.Errorf("LeadingKeywords of one word = %v, %v; want [SELECT]", words, err)
 	}
 }

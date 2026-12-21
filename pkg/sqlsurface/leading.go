@@ -29,6 +29,13 @@ var (
 	// It is the Scanner's counterpart of ErrBareHash, which Scan returns for
 	// the same input under another text; the two values are distinct.
 	ErrScannerBareHash = errors.New("storage_integrity: # that is not followed by a space or ! opens no ClickHouse comment")
+	// ErrScannerNonASCII reports a byte >= 0x80 between tokens. Measured on
+	// ClickHouse 26.8, such a byte outside a quoted token and a comment is
+	// either Unicode whitespace (U+00A0, U+0085, U+200B, U+2028, U+3000 and
+	// U+FEFF separate tokens) or a syntax error, and the scanner reads
+	// neither: taking the byte for the start of a token would hide the tokens
+	// after it. It is the Scanner's counterpart of ErrNonASCII.
+	ErrScannerNonASCII = errors.New("storage_integrity: non-ASCII byte outside a quoted identifier, string literal or comment is not supported on the SI lane")
 )
 
 // ParseUseDatabase returns the decoded database for a standalone USE command.
@@ -79,7 +86,8 @@ func ParseUseDatabaseStrict(sql string) (string, bool, error) {
 // LeadingKeywords returns up to n leading bare words of sql, upper-cased,
 // skipping comments and whitespace with the lexer ParseUseDatabaseStrict
 // uses. It stops at the first token that is not a bare word; a lexer error
-// (an unterminated or nested block comment, a bare '#') is returned.
+// (an unterminated or nested block comment, a bare '#', a non-ASCII byte
+// between tokens) is returned.
 func LeadingKeywords(sql string, n int) ([]string, error) {
 	s := Scanner{SQL: sql}
 	var out []string
@@ -190,8 +198,9 @@ type Scanner struct {
 }
 
 // Skip advances Pos past whitespace and comments. It returns
-// ErrScannerBareHash, ErrNestedBlockComment or an unterminated-comment error
-// for a span it does not read the way ClickHouse does.
+// ErrScannerBareHash, ErrNestedBlockComment, ErrScannerNonASCII or an
+// unterminated-comment error for a span it does not read the way ClickHouse
+// does.
 func (s *Scanner) Skip() error {
 	for s.Pos < len(s.SQL) {
 		switch {
@@ -213,6 +222,8 @@ func (s *Scanner) Skip() error {
 			if err := s.skipBlockComment(); err != nil {
 				return err
 			}
+		case s.SQL[s.Pos] >= 0x80:
+			return fmt.Errorf("%w at SQL byte %d", ErrScannerNonASCII, s.Pos)
 		default:
 			return nil
 		}
