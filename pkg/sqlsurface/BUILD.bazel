@@ -3,6 +3,7 @@ load("@rules_go//go:def.bzl", "go_library", "go_test")
 go_test(
     name = "sqlsurface_test",
     srcs = [
+        "cursor_test.go",
         "leading_test.go",
         "surface_test.go",
     ],
@@ -12,6 +13,7 @@ go_test(
 go_library(
     name = "sqlsurface",
     srcs = [
+        "cursor.go",
         "leading.go",
         "surface.go",
     ],

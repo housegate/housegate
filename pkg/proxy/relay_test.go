@@ -2448,8 +2448,8 @@ func TestRelay_ClientToUpstream_IgnoresInitialEmptyDataBeforeInsertPayload(t *te
 		sql  string
 	}{
 		{
-			name: "bare native insert",
-			sql:  "INSERT INTO t",
+			name: "native insert",
+			sql:  "INSERT INTO t FORMAT Native",
 		},
 		{
 			name: "quoted identifier named select",
@@ -2788,6 +2788,16 @@ func TestRelay_ClientToUpstream_ValuesInsertWithStreamedRows(t *testing.T) {
 		"a table named values, a block too many": {"INSERT INTO values VALUES", [][]byte{emptyBlock, rowsBlock, emptyBlock, rowsBlock}, 1, true},
 		"a table named values, rows in the text": {"INSERT INTO values VALUES (1)", [][]byte{emptyBlock}, 0, false},
 		"values table, rows in text, a block":    {"INSERT INTO values VALUES (1)", [][]byte{emptyBlock, rowsBlock}, 0, true},
+		// One lexer reads the whole text, as the server's does.
+		"a dot inside a nested comment":          {"INSERT INTO a.b /* outer /* inner */ . */ FORMAT Native", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
+		"a nested comment, a block too many":     {"INSERT INTO a.b /* outer /* inner */ . */ FORMAT Native", [][]byte{emptyBlock, rowsBlock, emptyBlock, rowsBlock}, 1, true},
+		"a third part after a slash comment":     {"INSERT INTO a.b // note\n .c VALUES", [][]byte{emptyBlock, rowsBlock}, 0, true},
+		"a SELECT after a nested comment":        {"INSERT INTO t /* /* */ ' */ SELECT 1 AS /* ' */ VALUES", [][]byte{emptyBlock, rowsBlock}, 0, true},
+		"VALUES as the value of a setting":       {"INSERT INTO t SETTINGS max_threads = VALUES", [][]byte{emptyBlock, rowsBlock}, 0, true},
+		"a SELECT in the column list's place":    {"INSERT INTO t (SELECT 1)", [][]byte{emptyBlock, rowsBlock}, 0, true},
+		"no source":                              {"INSERT INTO values", [][]byte{emptyBlock, rowsBlock}, 0, true},
+		"rows after a format name, then a block": {"INSERT INTO t FORMAT Values ;", [][]byte{emptyBlock, rowsBlock}, 0, true},
+		"the rows of a file":                     {"INSERT INTO t FROM INFILE 'f.csv' FORMAT CSV;", [][]byte{emptyBlock, rowsBlock, emptyBlock}, 1, false},
 		"a table named values, a SELECT source":  {"INSERT INTO values SELECT 1", [][]byte{emptyBlock, rowsBlock}, 0, true},
 		// A name of three parts is a syntax error to the server, which then
 		// waits for no rows: no block belongs to such a query.
