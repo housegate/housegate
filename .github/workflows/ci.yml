@@ -111,6 +111,8 @@ jobs:
           - "clickhouse/clickhouse-server:26.8.37.168"
     env:
       HOUSEGATE_CH_IMAGE: ${{ matrix.ch_image }}
+      # The integration suite uses one pinned client for both server versions.
+      HOUSEGATE_CLI_IMAGE: "clickhouse/clickhouse-server:26.8.37.168"
 
     steps:
       - name: Checkout Repo
@@ -128,17 +130,17 @@ jobs:
       # Install the clickhouse fat binary for CLI integration tests.
       # ClickHouseCLI(t) probes tests/bin/clickhouse and t.Skip's when
       # missing, so this step is what makes the CLI cases actually run
-      # in CI. The binary is copied out of the server image of this matrix
-      # leg, which the step above pulled and the suite runs anyway: the
-      # client has the version of the server it talks to, and nothing is
-      # downloaded and executed that the job does not already pin.
+      # in CI. The binary is copied out of a pinned server image, the same
+      # one for both matrix legs, so nothing is downloaded and executed
+      # that the job does not pin.
       - name: Install clickhouse client binary
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p tests/bin
           rm -f tests/bin/clickhouse
-          cid="$(docker create "$HOUSEGATE_CH_IMAGE")"
+          docker pull "$HOUSEGATE_CLI_IMAGE"
+          cid="$(docker create "$HOUSEGATE_CLI_IMAGE")"
           trap 'docker rm -f "$cid" >/dev/null' EXIT
           docker cp -L "$cid:/usr/bin/clickhouse" tests/bin/clickhouse
           chmod 0755 tests/bin/clickhouse
