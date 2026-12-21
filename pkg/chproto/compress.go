@@ -376,6 +376,11 @@ func (r *compressedCaptureReader) admitFrameHeader() error {
 	if dataSize > maxCompressedFrameDataBytes {
 		return fmt.Errorf("%w: compressed frame declares %d decompressed bytes, at most %d allowed", ErrPacketTooLarge, dataSize, maxCompressedFrameDataBytes)
 	}
+	if dataSize == 0 {
+		// No writer flushes an empty buffer as a frame, and a frame without
+		// bytes has no place among the frame boundaries kept below.
+		return fmt.Errorf("%w: compressed frame declares no decompressed bytes", ErrMalformed)
+	}
 	if r.codec.cap.wouldExceed(int(compressedSize - compressedFrameMethodBytes)) {
 		return fmt.Errorf("%w: compressed frame payload %d exceeds the bytes left in the packet", ErrPacketTooLarge, compressedSize-compressedFrameMethodBytes)
 	}

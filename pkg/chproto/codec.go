@@ -75,7 +75,7 @@ type inputLimits struct {
 
 // decompressedLimit is the most the compression frames of the packet being
 // read may declare together: the limit of the read, or the default when the
-// read set none. Reads from an upstream never set one.
+// read set none.
 func (c *Codec) decompressedLimit() uint64 {
 	if c.input.decompressed > 0 {
 		return c.input.decompressed
@@ -290,7 +290,17 @@ func (c *Codec) ReadPacketWithLimit(maxBytes uint64, decodeTypes ...uint64) (*Pa
 // client Data and Scalar packets while they are being captured. Other client
 // packets keep the default control-packet limit.
 func (c *Codec) ReadPacketWithDataLimit(maxDataBytes uint64, decodeTypes ...uint64) (*Packet, error) {
-	return c.readPacket(readOpts{dataLimit: maxDataBytes, dataLimited: true, decompressedLimit: dataLimitDecompressedBudget(maxDataBytes)}, decodeTypes...)
+	return c.ReadPacketWithDataLimits(maxDataBytes, dataLimitDecompressedBudget(maxDataBytes), decodeTypes...)
+}
+
+// ReadPacketWithDataLimits is ReadPacketWithDataLimit with the caller's own
+// limit on what the compression frames of the packet may declare together,
+// instead of the generous multiple of the wire limit. It is for a read that
+// expects no payload, such as an empty marker block: a block with rows is
+// still framed, so the caller can tell what it got, but a packet that would
+// inflate past maxDecompressedBytes is refused.
+func (c *Codec) ReadPacketWithDataLimits(maxDataBytes, maxDecompressedBytes uint64, decodeTypes ...uint64) (*Packet, error) {
+	return c.readPacket(readOpts{dataLimit: maxDataBytes, dataLimited: true, decompressedLimit: maxDecompressedBytes}, decodeTypes...)
 }
 
 // ReadPacketRefusingData is ReadPacket for a client stream that has no
@@ -366,7 +376,9 @@ func (c *Codec) readPacket(opts readOpts, decodeTypes ...uint64) (*Packet, error
 	// bufio is empty at a packet boundary, so it's safe to drop the capture
 	// buffer from the previous packet here.
 	c.cap.reset()
-	c.input = inputLimits{}
+	// The decompressed limit of a read holds for whatever compressed packet
+	// it reads, from either side.
+	c.input = inputLimits{decompressed: opts.decompressedLimit}
 
 	typeVar, err := c.r.UVarInt()
 	if err != nil {
@@ -390,7 +402,7 @@ func (c *Codec) readPacket(opts readOpts, decodeTypes ...uint64) (*Packet, error
 			raw := c.cap.snapshot()
 			return &Packet{Type: typeVar, RawLen: len(raw), Raw: raw}, fmt.Errorf("%w: Scalar packet", ErrClientDataRefused)
 		}
-		c.input = inputLimits{decompressed: opts.decompressedLimit, refuseRows: opts.refuseRows}
+		c.input.refuseRows = opts.refuseRows
 	}
 
 	wantDecode := false

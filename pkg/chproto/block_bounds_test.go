@@ -547,3 +547,105 @@ func TestReadPacketWithDataLimit_RowsThatTakeNoBytesPass(t *testing.T) {
 		})
 	}
 }
+
+// The decompressed limit of a read holds for a compressed packet from an
+// upstream as it does for one from a client.
+func TestReadPacketWithLimit_HoldsUpstreamFramesToTheLimit(t *testing.T) {
+	payload := buildNativeBlockPayload(t, limitsTestRev, make(proto.ColUInt8, 2<<20))
+	raw := append(dataPrefix(DirToUpstream), buildCompressedFrame(t, payload, chcompress.ZSTD)...)
+	if len(raw) > 4<<10 {
+		t.Fatalf("test frame is %d bytes on the wire; expected a small one", len(raw))
+	}
+	if _, err := boundsCodec(DirToUpstream, raw, proto.CompressionEnabled).ReadPacketWithLimit(1 << 20); !errors.Is(err, ErrPacketTooLarge) {
+		t.Fatalf("2 MiB of frames under a 1 MiB limit: err = %v, want ErrPacketTooLarge", err)
+	}
+	if _, err := boundsCodec(DirToUpstream, raw, proto.CompressionEnabled).ReadPacketWithLimit(4 << 20); err != nil {
+		t.Fatalf("2 MiB of frames under a 4 MiB limit: %v", err)
+	}
+	if _, err := boundsCodec(DirToUpstream, raw, proto.CompressionEnabled).ReadPacket(); err != nil {
+		t.Fatalf("a read without a limit: %v", err)
+	}
+}
+
+// A read that expects an empty marker holds the frames to its own allowance,
+// not to the budget of a read that expects a payload; a small block with
+// rows is still framed, for the caller to refuse by what it is.
+func TestReadPacketWithDataLimits_HoldsFramesToTheCallersLimit(t *testing.T) {
+	const allowance = 4 << 10
+	bomb := append(dataPrefix(DirFromClient), buildCompressedFrame(t, buildNativeBlockPayload(t, limitsTestRev, make(proto.ColUInt8, 2<<20)), chcompress.ZSTD)...)
+	if len(bomb) > allowance {
+		t.Fatalf("test frame is %d bytes on the wire; expected it within the allowance", len(bomb))
+	}
+	if _, err := boundsCodec(DirFromClient, bomb, proto.CompressionEnabled).ReadPacketWithDataLimits(allowance, allowance); !errors.Is(err, ErrPacketTooLarge) {
+		t.Fatalf("err = %v, want ErrPacketTooLarge", err)
+	}
+	// The same wire limit alone lets the packet inflate.
+	if _, err := boundsCodec(DirFromClient, bomb, proto.CompressionEnabled).ReadPacketWithDataLimit(allowance); err != nil {
+		t.Fatalf("ReadPacketWithDataLimit: %v", err)
+	}
+
+	var marker proto.Buffer
+	(proto.BlockInfo{BucketNum: -1}).Encode(&marker)
+	marker.PutUVarInt(0)
+	marker.PutUVarInt(0)
+	for name, payload := range map[string][]byte{
+		"empty marker":   marker.Buf,
+		"block of a row": buildNativeBlockPayload(t, limitsTestRev, make(proto.ColUInt8, 1)),
+	} {
+		raw := append(dataPrefix(DirFromClient), buildCompressedFrame(t, payload, chcompress.LZ4)...)
+		if _, err := boundsCodec(DirFromClient, raw, proto.CompressionEnabled).ReadPacketWithDataLimits(allowance, allowance); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+}
+
+// emptyFrame is a compression frame of the given method that declares no
+// decompressed bytes, with a valid checksum.
+func emptyFrame(method byte) []byte {
+	frame := make([]byte, compressedFrameHeaderBytes)
+	frame[16] = method
+	binary.LittleEndian.PutUint32(frame[17:21], compressedFrameMethodBytes)
+	sum := city.CH128(frame[16:])
+	binary.LittleEndian.PutUint64(frame[0:8], sum.Low)
+	binary.LittleEndian.PutUint64(frame[8:16], sum.High)
+	return frame
+}
+
+// A frame that declares no decompressed bytes is malformed wherever it
+// stands: no writer produces one, and it would shift the frame boundaries the
+// reader keeps.
+func TestReadPacket_EmptyCompressedFrameIsRefused(t *testing.T) {
+	payload := buildNativeBlockPayload(t, limitsTestRev, make(proto.ColUInt8, 64))
+	half := len(payload) / 2
+	first, second := buildCompressedFrame(t, payload[:half], chcompress.LZ4), buildCompressedFrame(t, payload[half:], chcompress.LZ4)
+	for dirName, dir := range bothDirections {
+		if _, err := boundsCodec(dir, cat(dataPrefix(dir), first, second), proto.CompressionEnabled).ReadPacket(); err != nil {
+			t.Fatalf("%s, no empty frame: %v", dirName, err)
+		}
+		for _, method := range []byte{compressionMethodNone, compressionMethodLZ4, compressionMethodZSTD} {
+			empty := emptyFrame(method)
+			for position, raw := range map[string][]byte{
+				"first":  cat(dataPrefix(dir), empty, first, second),
+				"middle": cat(dataPrefix(dir), first, empty, second),
+				"last":   cat(dataPrefix(dir), first, second, empty),
+				"many":   cat(dataPrefix(dir), first, bytes.Repeat(empty, 200), second),
+			} {
+				_, err := boundsCodec(dir, raw, proto.CompressionEnabled).ReadPacket()
+				// A frame after the block's last byte belongs to the next
+				// packet, where it is refused in its turn.
+				if position == "last" {
+					if err != nil {
+						t.Fatalf("%s, method %#x, empty frame after the block: %v", dirName, method, err)
+					}
+					continue
+				}
+				if !errors.Is(err, ErrMalformed) {
+					t.Fatalf("%s, method %#x, empty frame %s: err = %v, want ErrMalformed", dirName, method, position, err)
+				}
+			}
+		}
+	}
+	if _, err := InspectClientDataPacket(cat(dataPrefix(DirFromClient), emptyFrame(compressionMethodNone), first, second), proto.CompressionEnabled); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("InspectClientDataPacket: err = %v, want ErrMalformed", err)
+	}
+}

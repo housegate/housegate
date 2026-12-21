@@ -500,7 +500,9 @@ func (r *Relay) runSynthesizedInsert(ctx context.Context, qctx *plugin.QueryCont
 		}
 	}()
 	for markerRaw == nil {
-		pkt, decErr := client.ReadPacketWithDataLimit(synthesizedMarkerAllowance, uint64(chproto.ClientQueryCode))
+		// The marker is an empty block, so its frames get the allowance too,
+		// not the budget of a read that expects a payload.
+		pkt, decErr := client.ReadPacketWithDataLimits(synthesizedMarkerAllowance, synthesizedMarkerAllowance, uint64(chproto.ClientQueryCode))
 		if errors.Is(decErr, chproto.ErrPacketTooLarge) {
 			return rejectClose(fmt.Errorf("synthesized INSERT %q received an oversized client packet: %w", q.ID, decErr))
 		}

@@ -114,6 +114,9 @@ func (r *clientFrameReader) next() error {
 	if dataSize > maxCompressedFrameDataBytes {
 		return fmt.Errorf("%w: compressed frame declares %d decompressed bytes, at most %d allowed", ErrPacketTooLarge, dataSize, maxCompressedFrameDataBytes)
 	}
+	if dataSize == 0 {
+		return fmt.Errorf("%w: compressed frame declares no decompressed bytes", ErrMalformed)
+	}
 
 	// The checksum covers the method byte, both sizes and the payload.
 	var block bytes.Buffer
