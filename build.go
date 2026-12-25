@@ -969,6 +969,8 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 	cgPlug := commitgate.NewPlugin(opts.CommitGateObservers)
 	regs = append(regs, plugin.Registration{Name: "database_authorization", Plugin: &commitgate.AuthorizationGuard{
 		Gate: cgPlug, RewriteEnabled: rwFactory != nil,
+		// A missing rewriter alone may also be an unavailable local backend.
+		PeerOnly: cfg.Shard == nil && cfg.Upstream == "" && clusterIface == nil && rwFactory == nil,
 	}, Events: []plugin.Event{plugin.EventQuery}})
 	if len(opts.CommitGateObservers) > 0 {
 		regs = append(regs, plugin.Registration{Name: "commitgate", Plugin: cgPlug, Events: []plugin.Event{

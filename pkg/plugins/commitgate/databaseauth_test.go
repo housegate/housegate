@@ -174,7 +174,7 @@ func TestDatabaseAuthorizationRequiresLocalConsumption(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, mode := range []string{"local", "forward", "forwarded", "peer", "driver", "maintenance", "operator", "routed", "anonymous", "no observer", "no rewrite", "skipped rewrite", "skipped gate", "altered packet", "mismatched action", "setting", "custom setting", "early success", "handled locally", "duplicate observer"} {
+		for _, mode := range []string{"local", "forward", "router", "router altered", "router anonymous", "router abort", "forwarded", "peer", "driver", "maintenance", "operator", "routed", "anonymous", "no observer", "no rewrite", "skipped rewrite", "skipped gate", "altered packet", "mismatched action", "setting", "custom setting", "early success", "handled locally", "duplicate observer"} {
 			t.Run(kind+"/"+mode, func(t *testing.T) {
 				client, server := net.Pipe()
 				defer client.Close()
@@ -183,10 +183,11 @@ func TestDatabaseAuthorizationRequiresLocalConsumption(t *testing.T) {
 				s := sess.State()
 				s.Identity.UserID = crypto.PubkeyToAddress(key.PublicKey).Hex()
 				sql := prefix + body
-				q := &plugin.QueryContext{Session: sess, OriginalSQL: sql, Query: &chproto.Query{Body: sql}, Authenticated: mode != "anonymous"}
+				q := &plugin.QueryContext{Session: sess, OriginalSQL: sql, Query: &chproto.Query{Body: sql}, Authenticated: mode != "anonymous" && mode != "router anonymous"}
 				obs := &ddlObserver{kind: sqlmeta.StatementTypeCreateTable}
 				gate := commitgate.NewPlugin([]commitgate.Observer{obs})
-				guard := &commitgate.AuthorizationGuard{Gate: gate, RewriteEnabled: mode != "no rewrite"}
+				router := strings.HasPrefix(mode, "router")
+				guard := &commitgate.AuthorizationGuard{Gate: gate, RewriteEnabled: mode != "no rewrite" && !router, PeerOnly: router}
 				switch mode {
 				case "peer":
 					s.SetPeerTrust("peer")
@@ -218,7 +219,7 @@ func TestDatabaseAuthorizationRequiresLocalConsumption(t *testing.T) {
 					q.Query.Settings = []chproto.Setting{{Key: "storage_integrity", Value: "1"}}
 				}
 				chain := plugin.PluginChain{QueryPlugins: []plugin.QueryPlugin{guard}}
-				if mode != "skipped rewrite" && mode != "forward" {
+				if mode != "skipped rewrite" && mode != "forward" && !router {
 					chain.QueryPlugins = append(chain.QueryPlugins, hook(func(q *plugin.QueryContext) error {
 						if q.Authorization == nil || q.Authorization.StatementSQL != body {
 							t.Fatal("did not strip prefix before rewrite")
@@ -235,12 +236,22 @@ func TestDatabaseAuthorizationRequiresLocalConsumption(t *testing.T) {
 				if mode != "skipped gate" {
 					chain.QueryPlugins = append(chain.QueryPlugins, gate)
 				}
+				if mode == "router altered" || mode == "router abort" {
+					chain.QueryPlugins = append(chain.QueryPlugins, hook(func(q *plugin.QueryContext) error {
+						if mode == "router altered" {
+							q.Query.Body = body
+						} else {
+							q.AbortWithSuccess = true
+						}
+						return nil
+					}))
+				}
 				if mode == "altered packet" {
 					chain.QueryPlugins = append(chain.QueryPlugins, hook(func(q *plugin.QueryContext) error { q.Query.Body = sql; return nil }))
 				}
 				err := chain.OnQuery(t.Context(), q)
-				allowed := mode == "local" || mode == "forwarded" || mode == "forward" || mode == "handled locally"
-				if q.AbortWithSuccess != (mode == "handled locally") {
+				allowed := mode == "router" || mode == "local" || mode == "forwarded" || mode == "forward" || mode == "handled locally"
+				if q.AbortWithSuccess != (mode == "handled locally" || mode == "router abort") {
 					t.Fatalf("unexpected local success: %v", q.AbortWithSuccess)
 				}
 				if (err == nil) != allowed {
@@ -249,10 +260,10 @@ func TestDatabaseAuthorizationRequiresLocalConsumption(t *testing.T) {
 				if err != nil && strings.Contains(err.Error(), prefix) {
 					t.Fatal("error contains database authorization")
 				}
-				if mode == "forward" && (q.Query.Body != sql || q.Authorization != nil) {
+				if (mode == "forward" || mode == "router") && (q.Query.Body != sql || q.Authorization != nil || !q.ForwardingAuthorization) {
 					t.Fatal("forwarding changed signed SQL")
 				}
-				if allowed && mode != "forward" && q.Query.Body != body {
+				if allowed && mode != "forward" && !router && q.Query.Body != body {
 					t.Fatal("execution saw bearer")
 				}
 			})

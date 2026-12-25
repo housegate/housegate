@@ -11,7 +11,8 @@ import (
 
 // DatabaseAuthorizer marks the observer that verifies the envelope against
 // the actual contract action in BeforeStatement. Permission and argument
-// checks alone never satisfy an authorization.
+// checks alone never satisfy an authorization. Register the authorizer
+// after all validation observers so no later refusal follows a commitment.
 type DatabaseAuthorizer interface {
 	Observer
 	HandlesDatabaseAuthorization()
@@ -24,6 +25,9 @@ var errAuthorizationUnavailable = errors.New("database authorization requires an
 type AuthorizationGuard struct {
 	Gate           *Plugin
 	RewriteEnabled bool
+	// PeerOnly is true only when the dialer cannot select ClickHouse.
+	// The initial peer selected without a hello database is not a USE pivot.
+	PeerOnly bool
 }
 
 func (*AuthorizationGuard) RunOnRouted() bool            { return true }
@@ -57,8 +61,9 @@ func (g *AuthorizationGuard) OnQuery(_ context.Context, q *plugin.QueryContext) 
 	if snap.Maintenance || snap.PlatformOperator || snap.IsDriver || (snap.IsPeerTrusted && !snap.IsForwardedFromPeer) || st.IsRouted() {
 		return errAuthorizationUnavailable
 	}
-	if snap.IsForwarding {
+	if snap.IsForwarding || (g.PeerOnly && !g.RewriteEnabled) {
 		// The receiving host must verify the original query JWS.
+		q.ForwardingAuthorization = true
 		return nil
 	}
 	kind := map[databaseauth.Action]sqlmeta.StatementType{

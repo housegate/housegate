@@ -51,6 +51,9 @@ type QueryContext struct {
 	// Authorization is installed on the executing host after authentication
 	// and forwarding. OriginalSQL remains the signed text for the observer.
 	Authorization *DatabaseAuthorization
+	// ForwardingAuthorization keeps the original packet intact on a peer
+	// hop, including a router's initial peer dial without a database pivot.
+	ForwardingAuthorization bool
 
 	// Set only by a successful rewrite, including the server's read default.
 	EffectiveReadMode string
