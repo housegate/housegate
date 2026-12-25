@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "accessed_table.go",
         "existence_clause.go",
+        "insert_select.go",
         "privilege_category.go",
         "privilege_delta.go",
         "statement_type.go",

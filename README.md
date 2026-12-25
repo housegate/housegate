@@ -473,6 +473,9 @@ p="$(sign create-database -database demo -max-fee 10000000000000)" &&
 # For a database that exists, select it, so that the session is on the indexer that hosts it.
 p="$(sign create-table -database demo -table events -max-fee 10000000000000)" &&
   printf '%s' "${p}CREATE TABLE demo.events (id UInt64) ENGINE = MergeTree ORDER BY id" | ch --database demo
+# On a network and an indexer that support per-table storage integrity:
+p="$(sign create-table -database demo -table verified -table-type user_si -max-fee 10000000000000)" &&
+  printf '%s' "${p}CREATE TABLE demo.verified (id UInt64) ENGINE = MergeTree ORDER BY id" | ch --database demo
 p="$(sign grant -database demo -grantee 0x2222222222222222222222222222222222222222 -privileges read)" &&
   printf '%s' "${p}GRANT SELECT ON demo.* TO \`0x2222222222222222222222222222222222222222\`" | ch --database demo
 p="$(sign revoke -database demo -grantee 0x2222222222222222222222222222222222222222 -privileges read)" &&
@@ -484,6 +487,8 @@ p="$(sign drop-database -database demo)" &&
   printf '%s' "${p}DROP DATABASE demo" | ch --database demo
 ```
 
+- After the network's activation block, omitting `-table-type` or using `-table-type user` creates an ordinary user table. Older clients sign the same `user` authorization. Ordinary tables have no storage-integrity guarantee or replication by SI members. Existing tables keep their original policy.
+- Use `-table-type user_si` to request storage integrity. The command signs that exact type and emits a `/*sentio-dba:user_si:0x…*/ ` prefix. Keep the prefix and SQL together. The host rejects a substituted type, an unsupported schema, an unavailable indexer or an inactive network. Wait for the table to become active before submitting signed writes. Changing the type requires dropping and recreating the table.
 - `-max-fee` is required for the two creations and is the most the creation may cost, in token base units (10^18 to a token; the example's `10000000000000` is 0.00001). The charge is the network's current price for the creation, taken from the account's Billing balance. A price above the cap refuses the statement; for a new database, a cap below the price of every indexer reads as no indexer being available. It caps nothing else: every statement is also charged as a query, as always.
 - Permissions are three bits per database and account, not ClickHouse privileges. `-privileges` is `read`, `write`, `admin` or a comma-separated list, and has to be the union of what the statement's privileges stand for: `SELECT`, `SHOW ...`, `EXISTS` and `dictGet` are read; `INSERT`, `ALTER UPDATE`, `ALTER DELETE`, `OPTIMIZE` and `TRUNCATE` are write; `CREATE TABLE`, `DROP TABLE`, `RENAME TABLE` and the other privileges that begin with `CREATE`, `DROP`, `RENAME` or `ALTER` followed by what they act on are admin; `ALL` is all three. Name a privilege in full: a bare `CREATE`, `DROP` or `ALTER` stands for none of the three and is refused. Write includes reading, and creating and dropping tables, so `GRANT INSERT` gives more than inserts, and revoking read from an account that keeps write takes nothing away. `-public` in place of `-grantee` signs for everyone (read only); the statement then names the zero address as the grantee, written out as in the example.
 - A new database name starts with a letter and has letters, digits and single underscores between them, 63 characters at most. The command refuses to sign for another one.
@@ -492,6 +497,8 @@ p="$(sign drop-database -database demo)" &&
 - `-chain-id` and `-contract` are the chain id and the Databases proxy that are signed for, and `-rpc-url` (also `HOUSEGATE_CHAIN_RPC_URL`) names the chain RPC. All three are required. A `-network` name (also `HOUSEGATE_NETWORK`) can stand for them only in a distribution that pins networks; `housegate` pins none, so a name without `-chain-id` and `-contract` is refused. The RPC cannot change what is signed for, but it supplies the nonce: a wrong one yields a prefix that the host refuses now, and one for the next nonce would become good once another action of the database went through. Use an endpoint you trust.
 - The contract behind the proxy has to take signed actions. On a network whose contracts are older the command stops with `read database nonce: execution reverted`.
 - `clickhouse-client` sends the comment as it is. Another client has to keep it in front of the statement unchanged; the host refuses the statement otherwise.
+
+An embedding server that accepts these authorizations must register a `commitgate.DatabaseAuthorizer` for each supported action, including legacy actions, and enable rewrite. The observer must verify the exact signed action with the contract. Registration alone cannot verify a signature. Register the authorizer after validation observers. The executing server refuses a prefix without that observer. An authenticated router with no local upstream, shard, injected cluster or injected rewriter forwards the signed SQL intact, including when the client has not selected a database. The execution host authenticates the packet again.
 
 A Go client can use [pkg/databaseauth](pkg/databaseauth/authorization.go) directly to approve one action locally before sending its SQL through the agent. Pin the chain ID and Databases **proxy** address from a trusted deployment. Supply an authenticated Ethereum RPC client, a context with a timeout, and the effective account's secp256k1 key. In operator mode the owner signs the action and the operator signs the query JWS.
 

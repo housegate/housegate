@@ -197,7 +197,7 @@ func (c *PluginChain) runQueryFrom(ctx context.Context, qctx *QueryContext, star
 		if state.PeerTrusted() && !state.IsForwardedFromPeer && !runsOnPeerTrust(p) {
 			continue
 		}
-		if state.IsForwarding && !runsOnForward(p) {
+		if (state.IsForwarding || qctx.ForwardingAuthorization) && !runsOnForward(p) {
 			continue
 		}
 		if err := p.OnQuery(ctx, qctx); err != nil {
@@ -217,6 +217,16 @@ func (c *PluginChain) runQueryFrom(ctx context.Context, qctx *QueryContext, star
 		}
 		if qctx.QueryOnly != nil && (qctx.DeferredInsert != nil || qctx.SuppressUpstreamExecution || qctx.AbortWithSuccess) {
 			return fmt.Errorf("query-only conflicts with another query ownership plan")
+		}
+	}
+	if qctx.ForwardingAuthorization && (qctx.Authorization != nil || qctx.Query == nil || qctx.Query.Body != qctx.OriginalSQL || !qctx.Authenticated || qctx.AbortWithSuccess || qctx.SuppressUpstreamExecution || qctx.QueryOnly != nil || qctx.DeferredInsert != nil || qctx.SynthesizedInsert != nil) {
+		return fmt.Errorf("database authorization must reach the execution host unchanged")
+	}
+	// A skipped or missing observer must never turn a signed action into
+	// an ordinary statement. Check the exact packet after the last plugin.
+	if a := qctx.Authorization; a != nil {
+		if a.AcceptedSQL == "" || qctx.Query == nil || qctx.Query.Body != a.AcceptedSQL || qctx.StatementType != a.Type || qctx.RewrittenSQL != a.AcceptedSQL {
+			return fmt.Errorf("database authorization was not consumed for this statement")
 		}
 	}
 	return nil

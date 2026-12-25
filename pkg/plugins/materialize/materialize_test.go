@@ -44,6 +44,21 @@ func runOnQuery(t *testing.T, p *Plugin, body string) *plugin.QueryContext {
 	return qctx
 }
 
+func TestAuthorizationNeverReachesMaterialization(t *testing.T) {
+	obs := &fakeObs{}
+	p := &Plugin{Materializer: &fakeMat{}, Observer: obs}
+	for _, sql := range []string{"/*sentio-dba:0xinvalid*/ CREATE TABLE t", "/*sentio-dba:user_si:0xinvalid*/ CREATE TABLE t"} {
+		q := runOnQuery(t, p, sql)
+		if q.Query.Body != sql || len(obs.nonSuccess)+obs.noop+obs.applied+obs.callErr != 0 {
+			t.Fatal("tried to materialize a bearer prefix")
+		}
+	}
+	runOnQuery(t, p, "SELECT now(), '/*sentio-dba:abc*/'")
+	if obs.noop != 1 {
+		t.Fatal("quoted data disabled materialization")
+	}
+}
+
 func TestOnQuery_AppliedSwapsBody(t *testing.T) {
 	obs := &fakeObs{}
 	p := &Plugin{Materializer: &fakeMat{out: rewriter.MaterializeOutcome{

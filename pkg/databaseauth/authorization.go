@@ -35,6 +35,13 @@ const (
 	Revoke         Action = 5
 )
 
+// The Databases contract signs the exact table type, including for requests
+// made before the network supports explicit per-table selection.
+const (
+	TableTypeUser   = "user"
+	TableTypeUserSI = "user_si"
+)
+
 // Request describes one locally approved operation. MaxFee is in token base
 // units and must be explicit, including zero. Deadline is an absolute expiry.
 type Request struct {
@@ -43,6 +50,7 @@ type Request struct {
 	Action     Action
 	Database   string
 	Table      string         // CreateTable only
+	TableType  string         // CreateTable only. Empty signs TableTypeUser.
 	Grantee    common.Address // Grant or Revoke only
 	PublicRead bool           // explicitly target the zero-address wildcard for Read
 	Bits       uint8          // Read=1, Write=2, Admin=4
@@ -81,7 +89,7 @@ func (r Request) paramsHash() (common.Hash, error) {
 	if !identifier.MatchString(r.Database) || (r.Action == CreateDatabase && processorSuffix.MatchString(r.Database)) {
 		return common.Hash{}, errors.New("invalid or reserved database ID")
 	}
-	if r.Action != CreateTable && r.Table != "" {
+	if r.Action != CreateTable && (r.Table != "" || r.TableType != "") {
 		return common.Hash{}, errors.New("unexpected table")
 	}
 	if r.Action != Grant && r.Action != Revoke && (r.Grantee != (common.Address{}) || r.Bits != 0 || r.PublicRead) {
@@ -94,7 +102,14 @@ func (r Request) paramsHash() (common.Hash, error) {
 		if !identifier.MatchString(r.Table) {
 			return common.Hash{}, errors.New("invalid table ID")
 		}
-		return hashABI(abi.Arguments{stringArg, stringArg}, r.Table, "user")
+		kind := r.TableType
+		if kind == "" {
+			kind = TableTypeUser
+		}
+		if kind != TableTypeUser && kind != TableTypeUserSI {
+			return common.Hash{}, errors.New("unsupported table type")
+		}
+		return hashABI(abi.Arguments{stringArg, stringArg}, r.Table, kind)
 	case Grant, Revoke:
 		if r.PublicRead != (r.Grantee == (common.Address{})) || (r.PublicRead && r.Bits != 1) || r.Bits == 0 || r.Bits&^7 != 0 {
 			return common.Hash{}, errors.New("invalid grantee or permission bits")
@@ -179,5 +194,9 @@ func (r Request) SignPrefix(ctx context.Context, rpc Reader, key *ecdsa.PrivateK
 	if err != nil {
 		return "", err
 	}
-	return "/*sentio-dba:0x" + hex.EncodeToString(encoded) + "*/ ", nil
+	prefix := defaultPrefix
+	if r.TableType == TableTypeUserSI {
+		prefix = siPrefix
+	}
+	return prefix + hex.EncodeToString(encoded) + "*/ ", nil
 }

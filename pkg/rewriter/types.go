@@ -59,6 +59,9 @@ const StorageIntegrityContractV2 = pb.StorageIntegrityContractVersion_STORAGE_IN
 // protos/rewriter.proto. See that file for the authoritative shape
 // (which key formats, which statement kinds populate which map, etc.).
 type RewriteResult struct {
+	// EffectiveReadMode includes the host default used by this rewrite.
+	EffectiveReadMode ReadMode
+	SafeInsertSelect  *sqlmeta.SafeInsertSelect
 	// SQL is the post-rewrite SQL, never empty. Equals the input SQL when
 	// nothing was changed. A non-Success engine answer, or a Success answer
 	// without SQL, is never a RewriteResult: it is a *RejectedError.

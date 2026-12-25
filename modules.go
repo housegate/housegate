@@ -58,8 +58,12 @@ func checkModulePlugins(name string, regs []plugin.Registration, slots []string,
 		if !slices.Contains(slots, reg.Name) {
 			return fmt.Errorf("module %q registers the plugin %q, but a module can only fill the places %q of the manifest", name, reg.Name, slots)
 		}
+		// Legacy read-only guards do not own execution permits. A guard
+		// that opts into permits must observe every terminal path.
+		lifecycle, ok := reg.Plugin.(interface{ RequiresTablePolicyLifecycle() bool })
+		allEvents := ok && lifecycle.RequiresTablePolicyLifecycle()
 		for _, event := range slices.Sorted(maps.Keys(manifest)) { // sorted, so the error does not vary
-			if slices.Contains(manifest[event], reg.Name) && !slices.Contains(reg.Events, event) && !slices.Contains(moduleOptionalEvents[reg.Name], event) {
+			if slices.Contains(manifest[event], reg.Name) && !slices.Contains(reg.Events, event) && (allEvents || !slices.Contains(moduleOptionalEvents[reg.Name], event)) {
 				return fmt.Errorf("module %q registers the plugin %q without the event %q, which it has to join", name, reg.Name, event)
 			}
 		}

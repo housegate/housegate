@@ -20,6 +20,7 @@ import (
 	"github.com/housegate/housegate/pkg/config"
 	"github.com/housegate/housegate/pkg/log"
 	"github.com/housegate/housegate/pkg/network"
+	"github.com/housegate/housegate/pkg/plugins/commitgate"
 	"github.com/housegate/housegate/pkg/plugins/rewrite"
 	"github.com/housegate/housegate/pkg/rewriter"
 )
@@ -409,6 +410,40 @@ func TestBuildServer_BuiltRewriterFailingTheProbeRefusesStartupUnderFailOpen(t *
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
+		})
+	}
+}
+
+// A missing rewriter does not prove the connection goes to a peer.
+func TestBuildServer_PeerOnlyAuthorizationRequiresNoLocalExecution(t *testing.T) {
+	for _, mode := range []string{"router", "upstream", "shard", "cluster", "rewriter"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := withoutRewriter(minimalRouterOnlyCfg(t))
+			opts := Options{Config: cfg, NetworkState: network.NewInMemoryNetworkState()}
+			switch mode {
+			case "upstream":
+				cfg.Upstream = "127.0.0.1:1"
+			case "shard":
+				cfg.Shard = &cluster.ShardConfig{Name: "s", Replicas: []cluster.ReplicaConfig{{Host: "127.0.0.1", Port: 1}}}
+			case "cluster":
+				opts.Cluster = fakeCluster{}
+			case "rewriter":
+				opts.Rewriter = stubRewriterFactory{}
+			}
+			bs, err := buildServer(opts, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer bs.teardown()
+			for _, p := range requireExternalChain(t, bs).QueryPlugins {
+				if guard, ok := p.(*commitgate.AuthorizationGuard); ok {
+					if guard.PeerOnly != (mode == "router") {
+						t.Fatalf("PeerOnly = %v", guard.PeerOnly)
+					}
+					return
+				}
+			}
+			t.Fatal("missing authorization guard")
 		})
 	}
 }

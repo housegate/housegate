@@ -68,6 +68,11 @@ func (p *Plugin) SubscribedTypes() []sqlmeta.StatementType {
 // success, OnQuerySuccess atomically consumes the stash; every other
 // terminal path clears it through OnQueryComplete.
 func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error {
+	if a := qctx.Authorization; a != nil {
+		if qctx.StatementType != a.Type || qctx.RewrittenSQL == "" || qctx.Query == nil || qctx.Query.Body != qctx.RewrittenSQL || !p.hasAuthorizer(a.Type) {
+			return errAuthorizationUnavailable
+		}
+	}
 	obs, ok := p.byType[qctx.StatementType]
 	if !ok || len(obs) == 0 {
 		return nil
@@ -107,10 +112,21 @@ func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error {
 			// Exception to replay against, and any post-loop
 			// SetCommitGateEvent below is bypassed by this return.
 			if errors.Is(err, ErrAbortWithSuccess) {
+				if qctx.Authorization != nil {
+					// Only the owner of an authorized action can satisfy it
+					// locally. Another observer must never skip verification.
+					if _, ok := o.(DatabaseAuthorizer); !ok {
+						return errAuthorizationUnavailable
+					}
+					qctx.Authorization.AcceptedSQL = qctx.RewrittenSQL
+				}
 				qctx.AbortWithSuccess = true
 				return nil
 			}
 			return fmt.Errorf("commitgate (%s): %w", qctx.StatementType, err)
+		}
+		if _, authorizes := o.(DatabaseAuthorizer); authorizes && qctx.Authorization != nil {
+			qctx.Authorization.AcceptedSQL = qctx.RewrittenSQL
 		}
 	}
 	if qctx.Session != nil {

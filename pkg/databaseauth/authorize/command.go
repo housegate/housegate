@@ -182,6 +182,7 @@ func (c Command) run(args []string) error {
 	}
 	database := once("database")
 	table := once("table")
+	tableType := once("table-type")
 	grantee := once("grantee")
 	public := new(bool)
 	add("public", true, func(s string) (err error) { *public, err = strconv.ParseBool(s); return err })
@@ -223,6 +224,15 @@ func (c Command) run(args []string) error {
 	permission := action == databaseauth.Grant || action == databaseauth.Revoke
 	if (action == databaseauth.CreateTable) != explicit["table"] || (explicit["table"] && *table == "") {
 		return usageError{"-table is required for create-table and belongs to no other action"}
+	}
+	if explicit["table-type"] && (action != databaseauth.CreateTable || (*tableType != databaseauth.TableTypeUser && *tableType != databaseauth.TableTypeUserSI)) {
+		return usageError{"-table-type accepts user or user_si for create-table only"}
+	}
+	if action == databaseauth.CreateTable {
+		req.TableType = databaseauth.TableTypeUser
+		if explicit["table-type"] {
+			req.TableType = *tableType
+		}
 	}
 	if !permission && (explicit["grantee"] || explicit["public"] || explicit["privileges"]) {
 		return usageError{"-grantee, -public and -privileges belong to grant and revoke"}
@@ -309,7 +319,7 @@ func (c Command) run(args []string) error {
 func describe(req databaseauth.Request) string {
 	switch req.Action {
 	case databaseauth.CreateTable:
-		return "table " + req.Database + "." + req.Table
+		return "table " + req.Database + "." + req.Table + ", type " + req.TableType
 	case databaseauth.Grant, databaseauth.Revoke:
 		who := req.Grantee.Hex()
 		if req.PublicRead {
@@ -553,6 +563,8 @@ flags:
                          with a letter and has letters, digits and single
                          underscores between them, 63 characters at most
   -table <table>         create-table: the table, without the database
+  -table-type <type>     create-table only. Sign user (default) or user_si to
+                         request storage integrity on a supporting network.
   -grantee <address>     grant, revoke: the account that gets or loses the privileges
   -public                grant, revoke: everyone instead of one account (read only);
                          the statement names the zero address in backquotes,
