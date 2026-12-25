@@ -1255,6 +1255,9 @@ type hostTablePolicy struct {
 	physical, logical, completed int
 }
 
+// Host preferences must never suppress permit release in the wrapper.
+func (*hostTablePolicy) RunOnPeerTrust() bool               { return false }
+func (*hostTablePolicy) RunOnForward() bool                 { return false }
 func (*hostTablePolicy) RequiresTablePolicyLifecycle() bool { return true }
 func (p *hostTablePolicy) OnQuery(context.Context, *plugin.QueryContext) error {
 	p.logical++

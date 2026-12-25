@@ -498,6 +498,8 @@ p="$(sign drop-database -database demo)" &&
 - The contract behind the proxy has to take signed actions. On a network whose contracts are older the command stops with `read database nonce: execution reverted`.
 - `clickhouse-client` sends the comment as it is. Another client has to keep it in front of the statement unchanged; the host refuses the statement otherwise.
 
+An embedding server that accepts these authorizations must register a `commitgate.DatabaseAuthorizer` for each supported action, including legacy actions, and enable rewrite. The observer must verify the exact signed action with the contract. Registration alone cannot verify a signature. The executing server refuses a prefix without that observer.
+
 A Go client can use [pkg/databaseauth](pkg/databaseauth/authorization.go) directly to approve one action locally before sending its SQL through the agent. Pin the chain ID and Databases **proxy** address from a trusted deployment. Supply an authenticated Ethereum RPC client, a context with a timeout, and the effective account's secp256k1 key. In operator mode the owner signs the action and the operator signs the query JWS.
 
 ```go

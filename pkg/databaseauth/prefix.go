@@ -25,7 +25,7 @@ var (
 	// The native protocol normally carries INSERT data in separate packets.
 	// For a self-contained FORMAT block, never treat its bytes as SQL. Only
 	// stop at an unambiguous, direct INSERT header, without SELECT or settings.
-	formatHeader = regexp.MustCompile(`(?i)^[ \t]*INSERT[ \t]+INTO[ \t]+(?:[a-z_][a-z_0-9]*\.)?[a-z_][a-z_0-9]*[ \t]+FORMAT[ \t]+[a-z_][a-z_0-9]*[ \t]*\r?\n`)
+	formatHeader = regexp.MustCompile(`(?i)\bFORMAT[ \t]+[a-z_][a-z_0-9]*[ \t]*\r?\n`)
 )
 
 // Authorization holds a canonical envelope. The table type is the SQL
@@ -40,6 +40,56 @@ type Authorization struct {
 	SignedQuery []byte
 }
 
+// inlineInsertData proves that any marker occurs exclusively in the
+// payload. The line break must follow a complete INSERT header. In
+// particular, FORMAT inside a SELECT, comment or string is not a boundary.
+func inlineInsertData(sql string) bool {
+	loc := formatHeader.FindStringIndex(sql)
+	if loc == nil || reserved.MatchString(sql[:loc[1]]) {
+		return false
+	}
+	s, err := sqlsurface.ScanWith(sql[:loc[1]], sqlsurface.Options{DecodeIdentifierEscapes: true})
+	if err != nil {
+		return false
+	}
+	tokens := s.Tokens
+	take := func(k sqlsurface.TokenKind, word string) bool {
+		if len(tokens) == 0 || tokens[0].Kind != k || !strings.EqualFold(tokens[0].Text, word) {
+			return false
+		}
+		tokens = tokens[1:]
+		return true
+	}
+	id := func() bool {
+		if len(tokens) == 0 || tokens[0].Kind != sqlsurface.TokenWord && tokens[0].Kind != sqlsurface.TokenQuoted {
+			return false
+		}
+		tokens = tokens[1:]
+		return true
+	}
+	if !take(sqlsurface.TokenWord, "INSERT") || !take(sqlsurface.TokenWord, "INTO") {
+		return false
+	}
+	take(sqlsurface.TokenWord, "TABLE")
+	if !id() || take(sqlsurface.TokenPunct, ".") && !id() {
+		return false
+	}
+	if take(sqlsurface.TokenPunct, "(") {
+		if !id() {
+			return false
+		}
+		for take(sqlsurface.TokenPunct, ",") {
+			if !id() {
+				return false
+			}
+		}
+		if !take(sqlsurface.TokenPunct, ")") {
+			return false
+		}
+	}
+	return take(sqlsurface.TokenWord, "FORMAT") && len(tokens) == 1 && tokens[0].Kind == sqlsurface.TokenWord
+}
+
 // HasAuthorization reports valid or malformed reserved syntax. A string
 // literal containing the marker is ordinary query content.
 func HasAuthorization(sql string) bool {
@@ -50,7 +100,7 @@ func HasAuthorization(sql string) bool {
 // ParseSQL returns the SQL for the execution engine and, when present, the
 // separate authorization for the host. It does not decide access rights.
 func ParseSQL(sql string) (string, *Authorization, error) {
-	if !strings.Contains(sql, "-") || !reserved.MatchString(sql) || formatHeader.MatchString(sql) {
+	if !strings.Contains(sql, "-") || !reserved.MatchString(sql) || inlineInsertData(sql) {
 		return sql, nil, nil
 	}
 	var auth *Authorization
@@ -104,6 +154,9 @@ func ParseSQL(sql string) (string, *Authorization, error) {
 	default:
 		return "", nil, ErrInvalidAuthorization
 	}
+	if auth.Action != CreateTable {
+		auth.TableType = ""
+	}
 	depth := 0
 	settings := false
 	for i, tok := range tokens {
@@ -122,12 +175,18 @@ func ParseSQL(sql string) (string, *Authorization, error) {
 			return "", nil, ErrInvalidAuthorization
 		}
 		if auth.Action == CreateTable && settings && depth == 0 && (tok.Kind == sqlsurface.TokenWord || tok.Kind == sqlsurface.TokenQuoted) &&
-			strings.EqualFold(tok.Text, "storage_integrity") && i+1 < len(tokens) &&
+			IsStorageIntegritySetting(tok.Text) && i+1 < len(tokens) &&
 			tokens[i+1].Kind == sqlsurface.TokenPunct && tokens[i+1].Text == "=" {
 			return "", nil, errors.New("storage_integrity is not a table setting. Use database-authorize create-table -table-type user_si")
 		}
 	}
 	return body, auth, nil
+}
+
+// IsStorageIntegritySetting matches both the unsupported table setting
+// and the SQL_ spelling that servers accepting custom settings would ignore.
+func IsStorageIntegritySetting(key string) bool {
+	return strings.EqualFold(key, "storage_integrity") || strings.EqualFold(key, "SQL_storage_integrity")
 }
 
 func decodeAuthorization(kind, encoded string) (*Authorization, error) {

@@ -142,6 +142,21 @@ func TestDatabaseAuthorizationNative(t *testing.T) {
 	}
 }
 
+type localDDL struct {
+	commitgate.ArgsValidatorObserver
+}
+
+func (*localDDL) SubscribedTypes() []sqlmeta.StatementType {
+	return []sqlmeta.StatementType{sqlmeta.StatementTypeCreateTable}
+}
+func (*localDDL) BeforeStatement(context.Context, *commitgate.Event) error {
+	return commitgate.ErrAbortWithSuccess
+}
+
+type localAuthorizer struct{ localDDL }
+
+func (*localAuthorizer) HandlesDatabaseAuthorization() {}
+
 type hook func(*plugin.QueryContext) error
 
 func (h hook) OnQuery(_ context.Context, q *plugin.QueryContext) error { return h(q) }
@@ -159,7 +174,7 @@ func TestDatabaseAuthorizationRequiresLocalConsumption(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, mode := range []string{"local", "forward", "forwarded", "peer", "driver", "maintenance", "operator", "routed", "anonymous", "no observer", "no rewrite", "skipped rewrite", "skipped gate", "altered packet", "mismatched action", "setting"} {
+		for _, mode := range []string{"local", "forward", "forwarded", "peer", "driver", "maintenance", "operator", "routed", "anonymous", "no observer", "no rewrite", "skipped rewrite", "skipped gate", "altered packet", "mismatched action", "setting", "custom setting", "early success", "handled locally", "duplicate observer"} {
 			t.Run(kind+"/"+mode, func(t *testing.T) {
 				client, server := net.Pipe()
 				defer client.Close()
@@ -187,8 +202,18 @@ func TestDatabaseAuthorizationRequiresLocalConsumption(t *testing.T) {
 					s.SetMaintenance(true)
 				case "routed":
 					s.SetRouteTarget("somewhere")
+				case "early success":
+					gate = commitgate.NewPlugin([]commitgate.Observer{&localDDL{}, obs})
+					guard.Gate = gate
+				case "handled locally":
+					gate = commitgate.NewPlugin([]commitgate.Observer{&localAuthorizer{}})
+					guard.Gate = gate
+				case "duplicate observer":
+					guard.Gate = commitgate.NewPlugin([]commitgate.Observer{obs, obs})
 				case "no observer":
 					guard.Gate = commitgate.NewPlugin([]commitgate.Observer{&commitgate.ArgsValidatorObserver{}})
+				case "custom setting":
+					q.Query.Settings = []chproto.Setting{{Key: "SQL_storage_integrity", Value: "1", Custom: true}}
 				case "setting":
 					q.Query.Settings = []chproto.Setting{{Key: "storage_integrity", Value: "1"}}
 				}
@@ -214,7 +239,10 @@ func TestDatabaseAuthorizationRequiresLocalConsumption(t *testing.T) {
 					chain.QueryPlugins = append(chain.QueryPlugins, hook(func(q *plugin.QueryContext) error { q.Query.Body = sql; return nil }))
 				}
 				err := chain.OnQuery(t.Context(), q)
-				allowed := mode == "local" || mode == "forwarded" || mode == "forward"
+				allowed := mode == "local" || mode == "forwarded" || mode == "forward" || mode == "handled locally"
+				if q.AbortWithSuccess != (mode == "handled locally") {
+					t.Fatalf("unexpected local success: %v", q.AbortWithSuccess)
+				}
 				if (err == nil) != allowed {
 					t.Fatalf("allowed=%v, result %v", allowed, err)
 				}

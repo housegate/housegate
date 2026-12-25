@@ -257,15 +257,8 @@ func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error {
 		if qctx.Query == nil || res.SafeInsertSelect.OriginalSQL != sql || res.SafeInsertSelect.ExecutedSQL != res.SQL || res.EffectiveReadMode != rewriter.ReadModeSafe {
 			return errors.New("inconsistent safe INSERT SELECT rewrite")
 		}
-		seen := false
-		for _, s := range qctx.Query.Settings {
-			if strings.EqualFold(s.Key, rewriter.ReadModeSettingKey) {
-				mode, err := rewriter.ParseReadMode(s.Value)
-				if seen || s.Key != rewriter.ReadModeSettingKey || err != nil || mode != rewriter.ReadModeSafe {
-					return errors.New("ambiguous safe INSERT SELECT read mode")
-				}
-				seen = true
-			}
+		if mode, set := rewriter.ReadModeFromContext(ctx); set && mode != rewriter.ReadModeSafe {
+			return errors.New("ambiguous safe INSERT SELECT read mode")
 		}
 	}
 	qctx.EffectiveReadMode = string(res.EffectiveReadMode)
@@ -299,17 +292,21 @@ func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error {
 // removed -- like SQL_x_auth_token / SQL_x_payer it flows to ClickHouse as
 // a custom setting (plan deviation D-3).
 func readModeFromQuery(q *chproto.Query) (rewriter.ReadMode, bool, error) {
+	var mode rewriter.ReadMode
 	for _, s := range q.Settings {
-		if s.Key != rewriter.ReadModeSettingKey {
+		if !strings.EqualFold(s.Key, rewriter.ReadModeSettingKey) {
 			continue
+		}
+		if s.Key != rewriter.ReadModeSettingKey || mode != "" {
+			return "", false, errors.New("ambiguous SQL_x_read_mode setting")
 		}
 		m, err := rewriter.ParseReadMode(s.Value)
 		if err != nil {
 			return "", false, err
 		}
-		return m, true, nil
+		mode = m
 	}
-	return "", false, nil
+	return mode, mode != "", nil
 }
 
 // WithheldExceptionMessage replaces an Exception message that could not be

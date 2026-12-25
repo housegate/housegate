@@ -727,3 +727,17 @@ func TestAuthorizedRewriteUsesOnlyBodyEvenOnNoop(t *testing.T) {
 		})
 	}
 }
+
+func TestRejectAmbiguousReadModeOnSelect(t *testing.T) {
+	safe := chproto.Setting{Key: rewriter.ReadModeSettingKey, Value: "safe", Custom: true}
+	other := chproto.Setting{Key: rewriter.ReadModeSettingKey, Value: "unsafe_latest", Custom: true}
+	alias := chproto.Setting{Key: "sql_x_read_mode", Value: "unsafe_latest", Custom: true}
+	for _, settings := range [][]chproto.Setting{{safe, other}, {other, safe}, {safe, safe}, {safe, alias}, {alias}} {
+		rw := &fakeRewriter{out: "REWRITTEN"}
+		p := &Plugin{Factory: &fakeFactory{rw: rw}}
+		q := &plugin.QueryContext{Session: newSessionForTest(t, 43), OriginalSQL: "SELECT 1", Query: &chproto.Query{Body: "SELECT 1", Settings: settings}}
+		if err := p.OnQuery(t.Context(), q); err == nil || rw.rewriteCalls != 0 || q.EffectiveReadMode != "" {
+			t.Fatal("accepted ambiguous read mode")
+		}
+	}
+}

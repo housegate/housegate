@@ -4,6 +4,7 @@ package tablepolicy
 
 import (
 	"context"
+
 	"github.com/housegate/housegate/pkg/plugin"
 )
 
@@ -44,7 +45,11 @@ func (p BeforeRewrite) OnQuery(ctx context.Context, q *plugin.QueryContext) erro
 // BeforeRewrite refused the request or a later plugin changed its route.
 type AfterRewrite struct{ Policy }
 
-func (AfterRewrite) RunOnRouted() bool { return true }
+// These dispatch decisions belong to the wrapper, even if the host also
+// implements optional session filters for another registration.
+func (AfterRewrite) RunOnForward() bool   { return true }
+func (AfterRewrite) RunOnPeerTrust() bool { return true }
+func (AfterRewrite) RunOnRouted() bool    { return true }
 func (p AfterRewrite) OnQuery(ctx context.Context, q *plugin.QueryContext) error {
 	s := q.Session.State()
 	if s.IsRouted() || s.Snapshot().IsForwarding || physical(q) {

@@ -112,6 +112,14 @@ func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error {
 			// Exception to replay against, and any post-loop
 			// SetCommitGateEvent below is bypassed by this return.
 			if errors.Is(err, ErrAbortWithSuccess) {
+				if qctx.Authorization != nil {
+					// Only the owner of an authorized action can satisfy it
+					// locally. Another observer must never skip verification.
+					if _, ok := o.(DatabaseAuthorizer); !ok {
+						return errAuthorizationUnavailable
+					}
+					qctx.Authorization.AcceptedSQL = qctx.RewrittenSQL
+				}
 				qctx.AbortWithSuccess = true
 				return nil
 			}

@@ -196,8 +196,8 @@ func TestRewrite_NilArgsSourceSendsNoBlock(t *testing.T) {
 // unsafe_latest and the first answer is Success. Its block, when it returns
 // one, rides on a second request, and a nil block keeps the first answer.
 func TestRewrite_SecondPassOnlyUnderUnsafeLatestSuccess(t *testing.T) {
-	firstBlock := &pb.StorageIntegrityArgs{ContractVersion: StorageIntegrityContractV2, ReservedRowIdColumn: "first"}
-	secondBlock := &pb.StorageIntegrityArgs{ContractVersion: StorageIntegrityContractV2, ReservedRowIdColumn: "second"}
+	firstBlock := &pb.StorageIntegrityArgs{ContractVersion: StorageIntegrityContractV2, ReadMode: pb.StorageIntegrityArgs_READ_MODE_UNSAFE_LATEST, ReservedRowIdColumn: "first"}
+	secondBlock := &pb.StorageIntegrityArgs{ContractVersion: StorageIntegrityContractV2, ReadMode: pb.StorageIntegrityArgs_READ_MODE_UNSAFE_LATEST, ReservedRowIdColumn: "second"}
 	answer := func(sql string, code pb.RewriteCode, ids ...string) *pb.RewriteSQLResponse {
 		return &pb.RewriteSQLResponse{Code: code, SqlAfterRewrite: sql, Message: "engine message", OriginalAccessedTables: siFlagged(ids...), StorageIntegrityContractVersion: StorageIntegrityContractV2}
 	}
@@ -257,6 +257,9 @@ func TestRewrite_SecondPassOnlyUnderUnsafeLatestSuccess(t *testing.T) {
 	} {
 		t.Run(name+" never runs it", func(t *testing.T) {
 			src := &recordingArgs{first: firstBlock, second: secondBlock}
+			if !tc.wantRej {
+				src.first = &pb.StorageIntegrityArgs{ContractVersion: StorageIntegrityContractV2, ReadMode: pb.StorageIntegrityArgs_READ_MODE_SAFE}
+			}
 			tc.si.Args = src
 			tc.si.InsertLaneEnabled = true
 			be := &passBackend{script: []*pb.RewriteSQLResponse{answer("pass1", tc.code, "db1.t")}}
@@ -325,5 +328,40 @@ func TestRewrite_BeginMayLocalizeRoutes(t *testing.T) {
 	}
 	if got := dynamicArgsOf(be.requests[1]).GetLogicalDatabaseToRemoteUpstreamIndex(); got["rrdb"] != "2" || got["other"] != "2" {
 		t.Fatalf("next statement's routing = %v, want it built from the registry again", got)
+	}
+}
+
+func TestEffectiveReadModeRequiresMatchingEngineContract(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		enabled                 bool
+		ctxMode, argsMode, want ReadMode
+		refuse                  bool
+	}{
+		{"client setting alone", false, ReadModeSafe, "", "", false},
+		{"default", true, "", ReadModeSafe, ReadModeSafe, false},
+		{"wrong default", true, "", ReadModeUnsafeLatest, "", true},
+		{"wrong override", true, ReadModeUnsafeLatest, ReadModeSafe, "", true},
+		{"unsafe", true, ReadModeUnsafeLatest, ReadModeUnsafeLatest, ReadModeUnsafeLatest, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var opts StorageIntegrityOptions
+			if tc.enabled {
+				args, _ := enabledArgs{}.First(tc.argsMode)
+				if tc.argsMode == ReadModeUnsafeLatest {
+					args.ReadMode = pb.StorageIntegrityArgs_READ_MODE_UNSAFE_LATEST
+				}
+				opts = StorageIntegrityOptions{Enabled: true, Args: &recordingArgs{first: args}}
+			}
+			ctx := t.Context()
+			if tc.ctxMode != "" {
+				ctx = WithReadMode(ctx, tc.ctxMode)
+			}
+			b := &passBackend{script: []*pb.RewriteSQLResponse{{Code: pb.RewriteCode_Success, SqlAfterRewrite: "SELECT 1", StorageIntegrityContractVersion: StorageIntegrityContractV2}}}
+			got, err := remoteRoutingFactory(b, opts).NewRewriter(&fakeSession{}).Rewrite(ctx, "SELECT 1", "")
+			if (err != nil) != tc.refuse || got.EffectiveReadMode != tc.want {
+				t.Fatalf("got %q, %v", got.EffectiveReadMode, err)
+			}
+		})
 	}
 }

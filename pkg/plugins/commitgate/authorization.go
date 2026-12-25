@@ -3,7 +3,6 @@ package commitgate
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"github.com/housegate/housegate/pkg/databaseauth"
 	"github.com/housegate/housegate/pkg/plugin"
@@ -73,7 +72,7 @@ func (g *AuthorizationGuard) OnQuery(_ context.Context, q *plugin.QueryContext) 
 		return errAuthorizationUnavailable
 	}
 	for _, setting := range q.Query.Settings {
-		if strings.EqualFold(setting.Key, "storage_integrity") {
+		if databaseauth.IsStorageIntegritySetting(setting.Key) {
 			return databaseauth.ErrInvalidAuthorization
 		}
 	}

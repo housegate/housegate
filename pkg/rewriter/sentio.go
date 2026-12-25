@@ -440,9 +440,20 @@ func (r *sentioRewriter) Rewrite(ctx context.Context, sql, effectiveAccount stri
 			resp = second
 		}
 	}
-	effectiveMode := mode
-	if si.Enabled && effectiveMode == "" {
-		effectiveMode = ReadModeSafe
+	// Publish the acknowledged engine mode only. A setting supplied to a
+	// server without SI is never evidence of a safe read.
+	var effectiveMode ReadMode
+	if si.Enabled {
+		effectiveMode = mode
+		if effectiveMode == "" {
+			effectiveMode = ReadModeSafe
+		}
+		args := dynArgs.GetStorageIntegrity()
+		if args.GetContractVersion() != StorageIntegrityContractV2 ||
+			!(effectiveMode == ReadModeSafe && args.GetReadMode() == pb.StorageIntegrityArgs_READ_MODE_SAFE ||
+				effectiveMode == ReadModeUnsafeLatest && args.GetReadMode() == pb.StorageIntegrityArgs_READ_MODE_UNSAFE_LATEST) {
+			return RewriteResult{}, &RejectedError{Code: pb.RewriteCode_RewriteError, Message: "storage-integrity rewrite arguments disagree with the requested read mode"}
+		}
 	}
 	var safeCopy *sqlmeta.SafeInsertSelect
 	// Spec G fail-closed rule (plan D-2): a non-Success answer that involves

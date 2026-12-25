@@ -66,8 +66,8 @@ func TestParseSQL(t *testing.T) {
 	old := "/*sentio-dba:0x" + encoded + "*/ "
 	create := "CREATE TABLE t (i UInt64) ENGINE=MergeTree ORDER BY i"
 	for _, sql := range []string{
-		si, si + "SELECT 1", si + "CREATE DATABASE db", si + "DROP TABLE t", old + "INSERT INTO t VALUES (1)",
-		si + create + "; DROP TABLE t", si + create + " SETTINGS storage_integrity=1",
+		"INSERT INTO db1.o SELECT 1 FORMAT CSV\n-- sentio-dba", "INSERT INTO db1.o /*sentio-dba:bad*/ FORMAT CSV\nabc", si, si + "SELECT 1", si + "CREATE DATABASE db", si + "DROP TABLE t", old + "INSERT INTO t VALUES (1)",
+		si + create + "; DROP TABLE t", si + create + " SETTINGS storage_integrity=1", old + create + " SETTINGS sql_STORAGE_INTEGRITY=1",
 		old + create + " SETTINGS \"STORAGE_INTEGRITY\" /* x */ = 0",
 		old + si + create, si + old + create, si + create + " /* nested " + old + " */", " " + si + create, "/*other*/" + old + create, create + " -- " + si,
 		"/*sentio-dba:user:0x" + encoded + "*/ " + create, strings.Replace(si, "user_si", "USER_SI", 1) + create,
@@ -85,11 +85,16 @@ func TestParseSQL(t *testing.T) {
 		}
 	}
 	for _, body := range []string{create, "GRANT SELECT ON db.* TO user", "REVOKE SELECT ON db.* FROM user", "CREATE DATABASE db", "DROP DATABASE db"} {
-		if got, auth, err := ParseSQL(old + body); err != nil || auth == nil || got != body {
+		if got, auth, err := ParseSQL(old + body); err != nil || auth == nil || got != body || (body != create && auth.TableType != "") {
 			t.Errorf("legacy action: %v", err)
 		}
 	}
-	for _, body := range []string{"SELECT '/*sentio-dba:hello*/'", "INSERT INTO t VALUES ('sentio-dba')", "SELECT $$/*sentio-dba:0x*/$$", "SELECT $tag$/*sentio-dba:0x*/$tag$", "INSERT INTO demo.t FORMAT RowBinary\n\x00\xff/*sentio-dba:0x*/", "SELECT 1"} {
+	for _, body := range []string{"SELECT '/*sentio-dba:hello*/'", "INSERT INTO t VALUES ('sentio-dba')", "SELECT $$/*sentio-dba:0x*/$$", "SELECT $tag$/*sentio-dba:0x*/$tag$", "INSERT INTO demo.t FORMAT RowBinary\n\x00\xff/*sentio-dba:0x*/",
+		"INSERT INTO db1.o (id) FORMAT TSV\nabc /*sentio-dba*/",
+		"INSERT INTO db1.o (id) FORMAT CSV\n-- sentio-dba",
+		"INSERT INTO `db1`.`o` FORMAT TSV\n-- sentio-dba",
+		"INSERT INTO \"db1\".\"o\" (id, `b`)\nFORMAT RowBinary\r\n\xff-- sentio-dba",
+		"SELECT 1"} {
 		if got, auth, err := ParseSQL(body); err != nil || auth != nil || got != body {
 			t.Errorf("ordinary query changed: %v", err)
 		}
