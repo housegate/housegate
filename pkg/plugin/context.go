@@ -20,6 +20,14 @@ import (
 	"github.com/housegate/housegate/pkg/sqlmeta"
 )
 
+// DatabaseAuthorization tracks the local processing of a signed registry
+// action. Neither SQL field contains its bearer prefix.
+type DatabaseAuthorization struct {
+	Type         sqlmeta.StatementType
+	StatementSQL string
+	AcceptedSQL  string
+}
+
 // QueryContext carries per-query state through the OnQuery chain.
 //
 // Plugins may mutate Query in place. Relay forwards qctx.Query to upstream
@@ -36,6 +44,17 @@ type QueryContext struct {
 	OriginalSQL  string
 	RewrittenSQL string
 	Query        *chproto.Query
+
+	// Authenticated is set by the query validator for this packet only.
+	// A session identity from a previous statement is insufficient.
+	Authenticated bool
+	// Authorization is installed on the executing host after authentication
+	// and forwarding. OriginalSQL remains the signed text for the observer.
+	Authorization *DatabaseAuthorization
+
+	// Set only by a successful rewrite, including the server's read default.
+	EffectiveReadMode string
+	SafeInsertSelect  *sqlmeta.SafeInsertSelect
 
 	// Owner is the on-behalf-of principal when the JWS signer is acting
 	// as an *operator* — i.e. the proxy must gate the query against the

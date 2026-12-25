@@ -440,13 +440,23 @@ func (r *sentioRewriter) Rewrite(ctx context.Context, sql, effectiveAccount stri
 			resp = second
 		}
 	}
+	effectiveMode := mode
+	if si.Enabled && effectiveMode == "" {
+		effectiveMode = ReadModeSafe
+	}
+	var safeCopy *sqlmeta.SafeInsertSelect
 	// Spec G fail-closed rule (plan D-2): a non-Success answer that involves
 	// a storage-integrity table must reach the client as an Exception.
 	if key, isSI := storageIntegrityAccess(resp.GetOriginalAccessedTables()); isSI {
 		if resp.GetCode() != pb.RewriteCode_Success {
 			return RewriteResult{}, &RejectedError{Code: resp.GetCode(), Message: resp.GetMessage()}
 		}
-		if resp.GetStatementType() == pb.StatementType_STATEMENT_TYPE_INSERT && !r.factory.options.StorageIntegrity.InsertLaneEnabled {
+		if policy, ok := pass.(SafeInsertSelectPolicy); ok && si.Enabled && effectiveMode == ReadModeSafe {
+			if proof := proveSafeInsertSelect(sql, dynArgs, resp); proof != nil && policy.AllowSafeInsertSelect(*proof) {
+				safeCopy = proof
+			}
+		}
+		if resp.GetStatementType() == pb.StatementType_STATEMENT_TYPE_INSERT && !si.InsertLaneEnabled && safeCopy == nil {
 			return RewriteResult{}, &RejectedError{Code: pb.RewriteCode_UnsupportedStatement,
 				Message: storageIntegrityInsertLaneDisabledMessage(key)}
 		}
@@ -477,6 +487,8 @@ func (r *sentioRewriter) Rewrite(ctx context.Context, sql, effectiveAccount stri
 	r.maybeUpdateLogicalDatabase(sql, resp)
 	return RewriteResult{
 		SQL:                             resp.GetSqlAfterRewrite(),
+		EffectiveReadMode:               effectiveMode,
+		SafeInsertSelect:                safeCopy,
 		StatementType:                   statementTypeFromProto(resp.GetStatementType()),
 		AccessedTables:                  accessedTablesFromProto(resp.GetOriginalAccessedTables()),
 		TableRewrites:                   resp.GetTableRewrites(),

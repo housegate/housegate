@@ -71,6 +71,7 @@ func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error {
 	}
 
 	if res.Address != "" {
+		qctx.Authenticated = true
 		state.Identity = chsession.IdentityClaims{UserID: res.Address}
 		_, logger := log.FromContext(ctx)
 		logger.Debugw("jws validator: query authenticated",

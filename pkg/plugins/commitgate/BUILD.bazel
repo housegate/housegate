@@ -4,6 +4,7 @@ go_library(
     name = "commitgate",
     srcs = [
         "args_validator.go",
+        "authorization.go",
         "observer.go",
         "plugin.go",
     ],
@@ -13,6 +14,7 @@ go_library(
         "//pkg/auth",
         "//pkg/chproto",
         "//pkg/chsession",
+        "//pkg/databaseauth",
         "//pkg/log",
         "//pkg/plugin",
         "//pkg/sqlmeta",

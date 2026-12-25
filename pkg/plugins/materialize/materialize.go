@@ -10,6 +10,7 @@ import (
 
 	pb "github.com/housegate/rewriter-proto/gen/pb"
 
+	"github.com/housegate/housegate/pkg/databaseauth"
 	"github.com/housegate/housegate/pkg/log"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/rewriter"
@@ -43,6 +44,11 @@ type Plugin struct {
 
 func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error {
 	if p.Materializer == nil || qctx.Query == nil || qctx.Query.Body == "" {
+		return nil
+	}
+	// Even a malformed prefix can carry a usable authorization. Never send
+	// one to the materialization backend or include it in its diagnostics.
+	if databaseauth.HasAuthorization(qctx.Query.Body) {
 		return nil
 	}
 	if p.Scope != nil && !p.Scope(qctx.Query.Body) {
@@ -81,7 +87,7 @@ func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error {
 			p.Observer.MaterializeApplied()
 		}
 		recordOutcome(qctx, plugin.MaterializeOutcomeApplied)
-		logger.Debugw("materialize: applied", "sql", out.SQL)
+		logger.Debugw("materialize: applied", "sql_len", len(out.SQL))
 		return nil
 	}
 	if p.Observer != nil {

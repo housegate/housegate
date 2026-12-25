@@ -133,6 +133,18 @@ func TestRun_PrintsTheLibrarysPrefix(t *testing.T) {
 				r.Action, r.Table, r.MaxFee = databaseauth.CreateTable, "foo", big.NewInt(123)
 			},
 		},
+		"create-table with storage integrity": {
+			[]string{"create-table", "-database", "demo", "-table", "foo", "-table-type", "user_si", "-max-fee", "123"},
+			func(r *databaseauth.Request) {
+				r.Action, r.Table, r.TableType, r.MaxFee = databaseauth.CreateTable, "foo", "user_si", big.NewInt(123)
+			},
+		},
+		"create-table with explicit default": {
+			[]string{"create-table", "-database", "demo", "-table", "foo", "-table-type", "user", "-max-fee", "123"},
+			func(r *databaseauth.Request) {
+				r.Action, r.Table, r.MaxFee = databaseauth.CreateTable, "foo", big.NewInt(123)
+			},
+		},
 		"grant": {
 			[]string{"grant", "-database", "demo", "-grantee", grantee.Hex(), "-privileges", "read,write"},
 			func(r *databaseauth.Request) { r.Action, r.Grantee, r.Bits = databaseauth.Grant, grantee, 3 },
@@ -189,6 +201,15 @@ func TestRun_PrintsTheLibrarysPrefix(t *testing.T) {
 				got := exec(t, 31337, env, tc.args...)
 				if got.exit != 0 {
 					t.Fatalf("exit %d: %s", got.exit, got.stderr)
+				}
+				if want.Action == databaseauth.CreateTable {
+					kind := want.TableType
+					if kind == "" {
+						kind = "user"
+					}
+					if !strings.Contains(got.stderr, "type "+kind+" for account") {
+						t.Errorf("missing table type in summary %q", got.stderr)
+					}
 				}
 				if got.stdout != sign(t, keyOne, want)+"\n" {
 					t.Fatalf("stdout %q is not the library's prefix", got.stdout)
@@ -372,6 +393,10 @@ func TestRun_RefusesArguments(t *testing.T) {
 		"an unknown flag":                 {[]string{"drop-database", "-database", "demo", "-force"}, "flag provided but not defined"},
 		"a stray argument":                {[]string{"drop-database", "-database", "demo", "now"}, "unexpected argument after the flags"},
 		"no database":                     {[]string{"drop-database"}, "-database is required"},
+		"table type on another action":    {[]string{"drop-database", "-database", "demo", "-table-type", "user"}, "-table-type"},
+		"empty table type":                {[]string{"create-table", "-database", "demo", "-table", "foo", "-max-fee", "1", "-table-type="}, "-table-type"},
+		"unknown table type":              {[]string{"create-table", "-database", "demo", "-table", "foo", "-max-fee", "1", "-table-type", "USER_SI"}, "-table-type"},
+		"repeated table type":             {[]string{"create-table", "-database", "demo", "-table", "foo", "-max-fee", "1", "-table-type", "user", "-table-type", "user_si"}, "-table-type"},
 		"a table for a database":          {[]string{"drop-database", "-database", "demo", "-table", "foo"}, "-table is required for create-table"},
 		"create-table without a table":    {[]string{"create-table", "-database", "demo", "-max-fee", "1"}, "-table is required for create-table"},
 		"create without a fee":            {[]string{"create-database", "-database", "demo"}, "-max-fee is required"},

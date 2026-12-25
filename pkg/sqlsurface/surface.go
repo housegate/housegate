@@ -128,6 +128,13 @@ func Scan(sql string) (Surfaces, error) { return ScanWith(sql, Options{}) }
 // single quote and a comment marker both outrank a heredoc opener, and a
 // heredoc opener outranks everything inside its own body.
 func ScanWith(sql string, opts Options) (Surfaces, error) {
+	return ScanWithComments(sql, opts, nil)
+}
+
+// ScanWithComments also visits each comment, including its delimiters. A
+// nested block comment is delivered as one span. Quoted text and heredocs
+// never produce comments. The caller must discard the result on scan error.
+func ScanWithComments(sql string, opts Options, visit func(string)) (Surfaces, error) {
 	var outside, withLiterals strings.Builder
 	outside.Grow(len(sql))
 	withLiterals.Grow(len(sql))
@@ -162,7 +169,11 @@ func ScanWith(sql string, opts Options) (Surfaces, error) {
 			flushWord(i)
 			outside.WriteByte(' ')
 			withLiterals.WriteByte(' ')
-			i = consumeLineComment(sql, i)
+			next := consumeLineComment(sql, i)
+			if visit != nil {
+				visit(sql[i:next])
+			}
+			i = next
 
 		case hasPrefixAt(sql, i, "/*"):
 			flushWord(i)
@@ -171,6 +182,9 @@ func ScanWith(sql string, opts Options) (Surfaces, error) {
 			next, err := consumeBlockComment(sql, i)
 			if err != nil {
 				return Surfaces{}, err
+			}
+			if visit != nil {
+				visit(sql[i:next])
 			}
 			i = next
 

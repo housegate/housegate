@@ -28,6 +28,7 @@ import (
 	"github.com/housegate/housegate/pkg/credentials"
 	"github.com/housegate/housegate/pkg/log"
 	"github.com/housegate/housegate/pkg/plugins/commitgate"
+	"github.com/housegate/housegate/pkg/plugins/tablepolicy"
 	"github.com/housegate/housegate/pkg/registry"
 	"github.com/housegate/housegate/pkg/rewriter"
 )
@@ -105,6 +106,10 @@ type Options struct {
 	// configuration that asks for storage integrity, the lthash commitment or an
 	// implicit materializer.
 	Modules []Module
+
+	// TablePolicy is an optional server-side execution guard shared by both
+	// listeners. A configured policy requires a fail-closed rewriter.
+	TablePolicy tablepolicy.Policy
 
 	// CommitGateObservers gate DDL statements (CREATE / DROP TABLE,
 	// CREATE / DROP DATABASE) on host-supplied external commits.

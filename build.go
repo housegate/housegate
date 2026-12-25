@@ -42,6 +42,7 @@ import (
 	"github.com/housegate/housegate/pkg/plugins/rewrite"
 	routeplugin "github.com/housegate/housegate/pkg/plugins/route"
 	"github.com/housegate/housegate/pkg/plugins/sessionstate"
+	"github.com/housegate/housegate/pkg/plugins/tablepolicy"
 	"github.com/housegate/housegate/pkg/plugins/tablerefguard"
 	"github.com/housegate/housegate/pkg/plugins/usage"
 	"github.com/housegate/housegate/pkg/proxy"
@@ -956,8 +957,20 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		}})
 	}
 
+	if opts.TablePolicy != nil {
+		if rwFactory == nil || (cfg.Rewriter.FailOpenOnUnavailable && !siOptions.Enabled) {
+			return refuseStartup(fmt.Errorf("table policy requires a fail-closed rewriter"))
+		}
+		regs = append(regs, plugin.Registration{Name: "physical_table_policy", Plugin: &tablepolicy.BeforeRewrite{Host: opts.TablePolicy}, Events: []plugin.Event{plugin.EventQuery}},
+			plugin.Registration{Name: "table_policy", Plugin: &tablepolicy.AfterRewrite{Policy: opts.TablePolicy}, Events: []plugin.Event{
+				plugin.EventQuery, plugin.EventException, plugin.EventQuerySuccess, plugin.EventQueryAbort, plugin.EventQueryComplete, plugin.EventClose,
+			}})
+	}
+	cgPlug := commitgate.NewPlugin(opts.CommitGateObservers)
+	regs = append(regs, plugin.Registration{Name: "database_authorization", Plugin: &commitgate.AuthorizationGuard{
+		Gate: cgPlug, RewriteEnabled: rwFactory != nil,
+	}, Events: []plugin.Event{plugin.EventQuery}})
 	if len(opts.CommitGateObservers) > 0 {
-		cgPlug := commitgate.NewPlugin(opts.CommitGateObservers)
 		regs = append(regs, plugin.Registration{Name: "commitgate", Plugin: cgPlug, Events: []plugin.Event{
 			plugin.EventQuery, plugin.EventException, plugin.EventQuerySuccess, plugin.EventQueryComplete,
 		}})

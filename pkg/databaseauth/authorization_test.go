@@ -85,19 +85,21 @@ func TestRejectUnapprovedParameters(t *testing.T) {
 	valid := Request{ChainID: 31337, Contract: proxy, Database: "demo", Action: CreateDatabase, Deadline: time.Now().Add(time.Minute), MaxFee: big.NewInt(0)}
 	rpc := mockReader{t, 31337, make([]byte, 32)}
 	for name, modify := range map[string]func(*Request){
-		"contract":          func(r *Request) { r.Contract = common.Address{} },
-		"wrong chain":       func(r *Request) { r.ChainID++ },
-		"unbounded":         func(r *Request) { r.MaxFee = nil },
-		"negative":          func(r *Request) { r.MaxFee = big.NewInt(-1) },
-		"overflow":          func(r *Request) { r.MaxFee = new(big.Int).Lsh(big.NewInt(1), 256) },
-		"expired":           func(r *Request) { r.Deadline = time.Now() },
-		"long":              func(r *Request) { r.Deadline = time.Now().Add(time.Hour) },
-		"action":            func(r *Request) { r.Action = 0 },
-		"reserved":          func(r *Request) { r.Database = "x_0" },
-		"path":              func(r *Request) { r.Action = CreateTable; r.Table = "a/b" },
-		"implicit wildcard": func(r *Request) { r.Action = Grant; r.Bits = 1 },
-		"public write":      func(r *Request) { r.Action = Grant; r.PublicRead = true; r.Bits = 2 },
-		"owner":             func(r *Request) { r.Action = Grant; r.Grantee = proxy; r.Bits = 8 },
+		"contract":                    func(r *Request) { r.Contract = common.Address{} },
+		"wrong chain":                 func(r *Request) { r.ChainID++ },
+		"unbounded":                   func(r *Request) { r.MaxFee = nil },
+		"negative":                    func(r *Request) { r.MaxFee = big.NewInt(-1) },
+		"overflow":                    func(r *Request) { r.MaxFee = new(big.Int).Lsh(big.NewInt(1), 256) },
+		"expired":                     func(r *Request) { r.Deadline = time.Now() },
+		"long":                        func(r *Request) { r.Deadline = time.Now().Add(time.Hour) },
+		"action":                      func(r *Request) { r.Action = 0 },
+		"reserved":                    func(r *Request) { r.Database = "x_0" },
+		"path":                        func(r *Request) { r.Action = CreateTable; r.Table = "a/b" },
+		"wrong action for table type": func(r *Request) { r.TableType = TableTypeUser },
+		"unknown type":                func(r *Request) { r.Action = CreateTable; r.Table = "foo"; r.TableType = "event" },
+		"implicit wildcard":           func(r *Request) { r.Action = Grant; r.Bits = 1 },
+		"public write":                func(r *Request) { r.Action = Grant; r.PublicRead = true; r.Bits = 2 },
+		"owner":                       func(r *Request) { r.Action = Grant; r.Grantee = proxy; r.Bits = 8 },
 	} {
 		req := valid
 		modify(&req)

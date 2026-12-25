@@ -12,6 +12,7 @@ go_library(
         "//pkg/cfgtypes",
         "//pkg/chproto",
         "//pkg/chsession",
+        "//pkg/databaseauth",
         "//pkg/log",
         "//pkg/plugin",
         "//pkg/rewriter",
@@ -29,6 +30,7 @@ go_test(
         "//pkg/log",
         "//pkg/plugin",
         "//pkg/rewriter",
+        "//pkg/sqlmeta",
         "@com_github_housegate_rewriter_proto//gen/pb",
     ],
 )

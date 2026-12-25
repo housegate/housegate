@@ -1,0 +1,9 @@
+load("@rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "tablepolicy",
+    srcs = ["plugin.go"],
+    importpath = "github.com/housegate/housegate/pkg/plugins/tablepolicy",
+    visibility = ["//visibility:public"],
+    deps = ["//pkg/plugin"],
+)

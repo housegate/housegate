@@ -17,6 +17,7 @@ import (
 	"github.com/housegate/housegate/pkg/log"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/rewriter"
+	"github.com/housegate/housegate/pkg/sqlmeta"
 )
 
 func TestPlugin_RunOnForward_False(t *testing.T) {
@@ -77,6 +78,8 @@ func TestPlugin_RejectUndecodableQueryAlwaysFailsClosed(t *testing.T) {
 // changed RewrittenSQL.
 type fakeRewriter struct {
 	out                             string
+	lastSQL                         string
+	statementType                   sqlmeta.StatementType
 	err                             error
 	rewriteCalls                    int
 	errMsgCalls                     int
@@ -88,14 +91,15 @@ type fakeRewriter struct {
 	storageIntegrityContractVersion pb.StorageIntegrityContractVersion
 }
 
-func (f *fakeRewriter) Rewrite(ctx context.Context, _, effectiveAccount string) (rewriter.RewriteResult, error) {
+func (f *fakeRewriter) Rewrite(ctx context.Context, sql, effectiveAccount string) (rewriter.RewriteResult, error) {
 	f.rewriteCalls++
+	f.lastSQL = sql
 	f.lastCtx = ctx
 	f.lastEffectiveAccount = effectiveAccount
 	if f.err != nil {
 		return rewriter.RewriteResult{}, f.err
 	}
-	return rewriter.RewriteResult{SQL: f.out, StorageIntegrityContractVersion: f.storageIntegrityContractVersion}, nil
+	return rewriter.RewriteResult{SQL: f.out, StatementType: f.statementType, StorageIntegrityContractVersion: f.storageIntegrityContractVersion}, nil
 }
 
 func (f *fakeRewriter) RewriteErrorMessage(_ context.Context, message string) (string, error) {
@@ -696,5 +700,30 @@ func TestRewriteDebugOmitsSQL(t *testing.T) {
 	out := buf.String()
 	if !strings.Contains(out, "rewritten_bytes=") || strings.Contains(out, "sensitive-fixture") || strings.Contains(out, "original_fixture") {
 		t.Fatal("missing rewrite metadata or exposed SQL")
+	}
+}
+
+func TestAuthorizedRewriteUsesOnlyBodyEvenOnNoop(t *testing.T) {
+	const body = "CREATE TABLE db.t (id UInt64) ENGINE=Memory"
+	for _, tc := range []struct {
+		name, out string
+		err       error
+		ok        bool
+	}{
+		{"unchanged", body, nil, true},
+		{"empty", "", nil, false},
+		{"reintroduced", "/*sentio-dba:bad*/ " + body, nil, false},
+		{"transport", "", &rewriter.UnavailableError{Cause: errors.New("offline")}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rw := &fakeRewriter{out: tc.out, err: tc.err, statementType: sqlmeta.StatementTypeCreateTable}
+			p := &Plugin{Factory: &fakeFactory{rw: rw}, FailOpenOnUnavailable: true}
+			orig := "/*sentio-dba:redacted*/ " + body
+			q := &plugin.QueryContext{Session: newSessionForTest(t, 22), OriginalSQL: orig, Query: &chproto.Query{Body: orig}, Authorization: &plugin.DatabaseAuthorization{Type: sqlmeta.StatementTypeCreateTable, StatementSQL: body}}
+			err := p.OnQuery(t.Context(), q)
+			if (err == nil) != tc.ok || rw.lastSQL != body || q.OriginalSQL != orig || tc.ok && (q.Query.Body != body || q.RewrittenSQL != body) {
+				t.Fatalf("unexpected rewrite, err=%v", err)
+			}
+		})
 	}
 }

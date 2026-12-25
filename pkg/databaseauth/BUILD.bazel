@@ -2,10 +2,14 @@ load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "databaseauth",
-    srcs = ["authorization.go"],
+    srcs = [
+        "authorization.go",
+        "prefix.go",
+    ],
     importpath = "github.com/housegate/housegate/pkg/databaseauth",
     visibility = ["//visibility:public"],
     deps = [
+        "//pkg/sqlsurface",
         "@com_github_ethereum_go_ethereum//:go-ethereum",
         "@com_github_ethereum_go_ethereum//accounts/abi",
         "@com_github_ethereum_go_ethereum//common",
@@ -15,7 +19,10 @@ go_library(
 
 go_test(
     name = "databaseauth_test",
-    srcs = ["authorization_test.go"],
+    srcs = [
+        "authorization_test.go",
+        "prefix_test.go",
+    ],
     embed = [":databaseauth"],
     deps = [
         "@com_github_ethereum_go_ethereum//:go-ethereum",

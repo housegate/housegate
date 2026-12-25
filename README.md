@@ -473,6 +473,9 @@ p="$(sign create-database -database demo -max-fee 10000000000000)" &&
 # For a database that exists, select it, so that the session is on the indexer that hosts it.
 p="$(sign create-table -database demo -table events -max-fee 10000000000000)" &&
   printf '%s' "${p}CREATE TABLE demo.events (id UInt64) ENGINE = MergeTree ORDER BY id" | ch --database demo
+# On a network and an indexer that support per-table storage integrity:
+p="$(sign create-table -database demo -table verified -table-type user_si -max-fee 10000000000000)" &&
+  printf '%s' "${p}CREATE TABLE demo.verified (id UInt64) ENGINE = MergeTree ORDER BY id" | ch --database demo
 p="$(sign grant -database demo -grantee 0x2222222222222222222222222222222222222222 -privileges read)" &&
   printf '%s' "${p}GRANT SELECT ON demo.* TO \`0x2222222222222222222222222222222222222222\`" | ch --database demo
 p="$(sign revoke -database demo -grantee 0x2222222222222222222222222222222222222222 -privileges read)" &&
@@ -484,6 +487,8 @@ p="$(sign drop-database -database demo)" &&
   printf '%s' "${p}DROP DATABASE demo" | ch --database demo
 ```
 
+- After the network's activation block, omitting `-table-type` or using `-table-type user` creates an ordinary user table. Older clients sign the same `user` authorization. Ordinary tables have no storage-integrity guarantee or replication by SI members. Existing tables keep their original policy.
+- Use `-table-type user_si` to request storage integrity. The command signs that exact type and emits a `/*sentio-dba:user_si:0x…*/ ` prefix. Keep the prefix and SQL together. The host rejects a substituted type, an unsupported schema, an unavailable indexer or an inactive network. Wait for the table to become active before submitting signed writes. Changing the type requires dropping and recreating the table.
 - `-max-fee` is required for the two creations and is the most the creation may cost, in token base units (10^18 to a token; the example's `10000000000000` is 0.00001). The charge is the network's current price for the creation, taken from the account's Billing balance. A price above the cap refuses the statement; for a new database, a cap below the price of every indexer reads as no indexer being available. It caps nothing else: every statement is also charged as a query, as always.
 - Permissions are three bits per database and account, not ClickHouse privileges. `-privileges` is `read`, `write`, `admin` or a comma-separated list, and has to be the union of what the statement's privileges stand for: `SELECT`, `SHOW ...`, `EXISTS` and `dictGet` are read; `INSERT`, `ALTER UPDATE`, `ALTER DELETE`, `OPTIMIZE` and `TRUNCATE` are write; `CREATE TABLE`, `DROP TABLE`, `RENAME TABLE` and the other privileges that begin with `CREATE`, `DROP`, `RENAME` or `ALTER` followed by what they act on are admin; `ALL` is all three. Name a privilege in full: a bare `CREATE`, `DROP` or `ALTER` stands for none of the three and is refused. Write includes reading, and creating and dropping tables, so `GRANT INSERT` gives more than inserts, and revoking read from an account that keeps write takes nothing away. `-public` in place of `-grantee` signs for everyone (read only); the statement then names the zero address as the grantee, written out as in the example.
 - A new database name starts with a letter and has letters, digits and single underscores between them, 63 characters at most. The command refuses to sign for another one.

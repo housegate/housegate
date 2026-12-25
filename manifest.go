@@ -63,7 +63,14 @@ var serverManifest = plugin.Manifest{
 		// Before rewrite: a USE can move the session to a peer, which then owns
 		// the SQL.
 		"forward",
+		// Only an executing host separates the database authorization.
+		// Keep its bearer bytes away from both rewrite backends.
+		"database_authorization",
+		// Maintenance and peer reads bypass logical rewrite. Only the
+		// execution host may acquire a permit for their physical names.
+		"physical_table_policy",
 		"rewrite",
+		"table_policy",
 		// Right after rewrite, whose classification and table snapshot it reads,
 		// and before si_ingress and commitgate (spec 2026-09-24 §7.1).
 		"sitablestate",
@@ -79,13 +86,13 @@ var serverManifest = plugin.Manifest{
 	},
 	plugin.EventStrictData:               {"si_ingress"},
 	plugin.EventData:                     {"lthash"},
-	plugin.EventException:                {"rewrite", "commitgate", "metrics"},
+	plugin.EventException:                {"rewrite", "commitgate", "table_policy", "sipeerguard", "sitablestate", "metrics"},
 	plugin.EventQueryInputCompleteStrict: {"si_ingress"},
 	plugin.EventQueryInputComplete:       {"si_ingress"},
-	plugin.EventQueryAbort:               {"si_ingress"},
-	plugin.EventQuerySuccess:             {"forward", "commitgate"},
-	plugin.EventQueryComplete:            {"concurrency", "lthash", "forward", "sitablestate", "commitgate"},
-	plugin.EventClose:                    {"concurrency", "lthash", "forward", "sitablestate", "si_ingress", "rewrite"},
+	plugin.EventQueryAbort:               {"si_ingress", "table_policy", "sipeerguard", "sitablestate"},
+	plugin.EventQuerySuccess:             {"forward", "commitgate", "table_policy", "sipeerguard", "sitablestate"},
+	plugin.EventQueryComplete:            {"concurrency", "lthash", "forward", "sitablestate", "commitgate", "sipeerguard", "table_policy"},
+	plugin.EventClose:                    {"concurrency", "lthash", "forward", "sitablestate", "si_ingress", "rewrite", "sipeerguard", "table_policy"},
 }
 
 // agentManifest is the chain of an agent.
@@ -131,11 +138,11 @@ var (
 )
 
 // moduleOptionalEvents are the events that a plugin of a module may leave out
-// although the manifest lists it there. sitablestate has no read to end without
-// the host's replica-read counter. Every other event of a module's plugin is
-// part of what it protects.
+// although the manifest lists it there. Older modules do not own query
+// permits. A module taking permits must subscribe to their terminal events.
 var moduleOptionalEvents = map[string][]plugin.Event{
-	"sitablestate": {plugin.EventQueryComplete, plugin.EventClose},
+	"sitablestate": {plugin.EventQueryComplete, plugin.EventClose, plugin.EventQueryAbort, plugin.EventQuerySuccess, plugin.EventException},
+	"sipeerguard":  {plugin.EventQueryComplete, plugin.EventClose, plugin.EventQueryAbort, plugin.EventQuerySuccess, plugin.EventException},
 }
 
 // ServerManifest returns a copy of the ordered plugin names of a server's

@@ -110,14 +110,15 @@ type Validator interface {
 }
 
 // NoopValidator is the default validation implementation: it always
-// allows the query and logs the SQL/preview.
+// allows the query. SQL may contain a bearer authorization, including
+// on requests subsequently rejected by the execution host.
 type NoopValidator struct{}
 
 func (NoopValidator) ValidateQuery(_ context.Context, meta QueryMeta) (ValidationResult, error) {
 	if meta.SQL != "" {
-		log.Infow("allow query", "source", "validator", "client", meta.ClientAddr, "upstream", meta.UpstreamAddr, "sql", meta.SQL)
+		log.Infow("allow query", "source", "validator", "client", meta.ClientAddr, "upstream", meta.UpstreamAddr, "sql_len", len(meta.SQL))
 	} else if meta.QueryPreview != "" {
-		log.Infow("allow query (preview)", "source", "validator", "client", meta.ClientAddr, "upstream", meta.UpstreamAddr, "preview", meta.QueryPreview)
+		log.Infow("allow query (preview)", "source", "validator", "client", meta.ClientAddr, "upstream", meta.UpstreamAddr, "preview_len", len(meta.QueryPreview))
 	}
 	return ValidationResult{}, nil
 }

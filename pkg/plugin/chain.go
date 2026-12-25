@@ -219,6 +219,13 @@ func (c *PluginChain) runQueryFrom(ctx context.Context, qctx *QueryContext, star
 			return fmt.Errorf("query-only conflicts with another query ownership plan")
 		}
 	}
+	// A skipped or missing observer must never turn a signed action into
+	// an ordinary statement. Check the exact packet after the last plugin.
+	if a := qctx.Authorization; a != nil && !qctx.AbortWithSuccess {
+		if a.AcceptedSQL == "" || qctx.Query == nil || qctx.Query.Body != a.AcceptedSQL || qctx.StatementType != a.Type || qctx.RewrittenSQL != a.AcceptedSQL {
+			return fmt.Errorf("database authorization was not consumed for this statement")
+		}
+	}
 	return nil
 }
 

@@ -33,11 +33,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	pb "github.com/housegate/rewriter-proto/gen/pb"
 
+	"github.com/housegate/housegate/pkg/databaseauth"
 	"github.com/housegate/housegate/pkg/log"
 
 	"github.com/housegate/housegate/pkg/chproto"
@@ -209,7 +211,11 @@ func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error {
 		effectiveAccount = qctx.Session.State().Account()
 	}
 	start := time.Now()
-	res, err := rw.Rewrite(ctx, qctx.OriginalSQL, effectiveAccount)
+	sql := qctx.OriginalSQL
+	if a := qctx.Authorization; a != nil {
+		sql = a.StatementSQL
+	}
+	res, err := rw.Rewrite(ctx, sql, effectiveAccount)
 	if p.Observer != nil {
 		p.Observer.Rewritten(time.Since(start).Seconds())
 	}
@@ -230,7 +236,7 @@ func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error {
 		// a caller-injected Rewriter, may be statement-dependent.
 		var unavailable *rewriter.UnavailableError
 		isUnavailable := errors.As(err, &unavailable)
-		if isUnavailable && p.FailOpenOnUnavailable {
+		if isUnavailable && p.FailOpenOnUnavailable && qctx.Authorization == nil {
 			logger.Warne(err, "rewriter: rewriter unavailable; forwarding original SQL (rewriter.fail_open_on_unavailable)")
 			return nil
 		}
@@ -247,13 +253,36 @@ func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error {
 			Message: fmt.Sprintf("storage-integrity rewriter contract acknowledgement unavailable: got %s, want %s",
 				res.StorageIntegrityContractVersion, p.RequiredStorageIntegrityContractVersion)}
 	}
+	if res.SafeInsertSelect != nil {
+		if qctx.Query == nil || res.SafeInsertSelect.OriginalSQL != sql || res.SafeInsertSelect.ExecutedSQL != res.SQL || res.EffectiveReadMode != rewriter.ReadModeSafe {
+			return errors.New("inconsistent safe INSERT SELECT rewrite")
+		}
+		seen := false
+		for _, s := range qctx.Query.Settings {
+			if strings.EqualFold(s.Key, rewriter.ReadModeSettingKey) {
+				mode, err := rewriter.ParseReadMode(s.Value)
+				if seen || s.Key != rewriter.ReadModeSettingKey || err != nil || mode != rewriter.ReadModeSafe {
+					return errors.New("ambiguous safe INSERT SELECT read mode")
+				}
+				seen = true
+			}
+		}
+	}
+	qctx.EffectiveReadMode = string(res.EffectiveReadMode)
+	qctx.SafeInsertSelect = res.SafeInsertSelect
 	qctx.StatementType = res.StatementType
 	qctx.AccessedTables = res.AccessedTables
 	qctx.TableRewrites = res.TableRewrites
 	qctx.DatabaseRewrites = res.DatabaseRewrites
 	qctx.PrivilegesDeltas = res.PrivilegesDeltas
 	qctx.ExistenceClause = res.ExistenceClause
-	if res.SQL != qctx.OriginalSQL {
+	if a := qctx.Authorization; a != nil {
+		_, prefix, err := databaseauth.ParseSQL(res.SQL)
+		if res.StatementType != a.Type || res.SQL == "" || qctx.Query == nil || prefix != nil || err != nil {
+			return &rewriter.RejectedError{Code: pb.RewriteCode_RewriteError, Message: "database authorization does not match rewritten statement"}
+		}
+	}
+	if res.SQL != qctx.OriginalSQL || qctx.Authorization != nil {
 		qctx.RewrittenSQL = res.SQL
 		qctx.Query.Body = res.SQL
 		qctx.Session.State().MarkActiveRewrite(nil)

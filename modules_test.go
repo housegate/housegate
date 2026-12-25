@@ -929,7 +929,10 @@ func stubPlugins(names ...string) (regs []plugin.Registration) {
 // what it should have refused.
 func TestBuild_ModulePluginJoinsItsEvents(t *testing.T) {
 	ignoreHostConfig(t)
-	optional := []string{"sitablestate query_complete", "sitablestate close"}
+	optional := []string{
+		"sitablestate query_complete", "sitablestate close", "sitablestate exception", "sitablestate query_success", "sitablestate query_abort",
+		"sipeerguard query_complete", "sipeerguard close", "sipeerguard exception", "sipeerguard query_success", "sipeerguard query_abort",
+	}
 	tried := 0
 	for _, name := range []string{"sireserved", "sipeerguard", "lthash", "sitablestate", "si_ingress", "si_read_mode", "sistatement"} {
 		full := stubPlugins(name)[0]
@@ -955,7 +958,7 @@ func TestBuild_ModulePluginJoinsItsEvents(t *testing.T) {
 			}
 		}
 	}
-	if tried != 1+1+4+3+6+1+9 {
+	if tried != 1+6+4+6+6+1+9 {
 		t.Errorf("tried %d events", tried)
 	}
 }
@@ -1245,4 +1248,94 @@ func (m waitingServer) Contribute() (module.ServerContribution, error) {
 			m.log.add("waits.Teardown")
 		},
 	}, nil
+}
+
+type hostTablePolicy struct {
+	everyEventPlugin
+	physical, logical, completed int
+}
+
+func (*hostTablePolicy) RequiresTablePolicyLifecycle() bool { return true }
+func (p *hostTablePolicy) OnQuery(context.Context, *plugin.QueryContext) error {
+	p.logical++
+	return nil
+}
+func (p *hostTablePolicy) OnPhysicalQuery(context.Context, *plugin.QueryContext) error {
+	p.physical++
+	return nil
+}
+func (p *hostTablePolicy) OnQueryComplete(context.Context, chsession.Session) { p.completed++ }
+
+func TestPolicyExecutionAndTerminalEvents(t *testing.T) {
+	opts := fullServer(t)
+	host := &hostTablePolicy{}
+	opts.TablePolicy = host
+	c := buildServerChain(t, opts)
+	names := chainNames(t, c)
+	for _, event := range []string{"query", "exception", "query_abort", "query_complete", "query_success", "close"} {
+		if !slices.Contains(names[event], "table_policy") {
+			t.Fatalf("missing %s hook", event)
+		}
+	}
+	var only plugin.PluginChain
+	for i, name := range names["query"] {
+		if name == "physical_table_policy" || name == "table_policy" {
+			only.QueryPlugins = append(only.QueryPlugins, c.QueryPlugins[i])
+		}
+	}
+	if len(only.QueryPlugins) != 2 {
+		t.Fatal("missing table policy guard")
+	}
+	only.QueryCompletePlugins = []plugin.QueryCompletePlugin{c.QueryCompletePlugins[slices.Index(names["query_complete"], "table_policy")]}
+	for _, mode := range []string{"local", "driver", "maintenance", "operator", "peer", "forwarded", "routed", "forwarding"} {
+		t.Run(mode, func(t *testing.T) {
+			left, right := net.Pipe()
+			defer left.Close()
+			defer right.Close()
+			sess := chsession.New(1, left)
+			s := sess.State()
+			var physical, logical int
+			switch mode {
+			case "local":
+				logical = 1
+			case "driver":
+				s.SetIsDriver(true)
+				logical = 1
+			case "maintenance":
+				s.SetMaintenance(true)
+				physical = 1
+			case "operator":
+				s.SetPlatformOperator(true)
+				physical = 1
+			case "peer":
+				s.SetPeerTrust("a")
+				physical = 1
+			case "forwarded":
+				s.SetPeerTrustForwarded("a", true)
+				logical = 1
+			case "routed":
+				s.SetRouteTarget("a")
+			case "forwarding":
+				s.SetForwarding(true)
+			}
+			*host = hostTablePolicy{}
+			if err := only.OnQuery(t.Context(), &plugin.QueryContext{Session: sess}); err != nil {
+				t.Fatal(err)
+			}
+			only.OnQueryComplete(t.Context(), sess)
+			if host.physical != physical || host.logical != logical || host.completed != 1 {
+				t.Fatalf("dispatch %+v", host)
+			}
+		})
+	}
+	for _, name := range []string{"sitablestate", "sipeerguard"} {
+		for _, evt := range []plugin.Event{plugin.EventQueryAbort, plugin.EventQuerySuccess, plugin.EventQueryComplete, plugin.EventException, plugin.EventClose} {
+			regs := stubPlugins(name)
+			regs[0].Plugin = host
+			regs[0].Events = slices.DeleteFunc(regs[0].Events, func(e plugin.Event) bool { return e == evt })
+			if err := checkModulePlugins("permits", regs, serverModuleSlots, serverManifest); err == nil {
+				t.Errorf("guard %s missing %s admitted", name, evt)
+			}
+		}
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"math/big"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,6 +33,8 @@ type ddlObserver struct {
 	kind sqlmeta.StatementType
 }
 
+func (*ddlObserver) HandlesDatabaseAuthorization() {}
+
 func (o *ddlObserver) SubscribedTypes() []sqlmeta.StatementType {
 	return []sqlmeta.StatementType{o.kind}
 }
@@ -43,8 +46,7 @@ func (nonceReader) CallContract(context.Context, ethereum.CallMsg, *big.Int) ([]
 	return make([]byte, 32), nil
 }
 
-// Signed DDL must remain classifiable without losing its authorization when
-// the engine rewrites the physical SQL (including stripping SQL comments).
+// Only the observer receives the full signed SQL. The engine receives the body.
 func TestDatabaseAuthorizationNative(t *testing.T) {
 	ffitest.LibOrSkip(t)
 	key, err := crypto.GenerateKey()
@@ -59,15 +61,17 @@ func TestDatabaseAuthorizationNative(t *testing.T) {
 	sidecar := agent.Plugin{Signer: signer}
 	validator := auth.NewEthValidator([]string{account}, time.Minute, true, false, "", nil)
 	for _, tc := range []struct {
-		action databaseauth.Action
-		kind   sqlmeta.StatementType
-		sql    string
+		action    databaseauth.Action
+		kind      sqlmeta.StatementType
+		tableType string
+		sql       string
 	}{
-		{databaseauth.CreateDatabase, sqlmeta.StatementTypeCreateDatabase, "CREATE DATABASE demo"},
-		{databaseauth.DeleteDatabase, sqlmeta.StatementTypeDropDatabase, "DROP DATABASE demo"},
-		{databaseauth.CreateTable, sqlmeta.StatementTypeCreateTable, "CREATE TABLE demo.foo (id UInt64) ENGINE = MergeTree ORDER BY id"},
-		{databaseauth.Grant, sqlmeta.StatementTypeGrant, "GRANT SELECT ON demo.* TO `0x2222222222222222222222222222222222222222`"},
-		{databaseauth.Revoke, sqlmeta.StatementTypeRevoke, "REVOKE SELECT ON demo.* FROM `0x2222222222222222222222222222222222222222`"},
+		{databaseauth.CreateDatabase, sqlmeta.StatementTypeCreateDatabase, "", "CREATE DATABASE demo"},
+		{databaseauth.DeleteDatabase, sqlmeta.StatementTypeDropDatabase, "", "DROP DATABASE demo"},
+		{databaseauth.CreateTable, sqlmeta.StatementTypeCreateTable, "", "CREATE TABLE demo.foo (id UInt64) ENGINE = MergeTree ORDER BY id"},
+		{databaseauth.CreateTable, sqlmeta.StatementTypeCreateTable, "user_si", "CREATE TABLE demo.foo (id UInt64) ENGINE = MergeTree ORDER BY id"},
+		{databaseauth.Grant, sqlmeta.StatementTypeGrant, "", "GRANT SELECT ON demo.* TO `0x2222222222222222222222222222222222222222`"},
+		{databaseauth.Revoke, sqlmeta.StatementTypeRevoke, "", "REVOKE SELECT ON demo.* FROM `0x2222222222222222222222222222222222222222`"},
 	} {
 		t.Run(tc.kind.String(), func(t *testing.T) {
 
@@ -84,6 +88,7 @@ func TestDatabaseAuthorizationNative(t *testing.T) {
 			req := databaseauth.Request{ChainID: 31337, Contract: common.HexToAddress("0x1111111111111111111111111111111111111111"), Database: "demo", Action: tc.action, Deadline: time.Now().Add(time.Minute), MaxFee: big.NewInt(0)}
 			if tc.action == databaseauth.CreateTable {
 				req.Table = "foo"
+				req.TableType = tc.tableType
 			}
 			if tc.action == databaseauth.Grant || tc.action == databaseauth.Revoke {
 				req.Bits = 1
@@ -118,18 +123,111 @@ func TestDatabaseAuthorizationNative(t *testing.T) {
 			session.State().Identity.UserID = identity.Address
 			rw := &rewrite.Plugin{Factory: f}
 			defer rw.OnClose(q.Session)
-			if err := rw.OnQuery(t.Context(), q); err != nil {
-				t.Fatal(err)
-			}
+			q.Authenticated = true
 			observer := &ddlObserver{kind: tc.kind}
 			gate := commitgate.NewPlugin([]commitgate.Observer{observer})
-			if err := gate.OnQuery(t.Context(), q); err != nil {
+			guard := &commitgate.AuthorizationGuard{Gate: gate, RewriteEnabled: true}
+			chain := plugin.PluginChain{QueryPlugins: []plugin.QueryPlugin{guard, rw, gate}}
+			if err := chain.OnQuery(t.Context(), q); err != nil {
 				t.Fatal(err)
+			}
+			if q.Authorization == nil || q.Authorization.StatementSQL != tc.sql || q.Authorization.AcceptedSQL != q.Query.Body || strings.Contains(q.Query.Body, "sentio-dba") {
+				t.Fatal("authorization reached the execution packet")
 			}
 			ev, ok := session.State().TakeCommitGateEvent().(*commitgate.Event)
 			if !ok || ev.OriginalSQL != sql {
 				t.Fatalf("expected original signed SQL in %v event, got %v", tc.kind, q.StatementType)
 			}
 		})
+	}
+}
+
+type hook func(*plugin.QueryContext) error
+
+func (h hook) OnQuery(_ context.Context, q *plugin.QueryContext) error { return h(q) }
+
+func TestDatabaseAuthorizationRequiresLocalConsumption(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := databaseauth.Request{ChainID: 31337, Contract: common.HexToAddress("0x1111111111111111111111111111111111111111"), Database: "demo", Action: databaseauth.CreateTable, Table: "foo", Deadline: time.Now().Add(time.Minute), MaxFee: big.NewInt(0)}
+	const body = "CREATE TABLE demo.foo (id UInt64) ENGINE = MergeTree ORDER BY id"
+	for _, kind := range []string{"user", "user_si"} {
+		req.TableType = kind
+		prefix, err := req.SignPrefix(t.Context(), nonceReader{}, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, mode := range []string{"local", "forward", "forwarded", "peer", "driver", "maintenance", "operator", "routed", "anonymous", "no observer", "no rewrite", "skipped rewrite", "skipped gate", "altered packet", "mismatched action", "setting"} {
+			t.Run(kind+"/"+mode, func(t *testing.T) {
+				client, server := net.Pipe()
+				defer client.Close()
+				defer server.Close()
+				sess := chsession.New(1, client)
+				s := sess.State()
+				s.Identity.UserID = crypto.PubkeyToAddress(key.PublicKey).Hex()
+				sql := prefix + body
+				q := &plugin.QueryContext{Session: sess, OriginalSQL: sql, Query: &chproto.Query{Body: sql}, Authenticated: mode != "anonymous"}
+				obs := &ddlObserver{kind: sqlmeta.StatementTypeCreateTable}
+				gate := commitgate.NewPlugin([]commitgate.Observer{obs})
+				guard := &commitgate.AuthorizationGuard{Gate: gate, RewriteEnabled: mode != "no rewrite"}
+				switch mode {
+				case "peer":
+					s.SetPeerTrust("peer")
+				case "forward":
+					s.SetForwarding(true)
+				case "forwarded":
+					s.SetPeerTrustForwarded("peer", true)
+				case "driver":
+					s.SetIsDriver(true)
+				case "operator":
+					s.SetPlatformOperator(true)
+				case "maintenance":
+					s.SetMaintenance(true)
+				case "routed":
+					s.SetRouteTarget("somewhere")
+				case "no observer":
+					guard.Gate = commitgate.NewPlugin([]commitgate.Observer{&commitgate.ArgsValidatorObserver{}})
+				case "setting":
+					q.Query.Settings = []chproto.Setting{{Key: "storage_integrity", Value: "1"}}
+				}
+				chain := plugin.PluginChain{QueryPlugins: []plugin.QueryPlugin{guard}}
+				if mode != "skipped rewrite" && mode != "forward" {
+					chain.QueryPlugins = append(chain.QueryPlugins, hook(func(q *plugin.QueryContext) error {
+						if q.Authorization == nil || q.Authorization.StatementSQL != body {
+							t.Fatal("did not strip prefix before rewrite")
+						}
+						q.StatementType = sqlmeta.StatementTypeCreateTable
+						if mode == "mismatched action" {
+							q.StatementType = sqlmeta.StatementTypeDropTable
+						}
+						q.RewrittenSQL = body
+						q.Query.Body = body
+						return nil
+					}))
+				}
+				if mode != "skipped gate" {
+					chain.QueryPlugins = append(chain.QueryPlugins, gate)
+				}
+				if mode == "altered packet" {
+					chain.QueryPlugins = append(chain.QueryPlugins, hook(func(q *plugin.QueryContext) error { q.Query.Body = sql; return nil }))
+				}
+				err := chain.OnQuery(t.Context(), q)
+				allowed := mode == "local" || mode == "forwarded" || mode == "forward"
+				if (err == nil) != allowed {
+					t.Fatalf("allowed=%v, result %v", allowed, err)
+				}
+				if err != nil && strings.Contains(err.Error(), prefix) {
+					t.Fatal("error contains database authorization")
+				}
+				if mode == "forward" && (q.Query.Body != sql || q.Authorization != nil) {
+					t.Fatal("forwarding changed signed SQL")
+				}
+				if allowed && mode != "forward" && q.Query.Body != body {
+					t.Fatal("execution saw bearer")
+				}
+			})
+		}
 	}
 }
