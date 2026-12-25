@@ -174,7 +174,7 @@ func TestDatabaseAuthorizationRequiresLocalConsumption(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, mode := range []string{"local", "forward", "router", "router altered", "router anonymous", "router abort", "forwarded", "peer", "driver", "maintenance", "operator", "routed", "anonymous", "no observer", "no rewrite", "skipped rewrite", "skipped gate", "altered packet", "mismatched action", "setting", "custom setting", "early success", "handled locally", "duplicate observer"} {
+		for _, mode := range []string{"local", "forward", "router", "router altered", "router anonymous", "router abort", "router synth", "forwarded", "peer", "driver", "maintenance", "operator", "routed", "anonymous", "no observer", "no rewrite", "skipped rewrite", "skipped gate", "altered packet", "mismatched action", "setting", "custom setting", "early success", "handled locally", "duplicate observer"} {
 			t.Run(kind+"/"+mode, func(t *testing.T) {
 				client, server := net.Pipe()
 				defer client.Close()
@@ -236,9 +236,11 @@ func TestDatabaseAuthorizationRequiresLocalConsumption(t *testing.T) {
 				if mode != "skipped gate" {
 					chain.QueryPlugins = append(chain.QueryPlugins, gate)
 				}
-				if mode == "router altered" || mode == "router abort" {
+				if mode == "router altered" || mode == "router abort" || mode == "router synth" {
 					chain.QueryPlugins = append(chain.QueryPlugins, hook(func(q *plugin.QueryContext) error {
-						if mode == "router altered" {
+						if mode == "router synth" {
+							q.SynthesizedInsert = &plugin.SynthesizedInsertPlan{}
+						} else if mode == "router altered" {
 							q.Query.Body = body
 						} else {
 							q.AbortWithSuccess = true

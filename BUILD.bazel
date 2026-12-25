@@ -112,6 +112,7 @@ go_test(
         "//pkg/plugin",
         "//pkg/plugins/agent",
         "//pkg/plugins/auth",
+        "//pkg/plugins/commitgate",
         "//pkg/plugins/credential",
         "//pkg/plugins/forward",
         "//pkg/plugins/querysettings",
