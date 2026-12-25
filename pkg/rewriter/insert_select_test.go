@@ -113,6 +113,18 @@ func TestSafeInsertSelectEvidence(t *testing.T) {
 			t.Errorf("agent accepted %s", s)
 		}
 	}
+	for _, s := range []string{
+		"INSERT INTO db1.o SELECT id FROM db2.t",
+		"INSERT INTO db1.o SELECT id FROM o",
+		"INSERT INTO db2.o SELECT id FROM t",
+		"INSERT INTO o SELECT id FROM db2.t",
+		"INSERT INTO `db1.o` SELECT id FROM t",
+		"INSERT INTO o SELECT id FROM `db1.t`",
+	} {
+		if db, table, ok := DirectInsertSelectTarget(s, "db1"); ok || db != "" || table != "" {
+			t.Errorf("unexpected agent read setting candidate %s.%s for %q", db, table, s)
+		}
+	}
 	if db, table, ok := DirectInsertSelectTarget("INSERT INTO o (id) SELECT id FROM t", "db1"); !ok || db != "db1" || table != "o" {
 		t.Fatal("unqualified destination not resolved")
 	}

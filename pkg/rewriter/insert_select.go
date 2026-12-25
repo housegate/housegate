@@ -34,14 +34,8 @@ func proveSafeInsertSelect(input string, dyn *pb.RewriteTableDynamicArgs, resp *
 	if !ok || !slices.Equal(before.columns, after.columns) || !slices.Equal(before.projection, after.projection) {
 		return nil
 	}
-	if before.targetDB == "" {
-		before.targetDB = sessionDB
-	}
-	if before.sourceDB == "" {
-		before.sourceDB = sessionDB
-	}
-	db := before.targetDB
-	if db == "" || db != before.sourceDB || before.target == before.source || strings.ContainsAny(db+before.target+before.source, ".") {
+	db, ok := before.localDatabase(sessionDB)
+	if !ok {
 		return nil
 	}
 	targetKey, sourceKey := db+"."+before.target, db+"."+before.source
@@ -187,6 +181,20 @@ func parseCopy(sql string, physical bool) (copyShape, bool) {
 	return c, len(p) == 0
 }
 
+// Both ends must resolve to distinct tables in the same logical database.
+func (s copyShape) localDatabase(sessionDB string) (string, bool) {
+	if s.targetDB == "" {
+		s.targetDB = sessionDB
+	}
+	if s.sourceDB == "" {
+		s.sourceDB = sessionDB
+	}
+	if s.targetDB == "" || s.targetDB != s.sourceDB || s.target == s.source || strings.ContainsAny(s.targetDB+s.target+s.source, ".") {
+		return "", false
+	}
+	return s.targetDB, true
+}
+
 // DirectInsertSelectTarget identifies a candidate for the agent's read
 // setting. It conveys no server-side permission or storage mode.
 func DirectInsertSelectTarget(sql, sessionDB string) (database, table string, ok bool) {
@@ -194,8 +202,9 @@ func DirectInsertSelectTarget(sql, sessionDB string) (database, table string, ok
 	if !ok {
 		return "", "", false
 	}
-	if shape.targetDB == "" {
-		shape.targetDB = sessionDB
+	database, ok = shape.localDatabase(sessionDB)
+	if !ok {
+		return "", "", false
 	}
-	return shape.targetDB, shape.target, shape.targetDB != ""
+	return database, shape.target, true
 }
