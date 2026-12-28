@@ -51,8 +51,14 @@ func TestPeerEnvelope_EmptyAllowlistAdmitsOnlyRegisteredIndexerSigners(t *testin
 		},
 	)
 
-	selectAsPeer := func(signer *auth.RelaySigner) error {
-		token, err := signer.SignPeerLogin(strconv.FormatUint(serverIndexer, 10), 30*time.Second)
+	loopbackLogin := func(signer *auth.RelaySigner) (string, error) {
+		return signer.SignPeerLogin(strconv.FormatUint(serverIndexer, 10), 30*time.Second)
+	}
+	forwardLogin := func(signer *auth.RelaySigner) (string, error) {
+		return auth.SignPeerForwardLogin(signer, strconv.FormatUint(serverIndexer, 10), 30*time.Second)
+	}
+	selectAsPeer := func(signer *auth.RelaySigner, login func(*auth.RelaySigner) (string, error)) error {
+		token, err := login(signer)
 		if err != nil {
 			t.Fatalf("SignPeerLogin: %v", err)
 		}
@@ -73,11 +79,14 @@ func TestPeerEnvelope_EmptyAllowlistAdmitsOnlyRegisteredIndexerSigners(t *testin
 		return conn.QueryRow(context.Background(), "SELECT 1").Scan(&v)
 	}
 
-	if err := selectAsPeer(indexerSigner); err != nil {
+	if err := selectAsPeer(indexerSigner, loopbackLogin); err != nil {
 		t.Fatalf("peer login from a registered indexer signer: %v", err)
 	}
-	if err := selectAsPeer(stranger); err == nil {
+	if err := selectAsPeer(stranger, loopbackLogin); err == nil {
 		t.Fatal("peer login from an unregistered signer ran a statement")
+	}
+	if err := selectAsPeer(indexerSigner, forwardLogin); err == nil {
+		t.Fatal("forward-pivot login without its marker ran a statement as a loopback session")
 	}
 }
 

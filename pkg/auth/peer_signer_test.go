@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -229,5 +231,103 @@ func TestInterserverRequestTokenIsBoundToItsRequest(t *testing.T) {
 	foreign, _ := SignInterserverRequest(stranger, "42", "POST", "/a%2Fb", time.Minute)
 	if _, err := v.ValidateInterserverRequest(foreign, "42", "POST", "/a%2Fb"); err == nil {
 		t.Error("token of a signer that is no registered indexer signer accepted")
+	}
+}
+
+// The forwarded marker in a peer's user envelope is not signed, so the token
+// itself has to say that it was issued for a forward pivot: it opens the
+// forwarded session, which runs auth and rewrite, and never the loopback
+// session, which skips both. A loopback login is still taken for a forwarded
+// session, as peers that predate the claim sign their pivots that way.
+func TestPeerForwardLoginOpensOnlyAForwardedSession(t *testing.T) {
+	signer, err := NewRelaySigner(peerTestKey)
+	if err != nil {
+		t.Fatalf("signer: %v", err)
+	}
+	v := NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
+	v.PeerSigners = indexerSigners{strings.ToLower(signer.Address()): true}
+	anyAudience := func(string) bool { return true }
+
+	forward, err := SignPeerForwardLogin(signer, "42", time.Minute)
+	if err != nil {
+		t.Fatalf("SignPeerForwardLogin: %v", err)
+	}
+	login, err := signer.SignPeerLogin("42", time.Minute)
+	if err != nil {
+		t.Fatalf("SignPeerLogin: %v", err)
+	}
+
+	if _, err := v.ValidatePeerLogin(forward, "42"); !errors.Is(err, errForwardLogin) {
+		t.Fatalf("forward login as a loopback login: err = %v, want %v", err, errForwardLogin)
+	}
+	if err := VerifyOwnPeerLogin(forward, signer.Address(), anyAudience); !errors.Is(err, errForwardLogin) {
+		t.Fatalf("forward login as a routed login: err = %v, want %v", err, errForwardLogin)
+	}
+	if err := VerifyOwnPeerLogin(login, signer.Address(), anyAudience); err != nil {
+		t.Fatalf("loopback login as a routed login: %v", err)
+	}
+	for name, token := range map[string]string{"forward": forward, "unmarked": login} {
+		if got, err := v.ValidatePeerForwardLogin(token, "42"); err != nil || !strings.EqualFold(got, signer.Address()) {
+			t.Fatalf("%s login for a forwarded session = %q, %v", name, got, err)
+		}
+	}
+}
+
+// ValidatePeerForwardLogin keeps every other rule of a peer login.
+func TestPeerForwardLogin_Refusals(t *testing.T) {
+	signer, _ := NewRelaySigner(peerTestKey)
+	trusted := NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
+	trusted.PeerSigners = indexerSigners{strings.ToLower(signer.Address()): true}
+	unregistered := NewEthValidator([]string{signer.Address()}, time.Minute, true, false, "", nil)
+
+	good, _ := SignPeerForwardLogin(signer, "42", time.Minute)
+	expired, _ := SignPeerForwardLogin(signer, "42", -time.Minute)
+	interserver, _ := SignInterserverRequest(signer, "42", "GET", "/", time.Minute)
+	query, _ := signer.SignToken("SELECT 1")
+	for _, tc := range []struct {
+		name, token, audience string
+		v                     *EthValidator
+	}{
+		{"another audience", good, "99", trusted},
+		{"unregistered signer", good, "42", unregistered},
+		{"expired", expired, "42", trusted},
+		{"interserver token", interserver, "42", trusted},
+		{"query token", query, "42", trusted},
+	} {
+		if _, err := tc.v.ValidatePeerForwardLogin(tc.token, tc.audience); err == nil {
+			t.Errorf("%s: accepted", tc.name)
+		}
+	}
+}
+
+// A peer login without the claim keeps the encoding it had before the claim
+// existed, and the payload a receiver of that time decodes from a forward
+// login is an ordinary peer login, so the two versions interoperate both ways.
+func TestPeerForwardedClaim_IsCompatibleWithEarlierPeers(t *testing.T) {
+	type earlierPayload struct {
+		Iat     int64  `json:"iat"`
+		Exp     int64  `json:"exp"`
+		Aud     string `json:"aud"`
+		Purpose string `json:"purpose"`
+	}
+	want := earlierPayload{Iat: 1, Exp: 2, Aud: "42", Purpose: PeerLoginPurpose}
+	unmarked, err := json.Marshal(JWSPeerPayload{Iat: 1, Exp: 2, Aud: "42", Purpose: PeerLoginPurpose})
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(unmarked) != string(earlier) {
+		t.Fatalf("peer login payload = %s, want %s", unmarked, earlier)
+	}
+	marked, err := json.Marshal(JWSPeerPayload{Iat: 1, Exp: 2, Aud: "42", Purpose: PeerLoginPurpose, Forwarded: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got earlierPayload
+	if err := json.Unmarshal(marked, &got); err != nil || got != want {
+		t.Fatalf("earlier receiver decodes %s to %+v, %v", marked, got, err)
 	}
 }

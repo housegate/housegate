@@ -123,6 +123,10 @@ func TestStripper_OnHello_RouteAdmission(t *testing.T) {
 	jwsFor8 := mustPeerLogin(t, self, "8")
 	jwsFor1 := mustPeerLogin(t, self, "1")
 	foreignFor7 := mustPeerLogin(t, foreign, "7")
+	forwardFor7, err := auth.SignPeerForwardLogin(self, "7", time.Minute)
+	if err != nil {
+		t.Fatalf("SignPeerForwardLogin: %v", err)
+	}
 	testStripper := func() Stripper { return testStripperFor(t) }
 	noSelfID := testStripper()
 	noSelfID.SelfIndexerID = nil
@@ -158,6 +162,7 @@ func TestStripper_OnHello_RouteAdmission(t *testing.T) {
 		{"self-route to this proxy's own endpoint", testStripper(), "self.example:9000", peerUser, jwsFor1, false},
 		{"self-route with the static credential", testStripper(), "self.example:9000", "si_gateway", "gw-secret", false},
 		{"forward-pivot envelope inside a route", testStripper(), "peer-b.example:9001", forwardedUser, jwsFor7, false},
+		{"forward-pivot login in a loopback envelope", testStripper(), "peer-b.example:9001", peerUser, forwardFor7, false},
 		{"peer envelope signed by another key", testStripper(), "peer-b.example:9001", peer.FormatUser(foreign.Address()), foreignFor7, false},
 		{"peer envelope claiming this proxy but signed by another key", testStripper(), "peer-b.example:9001", peerUser, foreignFor7, false},
 		{"peer login minted for another indexer", testStripper(), "peer-b.example:9001", peerUser, jwsFor8, false},
