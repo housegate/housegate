@@ -16,11 +16,11 @@ func TestFFIDefaultReleaseMatchesGoMod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ffifetch.DefaultRelease != "v0.27.0" {
+	if ffifetch.DefaultRelease != "v0.28.0" {
 		t.Fatalf("unexpected native release %s; verify the engine, binding and platform digests together", ffifetch.DefaultRelease)
 	}
 	for module, want := range map[string]string{
-		"github.com/housegate/rewriter-go":       "v0.27.0",
+		"github.com/housegate/rewriter-go":       "v0.28.0",
 		"github.com/tobilg/polyglot/packages/go": "v0.13.5",
 	} {
 		pattern := regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(module) + `\s+(v\S+)`)
