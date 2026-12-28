@@ -469,6 +469,22 @@ func VerifyOwnPeerLogin(token, signerAddress string, audienceOK func(string) boo
 	return nil
 }
 
+// PeerLoginIsForwarded reports whether the compact token carries the forwarded
+// claim. It verifies nothing: it reads the claim of a token a PeerValidator
+// has already accepted.
+func PeerLoginIsForwarded(token string) bool {
+	parts := strings.Split(strings.Trim(token, "\"'"), ".")
+	if len(parts) != 3 {
+		return false
+	}
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return false
+	}
+	var payload JWSPeerPayload
+	return json.Unmarshal(payloadBytes, &payload) == nil && payload.Forwarded
+}
+
 // parsePeerLogin verifies the shape, algorithm, purpose and validity window
 // of a compact peer-relay JWS and returns its payload with the recovered
 // signer address. It makes no trust decision about the signer or audience.

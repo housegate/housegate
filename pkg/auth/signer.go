@@ -77,8 +77,9 @@ type InterserverValidator interface {
 // does not match.
 //
 // ValidatePeerLogin admits a remote() loopback login, whose session skips
-// auth and rewrite, so an implementation must also refuse a token that
-// carries JWSPeerPayload.Forwarded.
+// auth and rewrite, so an implementation should also refuse a token that
+// carries JWSPeerPayload.Forwarded. The credential plugin checks the claim
+// itself as well (PeerLoginIsForwarded).
 type PeerValidator interface {
 	ValidatePeerLogin(token, expectedAudience string) (string, error)
 }
@@ -86,8 +87,7 @@ type PeerValidator interface {
 // PeerForwardValidator verifies the login of a forward pivot, whose session
 // runs auth and rewrite on the client's own SQL. It is separate from
 // PeerValidator so that a host's validator keeps compiling. One that does not
-// implement it has its ValidatePeerLogin called for forward pivots too, and
-// must then tell the two apart itself.
+// implement it has its ValidatePeerLogin called for forward pivots too.
 type PeerForwardValidator interface {
 	ValidatePeerForwardLogin(token, expectedAudience string) (string, error)
 }

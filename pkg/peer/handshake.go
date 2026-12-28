@@ -41,9 +41,9 @@ func SignPeerHello(
 // wired. The fallback parameter is retained for symmetry.
 //
 // The token carries the forwarded claim (auth.SignPeerForwardLogin), so it
-// cannot be replayed without the marker to open a loopback session. That
-// needs a signer that is an auth.CompactSigner; any other signer mints an
-// ordinary peer login, which has no such protection.
+// cannot be replayed without the marker to open a loopback session. The
+// signer must therefore be an auth.CompactSigner: any other can only mint an
+// ordinary peer login, and the pivot is refused rather than sent with one.
 func SignPeerHelloForwarded(
 	signer auth.PeerSigner,
 	ttl time.Duration,
@@ -63,7 +63,11 @@ func signPeerHello(
 	if signer != nil {
 		audience := strconv.FormatUint(targetIndexerId, 10)
 		sign := signer.SignPeerLogin
-		if compact, ok := signer.(auth.CompactSigner); ok && forwarded {
+		if forwarded {
+			compact, ok := signer.(auth.CompactSigner)
+			if !ok {
+				return "", "", fmt.Errorf("forward pivot requires a signer that implements auth.CompactSigner; %T does not", signer)
+			}
 			sign = func(audience string, ttl time.Duration) (string, error) {
 				return auth.SignPeerForwardLogin(compact, audience, ttl)
 			}

@@ -130,8 +130,8 @@ func (p *Plugin) OnHello(ctx context.Context, sess chsession.Session, hello *chp
 // false for the rewriter's remote() loopback (SQL already rewritten
 // upstream — local rewrite/auth must skip), true for a forward-decision
 // pivot (SQL is the client's raw form — local rewrite/auth must run).
-// The marker itself is unsigned. Without it the token goes to
-// ValidatePeerLogin, which refuses one signed for a forward pivot.
+// The marker itself is unsigned, so a token signed for a forward pivot is
+// refused without it, whatever PeerValidator the host injected.
 func (p *Plugin) validatePeer(ctx context.Context, sess chsession.Session, claimedAddr, jwsToken string, forwarded bool) error {
 	_, logger := log.FromContext(ctx, "claimed_peer_address", claimedAddr, "forwarded", forwarded)
 
@@ -154,6 +154,9 @@ func (p *Plugin) validatePeer(ctx context.Context, sess chsession.Session, claim
 	recovered, err := validate(jwsToken, expectedAud)
 	if err != nil {
 		return fmt.Errorf("peer-relay validation: %w", err)
+	}
+	if !forwarded && auth.PeerLoginIsForwarded(jwsToken) {
+		return fmt.Errorf("peer-relay validation: the login was issued for a forwarded session")
 	}
 	sess.State().SetPeerTrustForwarded(recovered, forwarded)
 	logger.Infow("peer-relay session authenticated",

@@ -493,7 +493,7 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		if ps, ok := opts.Signer.(auth.PeerSigner); ok {
 			peerSigner = ps
 			if _, ok := ps.(auth.CompactSigner); !ok {
-				log.Warnw("injected signer is not an auth.CompactSigner; forward-pivot logins are signed without the forwarded claim",
+				log.Warnw("injected signer is not an auth.CompactSigner; sessions cannot be forwarded to a peer",
 					"address", ps.Address())
 			}
 		}

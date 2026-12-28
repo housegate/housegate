@@ -155,13 +155,14 @@ func TestSignPeerHelloForwarded_TokenCarriesTheClaim(t *testing.T) {
 	}
 }
 
-// A host's signer that cannot sign the claim still signs its pivots.
+// A host's signer that cannot sign the claim signs no pivot: an ordinary login
+// would open a loopback session for whoever replays it.
 func TestSignPeerHelloForwarded_SignerWithoutCompactJWS(t *testing.T) {
 	user, token, err := SignPeerHelloForwarded(stubPeerSigner{address: "0xfeedface"}, time.Minute, 42, nil)
-	if err != nil {
-		t.Fatalf("SignPeerHelloForwarded: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "auth.CompactSigner") {
+		t.Fatalf("SignPeerHelloForwarded = %q, %q, %v; want the missing interface named", user, token, err)
 	}
-	if user != FormatUserForwarded("0xfeedface") || token != "stub-token" {
-		t.Errorf("got user=%q token=%q", user, token)
+	if _, _, err := SignPeerHello(stubPeerSigner{address: "0xfeedface"}, time.Minute, 42, nil); err != nil {
+		t.Errorf("loopback login: %v", err)
 	}
 }
