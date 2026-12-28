@@ -163,11 +163,21 @@ const PeerLoginPurpose = "peer-relay"
 // so a token signed for proxy A can't be replayed against proxy B.
 // Exp is mandatory; validators reject expired tokens regardless of
 // MaxTokenAge.
+//
+// Forwarded says which of the two peer sessions the token opens. A forward
+// pivot (SignPeerForwardLogin) sets it: the session carries the client's own
+// SQL, and the receiver runs auth and rewrite on it. A remote() loopback
+// login (SignPeerLogin) omits it: the SQL is already rewritten and the
+// receiver skips both. The user envelope says the same thing unsigned
+// (peer.ForwardedMarker), so ValidatePeerLogin refuses a token that carries
+// the claim: a forward login cannot open the more trusted session. Receivers
+// that predate the claim ignore it.
 type JWSPeerPayload struct {
-	Iat     int64  `json:"iat"`
-	Exp     int64  `json:"exp"`
-	Aud     string `json:"aud"`
-	Purpose string `json:"purpose"`
+	Iat       int64  `json:"iat"`
+	Exp       int64  `json:"exp"`
+	Aud       string `json:"aud"`
+	Purpose   string `json:"purpose"`
+	Forwarded bool   `json:"forwarded,omitempty"`
 }
 
 // InterserverPurpose is the purpose of a token that authorises one request

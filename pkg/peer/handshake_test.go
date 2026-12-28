@@ -130,3 +130,38 @@ var _ credentials.CredentialProvider = stubCredentialProvider{}
 type indexerSignerSet map[string]bool
 
 func (s indexerSignerSet) IsIndexerSigner(address string) bool { return s[strings.ToLower(address)] }
+
+// A forward pivot's token is tied to its marker: the receiver takes it for a
+// forwarded session and refuses it for a loopback one.
+func TestSignPeerHelloForwarded_TokenCarriesTheClaim(t *testing.T) {
+	signer, err := auth.NewRelaySigner(testRelayKeyHex)
+	if err != nil {
+		t.Fatalf("NewRelaySigner: %v", err)
+	}
+	user, token, err := SignPeerHelloForwarded(signer, time.Minute, 42, nil)
+	if err != nil {
+		t.Fatalf("SignPeerHelloForwarded: %v", err)
+	}
+	if want := FormatUserForwarded(signer.Address()); user != want {
+		t.Errorf("user = %q, want %q", user, want)
+	}
+	validator := auth.NewEthValidator(nil, time.Hour, true, false, "", nil)
+	validator.PeerSigners = indexerSignerSet{strings.ToLower(signer.Address()): true}
+	if _, err := validator.ValidatePeerForwardLogin(token, "42"); err != nil {
+		t.Errorf("forwarded session: %v", err)
+	}
+	if _, err := validator.ValidatePeerLogin(token, "42"); err == nil {
+		t.Error("forward pivot token accepted as a loopback login")
+	}
+}
+
+// A host's signer that cannot sign the claim still signs its pivots.
+func TestSignPeerHelloForwarded_SignerWithoutCompactJWS(t *testing.T) {
+	user, token, err := SignPeerHelloForwarded(stubPeerSigner{address: "0xfeedface"}, time.Minute, 42, nil)
+	if err != nil {
+		t.Fatalf("SignPeerHelloForwarded: %v", err)
+	}
+	if user != FormatUserForwarded("0xfeedface") || token != "stub-token" {
+		t.Errorf("got user=%q token=%q", user, token)
+	}
+}

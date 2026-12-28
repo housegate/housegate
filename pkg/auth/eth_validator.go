@@ -364,6 +364,8 @@ func (v *EthValidator) checkPeerSigner(addr string) error {
 //   - alg is ES256K / secp256k1
 //   - purpose claim equals PeerLoginPurpose (domain separation from
 //     query-binding JWS)
+//   - the forwarded claim is absent: a forward pivot's token is refused, as
+//     the session this admits skips auth and rewrite
 //   - aud claim equals expectedAudience
 //   - now is within [iat-skew, exp+skew]
 //   - recovered signer address is a trusted peer (checkPeerSigner): a
@@ -378,6 +380,31 @@ func (v *EthValidator) ValidatePeerLogin(token, expectedAudience string) (string
 	if err != nil {
 		return "", err
 	}
+	if payload.Forwarded {
+		return "", errForwardLogin
+	}
+	return v.admitPeerLogin(payload, recoveredAddr, expectedAudience)
+}
+
+// ValidatePeerForwardLogin verifies the login of a forward pivot by the rules
+// of ValidatePeerLogin, except that the forwarded claim may be present. It
+// stays optional because a peer that predates the claim signs its pivots
+// without it, and because a loopback login gains nothing here: the session
+// this admits runs auth and rewrite.
+func (v *EthValidator) ValidatePeerForwardLogin(token, expectedAudience string) (string, error) {
+	payload, recoveredAddr, err := parsePeerLogin(token)
+	if err != nil {
+		return "", err
+	}
+	return v.admitPeerLogin(payload, recoveredAddr, expectedAudience)
+}
+
+// errForwardLogin refuses a forward pivot's token where a remote() loopback
+// login is required.
+var errForwardLogin = errors.New("peer login was issued for a forwarded session")
+
+// admitPeerLogin checks the audience and the signer of a parsed peer login.
+func (v *EthValidator) admitPeerLogin(payload JWSPeerPayload, recoveredAddr, expectedAudience string) (string, error) {
 	if payload.Aud != expectedAudience {
 		return "", fmt.Errorf("audience mismatch: got %q, expected %q", payload.Aud, expectedAudience)
 	}
@@ -388,6 +415,7 @@ func (v *EthValidator) ValidatePeerLogin(token, expectedAudience string) (string
 		"source", "eth_validator",
 		"address", recoveredAddr,
 		"audience", payload.Aud,
+		"forwarded", payload.Forwarded,
 	)
 	return recoveredAddr, nil
 }
@@ -419,7 +447,8 @@ func (v *EthValidator) ValidateInterserverRequest(token, expectedAudience, metho
 // signed by signerAddress for an audience audienceOK accepts. It lets a proxy
 // recognise a peer login it minted itself (for example the inner credential
 // of a __route__ envelope its own rewriter emitted) without trusting any
-// other signer. An empty signerAddress refuses every token.
+// other signer. An empty signerAddress refuses every token, and a forward
+// pivot's token is refused whoever signed it: a pivot is never routed.
 func VerifyOwnPeerLogin(token, signerAddress string, audienceOK func(string) bool) error {
 	if strings.TrimSpace(signerAddress) == "" {
 		return errors.New("peer login refused: no local peer signer to compare against")
@@ -427,6 +456,9 @@ func VerifyOwnPeerLogin(token, signerAddress string, audienceOK func(string) boo
 	payload, recoveredAddr, err := parsePeerLogin(token)
 	if err != nil {
 		return err
+	}
+	if payload.Forwarded {
+		return errForwardLogin
 	}
 	if !strings.EqualFold(recoveredAddr, signerAddress) {
 		return fmt.Errorf("peer login signed by %s, not by this proxy's peer signer", recoveredAddr)

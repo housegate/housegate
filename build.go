@@ -492,6 +492,10 @@ func buildServer(opts Options, rf *redisFactory) (*builtServer, error) {
 		relaySigner = opts.Signer
 		if ps, ok := opts.Signer.(auth.PeerSigner); ok {
 			peerSigner = ps
+			if _, ok := ps.(auth.CompactSigner); !ok {
+				log.Warnw("injected signer is not an auth.CompactSigner; forward-pivot logins are signed without the forwarded claim",
+					"address", ps.Address())
+			}
 		}
 	} else if cfg.RelayPrivateKeyHex != "" {
 		s, err := auth.NewRelaySigner(cfg.RelayPrivateKeyHex)

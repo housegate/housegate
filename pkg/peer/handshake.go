@@ -39,6 +39,11 @@ func SignPeerHello(
 // Same fallback rules as SignPeerHello: no static-credentials path
 // when signer is nil — forward pivot only works when peer signing is
 // wired. The fallback parameter is retained for symmetry.
+//
+// The token carries the forwarded claim (auth.SignPeerForwardLogin), so it
+// cannot be replayed without the marker to open a loopback session. That
+// needs a signer that is an auth.CompactSigner; any other signer mints an
+// ordinary peer login, which has no such protection.
 func SignPeerHelloForwarded(
 	signer auth.PeerSigner,
 	ttl time.Duration,
@@ -57,7 +62,13 @@ func signPeerHello(
 ) (user, password string, err error) {
 	if signer != nil {
 		audience := strconv.FormatUint(targetIndexerId, 10)
-		token, signErr := signer.SignPeerLogin(audience, ttl)
+		sign := signer.SignPeerLogin
+		if compact, ok := signer.(auth.CompactSigner); ok && forwarded {
+			sign = func(audience string, ttl time.Duration) (string, error) {
+				return auth.SignPeerForwardLogin(compact, audience, ttl)
+			}
+		}
+		token, signErr := sign(audience, ttl)
 		if signErr != nil {
 			return "", "", fmt.Errorf("sign peer login (audience=%s): %w", audience, signErr)
 		}

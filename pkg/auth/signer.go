@@ -75,8 +75,21 @@ type InterserverValidator interface {
 // recovered signer address. expectedAudience is the receiving proxy's
 // identity claim — implementations must reject tokens whose `aud`
 // does not match.
+//
+// ValidatePeerLogin admits a remote() loopback login, whose session skips
+// auth and rewrite, so an implementation must also refuse a token that
+// carries JWSPeerPayload.Forwarded.
 type PeerValidator interface {
 	ValidatePeerLogin(token, expectedAudience string) (string, error)
+}
+
+// PeerForwardValidator verifies the login of a forward pivot, whose session
+// runs auth and rewrite on the client's own SQL. It is separate from
+// PeerValidator so that a host's validator keeps compiling. One that does not
+// implement it has its ValidatePeerLogin called for forward pivots too, and
+// must then tell the two apart itself.
+type PeerForwardValidator interface {
+	ValidatePeerForwardLogin(token, expectedAudience string) (string, error)
 }
 
 // IndexerSignerSet authorizes privileged peer sessions. Returning true allows
@@ -89,6 +102,7 @@ type IndexerSignerSet interface {
 
 // Compile-time guards.
 var (
-	_ PeerSigner    = (*RelaySigner)(nil)
-	_ PeerValidator = (*EthValidator)(nil)
+	_ PeerSigner           = (*RelaySigner)(nil)
+	_ PeerValidator        = (*EthValidator)(nil)
+	_ PeerForwardValidator = (*EthValidator)(nil)
 )

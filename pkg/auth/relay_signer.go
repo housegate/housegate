@@ -107,17 +107,6 @@ func (s *RelaySigner) signToken(sql, purpose string) (string, error) {
 	return s.SignCompactJWS(payload)
 }
 
-// SignPeerLogin produces a JWS compact-serialisation token whose
-// payload authenticates this proxy as an upstream housegate peer to
-// the proxy identified by audience (typically the receiving proxy's
-// indexer-id stringified). The token is bound by audience + exp, NOT
-// by SQL hash — the receiving proxy's rewriter will further transform
-// the inner statement before it reaches ClickHouse, so a qhash binding
-// would always mismatch.
-//
-// ttl caps the token's validity window relative to now. Callers should
-// pick a value short enough to limit replay impact (a few minutes is
-// typical) but long enough to absorb clock skew between peers.
 // SignInterserverRequest returns a token that authorises the interserver
 // request of one HTTP method and target (JWSInterserverPayload.Target) to
 // the proxy identified by audience, for ttl. Any CompactSigner can mint one,
@@ -136,6 +125,21 @@ func SignInterserverRequest(signer CompactSigner, audience, method, target strin
 	})
 }
 
+// SignPeerLogin produces a JWS compact-serialisation token whose
+// payload authenticates this proxy as an upstream housegate peer to
+// the proxy identified by audience (typically the receiving proxy's
+// indexer-id stringified). The token is bound by audience + exp, NOT
+// by SQL hash — the receiving proxy's rewriter will further transform
+// the inner statement before it reaches ClickHouse, so a qhash binding
+// would always mismatch.
+//
+// ttl caps the token's validity window relative to now. Callers should
+// pick a value short enough to limit replay impact (a few minutes is
+// typical) but long enough to absorb clock skew between peers.
+//
+// The token opens a remote() loopback session, whose SQL the receiver does
+// not authenticate or rewrite again. A forward pivot signs its own token with
+// SignPeerForwardLogin.
 func (s *RelaySigner) SignPeerLogin(audience string, ttl time.Duration) (string, error) {
 	now := time.Now().Unix()
 	payload := JWSPeerPayload{
@@ -145,4 +149,19 @@ func (s *RelaySigner) SignPeerLogin(audience string, ttl time.Duration) (string,
 		Purpose: PeerLoginPurpose,
 	}
 	return s.SignCompactJWS(payload)
+}
+
+// SignPeerForwardLogin returns the peer login of a forward pivot: the claims
+// of SignPeerLogin plus JWSPeerPayload.Forwarded, which keeps the token from
+// opening a remote() loopback session. Any CompactSigner can mint one, so a
+// host that injects its own signer needs no method for it.
+func SignPeerForwardLogin(signer CompactSigner, audience string, ttl time.Duration) (string, error) {
+	now := time.Now().Unix()
+	return signer.SignCompactJWS(JWSPeerPayload{
+		Iat:       now,
+		Exp:       now + int64(ttl.Seconds()),
+		Aud:       audience,
+		Purpose:   PeerLoginPurpose,
+		Forwarded: true,
+	})
 }

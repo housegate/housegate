@@ -83,6 +83,51 @@ func TestOnHello_PeerEnvelope_RefusesInterserverToken(t *testing.T) {
 	}
 }
 
+// TestOnHello_PeerEnvelope_ForwardedMarker: the marker that makes a session
+// run auth and rewrite is not signed, so a forward pivot's login presented
+// without it is refused rather than opened as a loopback session. A login
+// without the claim is taken with the marker, as earlier peers send it.
+func TestOnHello_PeerEnvelope_ForwardedMarker(t *testing.T) {
+	signer, err := auth.NewRelaySigner(signerKeyHex)
+	if err != nil {
+		t.Fatalf("NewRelaySigner: %v", err)
+	}
+	validator := auth.NewEthValidator(nil, time.Hour, true, false, "", nil)
+	validator.PeerSigners = testIndexerSigners{strings.ToLower(signer.Address()): true}
+	loopbackUser, loopbackToken, err := peer.SignPeerHello(signer, time.Minute, 7, nil)
+	if err != nil {
+		t.Fatalf("SignPeerHello: %v", err)
+	}
+	forwardUser, forwardToken, err := peer.SignPeerHelloForwarded(signer, time.Minute, 7, nil)
+	if err != nil {
+		t.Fatalf("SignPeerHelloForwarded: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name, user, token   string
+		admitted, forwarded bool
+	}{
+		{"loopback login", loopbackUser, loopbackToken, true, false},
+		{"forward login", forwardUser, forwardToken, true, true},
+		{"forward login of an earlier peer", forwardUser, loopbackToken, true, true},
+		{"forward login with the marker removed", loopbackUser, forwardToken, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &Plugin{PeerValidator: validator, GetSelfIndexerID: func() uint64 { return 7 }}
+			sess := newTestSession(t)
+			err := p.OnHello(context.Background(), sess, &chproto.ClientHello{User: tc.user, Password: tc.token})
+			if (err == nil) != tc.admitted {
+				t.Fatalf("OnHello: err = %v, want admitted = %v", err, tc.admitted)
+			}
+			state := sess.State()
+			if state.IsPeerTrusted != tc.admitted || state.IsForwardedFromPeer != tc.forwarded {
+				t.Errorf("IsPeerTrusted=%v IsForwardedFromPeer=%v, want %v %v",
+					state.IsPeerTrusted, state.IsForwardedFromPeer, tc.admitted, tc.forwarded)
+			}
+		})
+	}
+}
+
 // TestOnHello_PeerEnvelope_AudienceMismatch ensures non-matching ids still fail
 // — i.e. removing the id==0 short-circuit didn't widen audience verification.
 func TestOnHello_PeerEnvelope_AudienceMismatch(t *testing.T) {
