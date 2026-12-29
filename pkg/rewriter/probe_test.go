@@ -505,6 +505,29 @@ func TestProbeTableReferencePolicy(t *testing.T) {
 			}}, "system-mutations-tenant-filtered", "SQL fingerprint mismatch")
 		})
 	}
+	// The floor an operator is told to deploy. The two cases below are what
+	// enforce it, one per engine.
+	if want := "rewriter-go >= v0.28.0 or rewriter-grpc >= v0.29.0 "; !strings.HasPrefix(TableReferenceProbeRequiredBuild, want) {
+		t.Fatalf("TableReferenceProbeRequiredBuild = %q, want it to start with %q", TableReferenceProbeRequiredBuild, want)
+	}
+	// Measured 2026-12-29 (native FFI): rewriter-go v0.27.0 answers exactly
+	// this for the statement chain; v0.28.0 refuses it.
+	t.Run("rewriter-go before v0.28.0 is refused", func(t *testing.T) {
+		const sql = "SHOW ENGINES PARALLEL WITH SHOW ENGINES"
+		refused(t, &policyProbeBackend{engine: EngineNative, override: map[string]*pb.RewriteSQLResponse{
+			sql: {Code: pb.RewriteCode_Success, StatementType: pb.StatementType_STATEMENT_TYPE_SHOW_TABLES, SqlAfterRewrite: sql, Message: "success"},
+		}}, "statement-chain-refused", "code=Success")
+	})
+	// Measured 2026-12-29 (housegate-rewriter 0.28.0 image, gRPC service):
+	// rewriter-grpc v0.28.0 answers exactly this for a query in the rows of
+	// an INSERT whose column list is followed by SETTINGS; v0.29.0 refuses it.
+	t.Run("rewriter-grpc before v0.29.0 is refused", func(t *testing.T) {
+		refused(t, &policyProbeBackend{engine: EngineGRPC, override: map[string]*pb.RewriteSQLResponse{
+			"INSERT INTO db1.o (a) SETTINGS max_threads = 1 VALUES ((SELECT 1))": {Code: pb.RewriteCode_Success,
+				StatementType: pb.StatementType_STATEMENT_TYPE_INSERT, Message: "success",
+				SqlAfterRewrite: "INSERT INTO phys.`db1.o` (a) SETTINGS max_threads = 1 VALUES ((SELECT 1))"},
+		}}, "opaque-insert-row-query-refused", "code=Success")
+	})
 	t.Run("an unmodelled-class pass-through is refused", func(t *testing.T) {
 		refused(t, &policyProbeBackend{engine: EngineGRPC, override: map[string]*pb.RewriteSQLResponse{
 			"SYSTEM RELOAD CONFIG": success("SYSTEM RELOAD CONFIG"),

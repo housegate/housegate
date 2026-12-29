@@ -414,6 +414,46 @@ func TestBuildServer_BuiltRewriterFailingTheProbeRefusesStartupUnderFailOpen(t *
 	}
 }
 
+// A gRPC engine that answers every startup probe as a conforming one except
+// the case that sets the rewriter-grpc floor does not start the server, and
+// the refusal names the probe case and the build to deploy. The answer is the
+// one the housegate-rewriter 0.28.0 image gives (measured 2026-12-29).
+func TestBuildServer_RewriterBelowTheFloorRefusesStartup(t *testing.T) {
+	const sql = "INSERT INTO db1.o (a) SETTINGS max_threads = 1 VALUES ((SELECT 1))"
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gs := grpc.NewServer()
+	pb.RegisterRewriterServiceServer(gs, nonConformingRewriterService{answer: func(req *pb.RewriteSQLRequest) (*pb.RewriteSQLResponse, error) {
+		if req.GetSql() == sql {
+			return &pb.RewriteSQLResponse{Code: pb.RewriteCode_Success, StatementType: pb.StatementType_STATEMENT_TYPE_INSERT,
+				SqlAfterRewrite: "INSERT INTO phys.`db1.o` (a) SETTINGS max_threads = 1 VALUES ((SELECT 1))", Message: "success"}, nil
+		}
+		return stubRewriterService{}.Rewrite(context.Background(), req)
+	}})
+	go func() { _ = gs.Serve(lis) }()
+	t.Cleanup(gs.Stop)
+
+	cfg := minimalServerCfg(t)
+	cfg.Rewriter.Engine = "grpc"
+	cfg.Rewriter.ServiceAddr = lis.Addr().String()
+	cfg.Rewriter.PhysicalDatabase = "phys"
+	bs, err := buildServer(Options{Config: cfg, NetworkState: network.NewInMemoryNetworkState()}, nil)
+	if err == nil {
+		bs.teardown()
+		t.Fatal("a rewriter below the floor started the server")
+	}
+	for _, want := range []string{
+		"rewriter table-reference probe (engine=grpc probe=opaque-insert-row-query-refused)",
+		"deploy rewriter-go >= v0.28.0 or rewriter-grpc >= v0.29.0 ",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("err = %v, want %q", err, want)
+		}
+	}
+}
+
 // A missing rewriter does not prove the connection goes to a peer.
 func TestBuildServer_PeerOnlyAuthorizationRequiresNoLocalExecution(t *testing.T) {
 	for _, mode := range []string{"router", "upstream", "shard", "cluster", "rewriter"} {
