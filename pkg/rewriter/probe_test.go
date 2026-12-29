@@ -103,10 +103,10 @@ func TestProbeStorageIntegrityBuild(t *testing.T) {
 	})
 
 	// A V1-only build (rewriter-go < v0.13.0, the release that shipped
-	// contract V2; the floor is now v0.17.0 through the table-reference
-	// probe) acknowledges V1, never V2; and a build that acknowledges V2 but
-	// still rejects the SI DROP or activates the catch-all by table count is
-	// refused on the matching V2 probe.
+	// contract V2; the floor a refusal names is requiredEngineBuild, the
+	// table-reference probe's) acknowledges V1, never V2; and a build that
+	// acknowledges V2 but still rejects the SI DROP or activates the catch-all
+	// by table count is refused on the matching V2 probe.
 	t.Run("V1 acknowledgement is refused", func(t *testing.T) {
 		responses := conformingProbeResponses()
 		for _, resp := range responses {
@@ -505,11 +505,21 @@ func TestProbeTableReferencePolicy(t *testing.T) {
 			}}, "system-mutations-tenant-filtered", "SQL fingerprint mismatch")
 		})
 	}
-	// The floor an operator is told to deploy. The two cases below are what
-	// enforce it, one per engine.
-	if want := "rewriter-go >= v0.28.0 or rewriter-grpc >= v0.29.0 "; !strings.HasPrefix(TableReferenceProbeRequiredBuild, want) {
-		t.Fatalf("TableReferenceProbeRequiredBuild = %q, want it to start with %q", TableReferenceProbeRequiredBuild, want)
-	}
+	// The floor an operator is told to deploy. The two cases below it are
+	// what enforce it, one per engine. The storage-integrity probe runs after
+	// this one and must name the same floor: an older one would send an
+	// operator to a build the next startup refuses.
+	t.Run("both probes name the floor", func(t *testing.T) {
+		const want = "rewriter-go >= v0.28.0 or rewriter-grpc >= v0.29.0 ("
+		for name, got := range map[string]string{
+			"TableReferenceProbeRequiredBuild":   TableReferenceProbeRequiredBuild,
+			"storageIntegrityProbeRequiredBuild": storageIntegrityProbeRequiredBuild,
+		} {
+			if !strings.HasPrefix(got, want) {
+				t.Errorf("%s = %q, want it to start with %q", name, got, want)
+			}
+		}
+	})
 	// Measured 2026-12-29 (native FFI): rewriter-go v0.27.0 answers exactly
 	// this for the statement chain; v0.28.0 refuses it.
 	t.Run("rewriter-go before v0.28.0 is refused", func(t *testing.T) {

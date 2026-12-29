@@ -59,14 +59,20 @@ const (
 // It must stay identical to the shared si_describe_metadata_select corpus case.
 const StorageIntegrityProbeExpectedSQL = "SELECT name, type, default_kind AS default_type, default_expression, comment, '' AS codec_expression, '' AS ttl_expression FROM system.columns WHERE database = 'hg_safe' AND table = 'db1__t' AND name != '_hg_row_id' ORDER BY position"
 
-// The released Go and gRPC build floors HouseGate requires. The probe itself
-// identifies the required behavior rather than trusting a version string
-// alone — this text is only what a startup refusal tells the operator to
-// deploy. Contract V2 shipped in rewriter-go v0.13.0 / rewriter-grpc v0.15.0,
-// but every server now also runs the table-reference probe, whose floor is
-// rewriter-go v0.17.0 / rewriter-grpc v0.17.0; naming the older floor here
-// would send an operator to a build the next startup refuses.
-const storageIntegrityProbeRequiredBuild = "rewriter-go >= v0.17.0 or rewriter-grpc >= v0.17.0 (storage-integrity contract V2)"
+// requiredEngineBuild is the released Go and gRPC build floor HouseGate
+// requires, and the start of what a startup refusal of either probe tells the
+// operator to deploy. The probes themselves identify the required behavior
+// rather than trusting a version string alone; this text only names the
+// releases that have it. The table-reference probe sets it (see
+// TableReferenceProbeRequiredBuild for the case behind each version).
+const requiredEngineBuild = "rewriter-go >= v0.28.0 or rewriter-grpc >= v0.29.0"
+
+// storageIntegrityProbeRequiredBuild is what a failed storage-integrity probe
+// tells the operator to deploy. Contract V2 shipped in rewriter-go v0.13.0 /
+// rewriter-grpc v0.15.0, but every server also runs the table-reference
+// probe, so this names that probe's floor: an older one would send an
+// operator to a build the next startup refuses.
+const storageIntegrityProbeRequiredBuild = requiredEngineBuild + " (storage-integrity contract V2)"
 
 // StorageIntegrityProbeFactory is a Factory whose concrete engine behavior can
 // be verified at startup. Contract V2 alone cannot distinguish patch builds.
@@ -303,7 +309,7 @@ func checkProbeAnswer(label, engine string, probe buildProbe, wantAck pb.Storage
 // which rewriter-grpc v0.28.0 already refused; rewriter-grpc before v0.29.0
 // fails opaque-insert-row-query-refused (housegate/rewriter#26), which
 // rewriter-go v0.27.0 already refused.
-const TableReferenceProbeRequiredBuild = "rewriter-go >= v0.28.0 or rewriter-grpc >= v0.29.0 (table-reference policy, spec 2026-09-26, its ClickHouse 26.8 refusals, the metadata-table, unmapped-database and INSERT-data comment refusals, the class (c) system-table tenant filter, the statement-chain and INSERT-row query refusals, and Sentio-driver compatibility)"
+const TableReferenceProbeRequiredBuild = requiredEngineBuild + " (table-reference policy, spec 2026-09-26, its ClickHouse 26.8 refusals, the metadata-table, unmapped-database and INSERT-data comment refusals, the class (c) system-table tenant filter, the statement-chain and INSERT-row query refusals, and Sentio-driver compatibility)"
 
 // TableReferenceProbeFactory is a Factory whose engine can prove the spec
 // 2026-09-26 table-reference policy at startup. buildServer requires it of

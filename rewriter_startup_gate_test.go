@@ -446,6 +446,8 @@ func TestBuildServer_RewriterBelowTheFloorRefusesStartup(t *testing.T) {
 	}
 	for _, want := range []string{
 		"rewriter table-reference probe (engine=grpc probe=opaque-insert-row-query-refused)",
+		// The probe judged an answer; a transport error would read otherwise.
+		"code=Success, want UnsupportedStatement",
 		"deploy rewriter-go >= v0.28.0 or rewriter-grpc >= v0.29.0 ",
 	} {
 		if !strings.Contains(err.Error(), want) {
