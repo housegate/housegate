@@ -103,10 +103,10 @@ func TestProbeStorageIntegrityBuild(t *testing.T) {
 	})
 
 	// A V1-only build (rewriter-go < v0.13.0, the release that shipped
-	// contract V2; the floor is now v0.17.0 through the table-reference
-	// probe) acknowledges V1, never V2; and a build that acknowledges V2 but
-	// still rejects the SI DROP or activates the catch-all by table count is
-	// refused on the matching V2 probe.
+	// contract V2; the floor a refusal names is requiredEngineBuild, the
+	// table-reference probe's) acknowledges V1, never V2; and a build that
+	// acknowledges V2 but still rejects the SI DROP or activates the catch-all
+	// by table count is refused on the matching V2 probe.
 	t.Run("V1 acknowledgement is refused", func(t *testing.T) {
 		responses := conformingProbeResponses()
 		for _, resp := range responses {
@@ -505,6 +505,39 @@ func TestProbeTableReferencePolicy(t *testing.T) {
 			}}, "system-mutations-tenant-filtered", "SQL fingerprint mismatch")
 		})
 	}
+	// The floor an operator is told to deploy. The two cases below it are
+	// what enforce it, one per engine. The storage-integrity probe runs after
+	// this one and must name the same floor: an older one would send an
+	// operator to a build the next startup refuses.
+	t.Run("both probes name the floor", func(t *testing.T) {
+		const want = "rewriter-go >= v0.28.0 or rewriter-grpc >= v0.29.0 ("
+		for name, got := range map[string]string{
+			"TableReferenceProbeRequiredBuild":   TableReferenceProbeRequiredBuild,
+			"storageIntegrityProbeRequiredBuild": storageIntegrityProbeRequiredBuild,
+		} {
+			if !strings.HasPrefix(got, want) {
+				t.Errorf("%s = %q, want it to start with %q", name, got, want)
+			}
+		}
+	})
+	// Measured 2026-12-29 (native FFI): rewriter-go v0.27.0 answers exactly
+	// this for the statement chain; v0.28.0 refuses it.
+	t.Run("rewriter-go before v0.28.0 is refused", func(t *testing.T) {
+		const sql = "SHOW ENGINES PARALLEL WITH SHOW ENGINES"
+		refused(t, &policyProbeBackend{engine: EngineNative, override: map[string]*pb.RewriteSQLResponse{
+			sql: {Code: pb.RewriteCode_Success, StatementType: pb.StatementType_STATEMENT_TYPE_SHOW_TABLES, SqlAfterRewrite: sql, Message: "success"},
+		}}, "statement-chain-refused", "code=Success")
+	})
+	// Measured 2026-12-29 (housegate-rewriter 0.28.0 image, gRPC service):
+	// rewriter-grpc v0.28.0 answers exactly this for a query in the rows of
+	// an INSERT whose column list is followed by SETTINGS; v0.29.0 refuses it.
+	t.Run("rewriter-grpc before v0.29.0 is refused", func(t *testing.T) {
+		refused(t, &policyProbeBackend{engine: EngineGRPC, override: map[string]*pb.RewriteSQLResponse{
+			"INSERT INTO db1.o (a) SETTINGS max_threads = 1 VALUES ((SELECT 1))": {Code: pb.RewriteCode_Success,
+				StatementType: pb.StatementType_STATEMENT_TYPE_INSERT, Message: "success",
+				SqlAfterRewrite: "INSERT INTO phys.`db1.o` (a) SETTINGS max_threads = 1 VALUES ((SELECT 1))"},
+		}}, "opaque-insert-row-query-refused", "code=Success")
+	})
 	t.Run("an unmodelled-class pass-through is refused", func(t *testing.T) {
 		refused(t, &policyProbeBackend{engine: EngineGRPC, override: map[string]*pb.RewriteSQLResponse{
 			"SYSTEM RELOAD CONFIG": success("SYSTEM RELOAD CONFIG"),

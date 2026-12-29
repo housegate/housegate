@@ -59,14 +59,20 @@ const (
 // It must stay identical to the shared si_describe_metadata_select corpus case.
 const StorageIntegrityProbeExpectedSQL = "SELECT name, type, default_kind AS default_type, default_expression, comment, '' AS codec_expression, '' AS ttl_expression FROM system.columns WHERE database = 'hg_safe' AND table = 'db1__t' AND name != '_hg_row_id' ORDER BY position"
 
-// The released Go and gRPC build floors HouseGate requires. The probe itself
-// identifies the required behavior rather than trusting a version string
-// alone — this text is only what a startup refusal tells the operator to
-// deploy. Contract V2 shipped in rewriter-go v0.13.0 / rewriter-grpc v0.15.0,
-// but every server now also runs the table-reference probe, whose floor is
-// rewriter-go v0.17.0 / rewriter-grpc v0.17.0; naming the older floor here
-// would send an operator to a build the next startup refuses.
-const storageIntegrityProbeRequiredBuild = "rewriter-go >= v0.17.0 or rewriter-grpc >= v0.17.0 (storage-integrity contract V2)"
+// requiredEngineBuild is the released Go and gRPC build floor HouseGate
+// requires, and the start of what a startup refusal of either probe tells the
+// operator to deploy. The probes themselves identify the required behavior
+// rather than trusting a version string alone; this text only names the
+// releases that have it. The table-reference probe sets it (see
+// TableReferenceProbeRequiredBuild for the case behind each version).
+const requiredEngineBuild = "rewriter-go >= v0.28.0 or rewriter-grpc >= v0.29.0"
+
+// storageIntegrityProbeRequiredBuild is what a failed storage-integrity probe
+// tells the operator to deploy. Contract V2 shipped in rewriter-go v0.13.0 /
+// rewriter-grpc v0.15.0, but every server also runs the table-reference
+// probe, so this names that probe's floor: an older one would send an
+// operator to a build the next startup refuses.
+const storageIntegrityProbeRequiredBuild = requiredEngineBuild + " (storage-integrity contract V2)"
 
 // StorageIntegrityProbeFactory is a Factory whose concrete engine behavior can
 // be verified at startup. Contract V2 alone cannot distinguish patch builds.
@@ -298,8 +304,12 @@ func checkProbeAnswer(label, engine string, probe buildProbe, wantAck pb.Storage
 // opaque-insert-comment-refused (housegate/rewriter-go#84); rewriter-grpc
 // v0.21.3 already refused both INSERT-comment cases. rewriter-go before
 // v0.25.0 and rewriter-grpc before v0.24.0 fail
-// system-mutations-tenant-filtered (housegate/housegate#218).
-const TableReferenceProbeRequiredBuild = "rewriter-go >= v0.25.0 or rewriter-grpc >= v0.24.0 (table-reference policy, spec 2026-09-26, its ClickHouse 26.8 refusals, the metadata-table, unmapped-database and INSERT-data comment refusals, the class (c) system-table tenant filter, and Sentio-driver compatibility)"
+// system-mutations-tenant-filtered (housegate/housegate#218). rewriter-go
+// before v0.28.0 fails statement-chain-refused (housegate/rewriter-go#101),
+// which rewriter-grpc v0.28.0 already refused; rewriter-grpc before v0.29.0
+// fails opaque-insert-row-query-refused (housegate/rewriter#26), which
+// rewriter-go v0.27.0 already refused.
+const TableReferenceProbeRequiredBuild = requiredEngineBuild + " (table-reference policy, spec 2026-09-26, its ClickHouse 26.8 refusals, the metadata-table, unmapped-database and INSERT-data comment refusals, the class (c) system-table tenant filter, the statement-chain and INSERT-row query refusals, and Sentio-driver compatibility)"
 
 // TableReferenceProbeFactory is a Factory whose engine can prove the spec
 // 2026-09-26 table-reference policy at startup. buildServer requires it of
@@ -419,6 +429,23 @@ var tableReferenceProbes = []buildProbe{
 	rejectedProbe("values-trailing-comment-refused", "INSERT INTO db1.o VALUES (1) -- c",
 		pb.RewriteCode_UnsupportedStatement, "statement is not supported"),
 	rejectedProbe("opaque-insert-comment-refused", "INSERT INTO db1.o (a) SETTINGS /* c */ max_threads = 1 VALUES (1)",
+		pb.RewriteCode_UnsupportedStatement, "statement is not supported"),
+	// The engine must refuse a statement chain, `<statement> PARALLEL WITH
+	// <statement>`, whatever its first statement is: it models one statement
+	// per request. rewriter-go before v0.28.0 answers Success for this chain
+	// (statement type SHOW_TABLES, the SQL unchanged; housegate/rewriter-go#101)
+	// and is not accepted; rewriter-grpc v0.28.0 already refused it, as an
+	// unmodelled class. Measured 2026-12-29 against rewriter-go v0.27.0 and
+	// v0.28.0 (native FFI) and the housegate-rewriter 0.28.0 and 0.29.0 images
+	// (gRPC service).
+	rejectedProbe("statement-chain-refused", "SHOW ENGINES PARALLEL WITH SHOW ENGINES",
+		pb.RewriteCode_UnsupportedStatement, "statement is not supported"),
+	// The engine must refuse a query in the inline rows of an INSERT whose
+	// column list is followed by SETTINGS. rewriter-grpc before v0.29.0
+	// answers Success for this statement, only the target rewritten
+	// (housegate/rewriter#26), and is not accepted; rewriter-go v0.27.0
+	// already refused it. Same measurement.
+	rejectedProbe("opaque-insert-row-query-refused", "INSERT INTO db1.o (a) SETTINGS max_threads = 1 VALUES ((SELECT 1))",
 		pb.RewriteCode_UnsupportedStatement, "statement is not supported"),
 	// Spec §13 round 2; rewriter-go v0.15.0 answers Success.
 	rejectedProbe("analyzer-off-refused", "SELECT * FROM db1.o SETTINGS allow_experimental_analyzer = 0",
