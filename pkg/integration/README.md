@@ -177,8 +177,9 @@ agent can bring a session to the other host.
   temporary table that the server's housegate refused does not keep the
   session from moving.
 - `TestAgent_ServerStateKeepsTheSession` — a `SET`, also one inside a
-  `PARALLEL WITH`, and a temporary table, also one whose creation failed, keep
-  the session on its server.
+  `PARALLEL WITH` or of which only the first setting took effect, and a
+  temporary table, also one whose creation failed, keep the session on its
+  server. A statement that failed as a whole does not.
 - `TestAgent_UseWithTheOfficialClient` — the same through
   `clickhouse-client`, which names its current database in a setting of
   every query since 26.8.

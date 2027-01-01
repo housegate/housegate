@@ -129,6 +129,14 @@ type Relay struct {
 	// keepsSessionOnException and markPreInputRefusal.
 	keepsSessionHook func(*chproto.Exception) bool
 	markRefusalHook  func(*chproto.Query, error) error
+	// packetMu is held while upstreamToClient handles a packet or a read error,
+	// and while runMoveUpstream runs a plan that may replace the upstream. What
+	// the relay reads from the upstream during a plan thus waits until it is known
+	// whether the session has left that upstream. Locked before failoverMu.
+	packetMu sync.Mutex
+	// unaskedAnswer is set once the client got an EndOfStream or an Exception that
+	// ended no query. Guarded by packetMu.
+	unaskedAnswer bool
 	// closing is set once one of the two pump goroutines has returned and
 	// runPostHandshake closes the session: an upstream read error after it is
 	// the session's own teardown, never a reason to fail over.
@@ -1036,6 +1044,9 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 			return chsession.ErrNoUpstream
 		}
 
+		// Nothing was wrong with what the client sends with a query that had a
+		// MoveUpstream plan, a USE: its external tables are dropped.
+		dropsInput := rejectedQctx != nil && rejectedQctx.MoveUpstream != nil
 		limitQctx := curQctx
 		if limitQctx == nil {
 			limitQctx = rejectedQctx
@@ -1048,15 +1059,13 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 		if prefetched := r.prefetchedClient; prefetched != nil {
 			r.prefetchedClient = nil
 			pkt, decErr = prefetched.pkt, prefetched.err
-		} else if curQctx == nil && (rejectedQctx == nil || rejectedQctx.MoveUpstream == nil) {
+		} else if curQctx == nil && !dropsInput {
 			// No admitted query is consuming input: this is the stream
 			// before any query, after a rejected one, or between queries.
 			// Only an empty end-of-input block is legitimate here, so a
 			// block with rows is refused before its columns are decoded
 			// and compressed frames are held to a small budget. The
-			// sender may not have authenticated anything yet. A query that
-			// runMoveUpstream ended is different: nothing was wrong with the
-			// external tables that its client may have sent, which are dropped.
+			// sender may not have authenticated anything yet.
 			pkt, decErr = client.ReadPacketRefusingData(refusedClientInputMaxBytes, uint64(chproto.ClientQueryCode))
 		} else if enforceLimit {
 			pkt, decErr = client.ReadPacketWithDataLimit(limit, uint64(chproto.ClientQueryCode))
@@ -1465,6 +1474,9 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 		// such a query (for example handed over as a prefetched packet) is
 		// never spliced upstream.
 		if pkt.Type == uint64(chproto.ClientScalar) && curQctx == nil {
+			if dropsInput {
+				continue
+			}
 			return fmt.Errorf("client Scalar packet has no active query")
 		}
 
@@ -1600,12 +1612,23 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 // query ended with it: completed on the server the session moved to, or failed
 // with an Exception. The client has its answer then, and the caller drains the
 // query's input. A query that has not ended is the caller's to forward, with its
-// input. An error means that the client is gone.
+// input. An error ends the session.
 //
 // Nothing reads the client meanwhile, as during the OnQuery chain: a Cancel sent
-// while the plan runs is read after the answer and finds no active query.
+// while the plan runs is read after the answer and finds no active query. And
+// nothing that comes from the previous upstream is handled meanwhile (packetMu).
 func (r *Relay) runMoveUpstream(ctx context.Context, qctx *plugin.QueryContext) (ended bool, err error) {
+	r.packetMu.Lock()
+	defer r.packetMu.Unlock()
 	id := qctx.Query.ID
+	if r.unaskedAnswer {
+		// The client takes it for the answer to this query. A server that sends one
+		// closes the connection, which ends the session; moved to another server, the
+		// session would go on, and the client would get every answer one query late.
+		r.hooks.OnQueryAbort(ctx, qctx)
+		r.hooks.OnQueryComplete(ctx, r.sess)
+		return true, fmt.Errorf("query %q: the client already has an answer, which the upstream sent before the query", id)
+	}
 	moved, err := false, error(nil)
 	if qctx.AgentPrepare != nil || qctx.QueryOnly != nil || qctx.SynthesizedInsert != nil || qctx.DeferredInsert != nil || qctx.SuppressUpstreamExecution || qctx.AbortWithSuccess {
 		err = fmt.Errorf("query %q: MoveUpstream conflicts with another ownership plan", id)
@@ -2013,13 +2036,15 @@ func (r *Relay) upstreamToClient(ctx context.Context) error {
 		r.settleDeferredSample(deferredSampleResult{err: errors.New("upstream relay loop exited")})
 		r.unblockDeferredInputOnServerExit(ctx)
 	}()
+	r.packetMu.Lock()
+	defer r.packetMu.Unlock()
 	for {
 		up := r.sess.Upstream()
 		if up == nil {
 			return chsession.ErrNoUpstream
 		}
 
-		pkt, err := up.ReadPacket(uint64(chproto.ServerExceptionCode))
+		pkt, err := r.readServerPacket(up)
 		if r.failover != nil {
 			var moved bool
 			if moved, pkt, err = r.failoverRead(ctx, up, pkt, err); moved {
@@ -2288,6 +2313,8 @@ func (r *Relay) upstreamToClient(ctx context.Context) error {
 			}
 			if active {
 				r.endTerminalHooks()
+			} else {
+				r.unaskedAnswer = true
 			}
 			if rejection != nil {
 				if rewrittenException != nil {
@@ -2349,6 +2376,14 @@ func (r *Relay) upstreamToClient(ctx context.Context) error {
 			r.deliverDeferredInput(deferredTerminal)
 		}
 	}
+}
+
+// readServerPacket waits for the next packet of up. The caller holds packetMu,
+// which is free meanwhile: a plan may move the session away from up.
+func (r *Relay) readServerPacket(up *chproto.Codec) (*chproto.Packet, error) {
+	r.packetMu.Unlock()
+	defer r.packetMu.Lock()
+	return up.ReadPacket(uint64(chproto.ServerExceptionCode))
 }
 
 func (r *Relay) relayOpaqueResult(ctx context.Context, up *chproto.Codec, first *chproto.Packet) error {

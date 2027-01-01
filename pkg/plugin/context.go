@@ -206,7 +206,8 @@ type QueryContext struct {
 	// another server and moves the session there if that server accepts it.
 	// Relay calls it instead of forwarding the query, once every QueryPlugin has
 	// let the query through: the plan sends the query as they left it (signed,
-	// on an agent), and sends it once.
+	// on an agent), and sends it once. Meanwhile Relay handles nothing that comes
+	// from the session's upstream.
 	//
 	//   - true: the query ran to its EndOfStream and the session is on the new
 	//     server. Relay fires OnQuerySuccess and OnQueryComplete and answers
@@ -217,9 +218,9 @@ type QueryContext struct {
 	//     treats it like a rejection by the OnQuery chain.
 	//
 	// It fits a statement without input and without a result, such as a USE:
-	// once the plan has ended the query, Relay drops what the client sent with
-	// it (external tables, the terminating empty Data block) and runs no input
-	// hook. It is mutually exclusive with every other plan of this struct.
+	// unless Relay forwards the query after all, it drops what the client sends
+	// with it (external tables, the terminating empty Data block) and runs no
+	// input hook. It is mutually exclusive with every other plan of this struct.
 	MoveUpstream func(ctx context.Context) (moved bool, err error)
 
 	Values map[string]any

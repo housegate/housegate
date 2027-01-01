@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ClickHouse/ch-go/proto"
+
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/log"
@@ -80,18 +82,14 @@ func (h *Rehomer) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error 
 	}
 	id := qctx.Session.ID()
 	h.mu.Lock()
-	st := h.state(id)
-	st.last = rehomeStatement{} // it has ended
-	holds := st.holds
+	holds := h.state(id).holds
 	h.mu.Unlock()
 
 	stmt := rehomeStatement{queryID: qctx.Query.ID}
 	// A USE that cannot be read exactly is not followed: it is forwarded, and
 	// counts as state like that of any other statement.
 	if db, isUse, err := sqlsurface.ParseUseDatabaseStrict(qctx.Query.Body); err == nil && isUse {
-		if err := h.follow(ctx, qctx, db, holds); err != nil {
-			return err
-		}
+		h.follow(ctx, qctx, db, holds)
 		stmt.use = db
 	} else if holds == "" {
 		stmt.leaves = serverState(qctx.Query.Body)
@@ -99,7 +97,7 @@ func (h *Rehomer) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error 
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	st = h.state(id)
+	st := h.state(id)
 	st.last = stmt
 	if stmt.leaves != "" {
 		// From now on, and not from its success on: a canceled statement may
@@ -112,9 +110,12 @@ func (h *Rehomer) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error 
 // follow has the relay move the session to the indexer hosting db (move),
 // unless the session is there already or the registry does not host db: the
 // server the session is on then answers the USE as it came. holds is the state
-// that keeps the session where it is, if any. An error is the refusal that the
-// client gets.
-func (h *Rehomer) follow(ctx context.Context, qctx *plugin.QueryContext, db, holds string) error {
+// that keeps the session where it is, if any.
+//
+// The plan also gives the refusal when the session cannot move for a reason that
+// is known here already. The relay ends a session whose client sends external
+// tables with a query that OnQuery refuses, and drops those of a USE with a plan.
+func (h *Rehomer) follow(ctx context.Context, qctx *plugin.QueryContext, db, holds string) {
 	sess := qctx.Session
 	// A session that is in db already has nothing to lose when it cannot move
 	// to the host (a replica serves it while the owner is down, say): the USE
@@ -125,22 +126,21 @@ func (h *Rehomer) follow(ctx context.Context, qctx *plugin.QueryContext, db, hol
 	lookup, cancel := h.bounded(ctx)
 	defer cancel()
 	host, err := h.Selector.HostOf(lookup, db)
-	if err != nil {
-		return h.cannotMove(ctx, db, stays, chproto.CodeNetworkError, fmt.Sprintf("USE %s: %v; the session is unchanged", db, err))
-	}
-	if !host.IsHost || host.Addr() == upstreamAddress(sess.Upstream()) {
-		return nil
-	}
-	if holds != "" {
-		return h.cannotMove(ctx, db, stays, chproto.CodeQueryIsProhibited, fmt.Sprintf(
-			"USE %s: indexer %d hosts the database, and the session cannot move there without losing state on its current server (%s); reconnect with --database %s",
-			db, host.IndexerId, holds, db))
+	if err == nil && (!host.IsHost || host.Addr() == upstreamAddress(sess.Upstream())) {
+		return
 	}
 	qctx.Query.Settings = withoutDatabase(qctx.Query.Settings)
 	qctx.MoveUpstream = func(ctx context.Context) (bool, error) {
+		switch {
+		case err != nil:
+			return false, h.cannotMove(ctx, db, stays, chproto.CodeNetworkError, fmt.Sprintf("USE %s: %v; the session is unchanged", db, err))
+		case holds != "":
+			return false, h.cannotMove(ctx, db, stays, chproto.CodeQueryIsProhibited, fmt.Sprintf(
+				"USE %s: indexer %d hosts the database, and the session cannot move there without losing state on its current server (%s); reconnect with --database %s",
+				db, host.IndexerId, holds, db))
+		}
 		return h.move(ctx, qctx, db, host, stays)
 	}
-	return nil
 }
 
 // cannotMove reports a USE of db whose session stays where it is. It returns
@@ -268,7 +268,9 @@ func (h *Rehomer) OnException(_ context.Context, sess chsession.Session, exc *ch
 	case leftNothing(leaves, exc):
 		st.holds = ""
 	case leaves == temporaryTable:
-		st.holds = temporaryTable + ", which its failed creation may have left"
+		st.holds = leaves + ", which its failed creation may have left"
+	default:
+		st.holds = leaves + ", which failed but may have had an effect"
 	}
 	st.last = rehomeStatement{}
 	return nil
@@ -312,26 +314,26 @@ func (h *Rehomer) state(id int64) *rehomeState {
 
 // States that serverState names by more than the statement's first words.
 const (
-	temporaryTable = "a temporary table"
-	statementChain = "a PARALLEL WITH statement"
-	unfollowedUse  = "a USE the agent cannot follow"
-	unreadable     = "a statement the agent cannot read"
-)
-
-// Error codes of ClickHouse.
-const (
-	codeSyntaxError         = 62  // SYNTAX_ERROR
-	codeTemporaryInDatabase = 442 // BAD_DATABASE_FOR_TEMPORARY_TABLE
+	severalSettings = "a SET of several settings"
+	temporaryTable  = "a temporary table"
+	statementChain  = "a PARALLEL WITH statement"
+	unfollowedUse   = "a USE the agent cannot follow"
+	unreadable      = "a statement the agent cannot read"
 )
 
 // leftNothing reports whether exc, which ended a statement, shows that nothing
 // is left of leaves, the state that the statement can leave (serverState).
 // ClickHouse keeps what some statements did before they failed: the table of a
-// CREATE ... AS SELECT, the first of the tables of a RESTORE, the other statements
-// of a PARALLEL WITH.
+// CREATE ... AS SELECT, the first of the tables of a RESTORE and of the settings
+// of a SET, the other statements of a PARALLEL WITH.
 func leftNothing(leaves string, exc *chproto.Exception) bool {
 	if strings.HasPrefix(exc.Message, chproto.RewriterRefusalPrefix) || strings.HasPrefix(exc.Message, chproto.CommitGateRefusalPrefix) {
 		return true // the statement did not reach ClickHouse
+	}
+	// A code alone is no proof: a SELECT can fail with any (throwIf), and with that
+	// of a syntax error for the rows that it reads.
+	says := func(code proto.Error, text string) bool {
+		return exc.Code == code && strings.Contains(exc.Message, text)
 	}
 	switch leaves {
 	case "SET", "BEGIN", "START", unfollowedUse:
@@ -339,12 +341,12 @@ func leftNothing(leaves string, exc *chproto.Exception) bool {
 	case temporaryTable:
 		// A server's rewriter may put the table in a database. ClickHouse makes no
 		// temporary table there.
-		return exc.Code == codeTemporaryInDatabase
-	case statementChain, unreadable, "RESTORE", "EXECUTE":
+		return says(proto.ErrBadDatabaseForTemporaryTable, "cannot be inside a database")
+	case severalSettings, statementChain, unreadable, "RESTORE", "EXECUTE":
 		return false
 	}
 	// A statement the agent does not know is, more often than not, a typo.
-	return exc.Code == codeSyntaxError
+	return says(proto.ErrSyntaxError, "Syntax error")
 }
 
 // What leaves nothing in the server's session: statements, by their first word,
@@ -369,11 +371,17 @@ var (
 // move loses nothing. A USE gets here only when ParseUseDatabaseStrict does not
 // take it (USE DATABASE db), so the database it selects is unknown.
 func serverState(sql string) string {
-	if chain, err := isChain(sql); err != nil {
+	leaves := firstState(sql)
+	if chain, err := isChain(sql, leaves != ""); err != nil {
 		return unreadable
 	} else if chain {
 		return statementChain
 	}
+	return leaves
+}
+
+// firstState is serverState for the statement at the start of sql (isChain).
+func firstState(sql string) string {
 	words, err := sqlsurface.LeadingKeywords(sql, 1)
 	switch {
 	case err != nil:
@@ -382,6 +390,9 @@ func serverState(sql string) string {
 		return ""
 	case words[0] == "USE":
 		return unfollowedUse
+	case words[0] == "SET" && (strings.Contains(sql, ",") || strings.Contains(strings.ToUpper(sql), "PROFILE")):
+		// SET profile = ... has the settings of the profile.
+		return severalSettings
 	case words[0] != "CREATE" && words[0] != "ATTACH" && words[0] != "REPLACE":
 		return words[0]
 	}
@@ -409,9 +420,12 @@ func serverState(sql string) string {
 
 // isChain reports whether sql is several statements in one, <statement> PARALLEL
 // WITH <statement>. Any statement can be part of it, a SET or a USE too, and has
-// its effect even if another one fails. A column may be called parallel as well:
-// GROUP BY parallel WITH TOTALS is no chain.
-func isChain(sql string) (bool, error) {
+// its effect even if another one fails.
+//
+// In GROUP BY parallel WITH TOTALS, parallel is a column. With implicit_select,
+// TOTALS can be a statement too, the SELECT of a column, which leaves nothing. So
+// this counts as a chain only if the first statement leaves something by itself.
+func isChain(sql string, firstLeaves bool) (bool, error) {
 	if !strings.Contains(strings.ToUpper(sql), "PARALLEL") || carriesRows(sql) {
 		return false, nil // without reading all of it
 	}
@@ -419,20 +433,13 @@ func isChain(sql string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	// is reports whether the token at i is one of texts, unquoted.
-	is := func(i int, texts ...string) bool {
-		if i < 0 || i >= len(surfaces.Tokens) {
-			return false
-		}
-		token := surfaces.Tokens[i]
-		return (token.Kind == sqlsurface.TokenWord || token.Kind == sqlsurface.TokenPunct) &&
-			slices.ContainsFunc(texts, func(text string) bool { return strings.EqualFold(token.Text, text) })
+	// is reports whether the token at i is one of words, unquoted.
+	is := func(i int, words ...string) bool {
+		return i < len(surfaces.Tokens) && surfaces.Tokens[i].Kind == sqlsurface.TokenWord &&
+			slices.ContainsFunc(words, func(word string) bool { return strings.EqualFold(surfaces.Tokens[i].Text, word) })
 	}
 	for i := range surfaces.Tokens {
-		if !is(i, "PARALLEL") || !is(i+1, "WITH") {
-			continue
-		}
-		if isColumn := is(i-1, "BY", ",", ".") && is(i+2, "TOTALS", "ROLLUP", "CUBE", "FILL"); !isColumn {
+		if is(i, "PARALLEL") && is(i+1, "WITH") && (firstLeaves || !is(i+2, "TOTALS", "ROLLUP", "CUBE", "FILL", "TIES")) {
 			return true, nil
 		}
 	}

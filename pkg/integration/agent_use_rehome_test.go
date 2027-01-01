@@ -320,6 +320,10 @@ func TestAgent_AUseWithAnExternalTable(t *testing.T) {
 		}
 		requireMarker(t, conn, "after USE "+use.database, use.marker)
 	}
+	if _, err := conn.ExecContext(ctx, "USE "+n.dbDown); err == nil {
+		t.Fatalf("USE %s of a host that is down succeeded", n.dbDown)
+	}
+	requireMarker(t, conn, "after a USE that failed", 1)
 }
 
 // TestAgent_AMoveIsBilledAsOneStatement: a server bills every signed statement
@@ -411,13 +415,17 @@ func TestAgent_ServerStateKeepsTheSession(t *testing.T) {
 		want            uint64
 	}{
 		{"a setting", "SET max_threads = 3", 0, "(SET)", "SELECT toUInt64(getSetting('max_threads'))", 3},
+		{"a setting before one that failed", "SET max_threads = 5, compatibility = 'x'", 36,
+			"(a SET of several settings, which failed but may have had an effect)", "SELECT toUInt64(getSetting('max_threads'))", 5},
 		{"a setting next to another statement", "OPTIMIZE TABLE marker PARALLEL WITH SET max_threads = 4", 0,
 			"(a PARALLEL WITH statement)", "SELECT toUInt64(getSetting('max_threads'))", 4},
 		{"a temporary table", "CREATE TEMPORARY TABLE mine AS SELECT toUInt64(7) AS v", 0, "(a temporary table)", "SELECT v FROM mine", 7},
 		{"a temporary table whose creation failed", "CREATE TEMPORARY TABLE mine AS SELECT throwIf(number = 3) AS v FROM numbers(5)", 395,
 			"(a temporary table, which its failed creation may have left)", "EXISTS TEMPORARY TABLE mine", 1},
 		{"a temporary table behind a comment in a comment", "CREATE /* /* */ */ TEMPORARY TABLE mine AS SELECT throwIf(number = 3) AS v FROM numbers(5)", 395,
-			"(a statement the agent cannot read)", "EXISTS TEMPORARY TABLE mine", 1},
+			"(a statement the agent cannot read, which failed but may have had an effect)", "EXISTS TEMPORARY TABLE mine", 1},
+		{"a temporary table whose creation failed with code 442", "CREATE TEMPORARY TABLE mine AS SELECT throwIf(number = 3, 'bad row', toInt32(442)) AS v FROM numbers(5) SETTINGS allow_custom_error_code_in_throwif = 1", 442,
+			"(a temporary table, which its failed creation may have left)", "EXISTS TEMPORARY TABLE mine", 1},
 		// The code of a housegate refusal, from ClickHouse, and without a stack
 		// trace: the table exists.
 		{"a temporary table whose creation failed with code 403", "CREATE TEMPORARY TABLE mine (v UInt64) AS SELECT a.number FROM numbers(3) AS a LEFT JOIN numbers(3) AS b ON a.number", 403,
@@ -443,6 +451,7 @@ func TestAgent_ServerStateKeepsTheSession(t *testing.T) {
 	// no temporary table in a database, which is where some rewriters put it.
 	conn := n.session(t, n.dbA)
 	requireRefused(t, conn, "CREATE TEMPORARY TABLE default.mine AS SELECT toUInt64(7) AS v", 442)
+	requireRefused(t, conn, "SET compatibility = 'x'", 36)
 	mustSessionExec(t, conn, "USE "+n.dbB)
 	requireMarker(t, conn, "after USE "+n.dbB, 2)
 	requireMarker(t, n.session(t, n.dbB), "in a new session", 2)

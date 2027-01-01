@@ -641,9 +641,10 @@ func TestRehomer_LaterStatementsTakeNoStateBack(t *testing.T) {
 	}
 }
 
-// Only a failure that proves it takes a statement's state back. A syntax error
-// does not: ClickHouse finds one in the rows that it reads, too, those of
-// file('rows.values') say, after it has made the temporary table.
+// Only a failure that proves it takes a statement's state back. Its code alone
+// does not: ClickHouse has the one of a syntax error for the rows that it reads,
+// too, those of file('rows.values') say, after it has made the temporary table,
+// and throwIf raises any.
 func TestLeftNothing(t *testing.T) {
 	const whole, parts = true, false // whether the statement takes effect as a whole or not at all
 	for _, tc := range []struct {
@@ -651,6 +652,7 @@ func TestLeftNothing(t *testing.T) {
 		failed, syntaxError bool // what each of these failures proves
 	}{
 		{"SET", whole, whole},
+		{severalSettings, parts, parts},
 		{"BEGIN", whole, whole},
 		{"START", whole, whole},
 		{unfollowedUse, whole, whole},
@@ -666,8 +668,11 @@ func TestLeftNothing(t *testing.T) {
 			want bool
 		}{
 			{chproto.Exception{Code: 395, Message: "DB::Exception: Value passed to 'throwIf' function is non-zero"}, tc.failed},
-			{chproto.Exception{Code: 62, Message: "DB::Exception: Cannot parse expression of type Int8 here: +)"}, tc.syntaxError},
-			{chproto.Exception{Code: 442, Message: "DB::Exception: Temporary tables cannot be inside a database"}, tc.failed || tc.leaves == temporaryTable},
+			{chproto.Exception{Code: 62, Message: "DB::Exception: Syntax error: failed at position 1 (CRAETE) (line 1, col 1): CRAETE"}, tc.syntaxError},
+			{chproto.Exception{Code: 62, Message: "DB::Exception: Cannot parse expression of type Int8 here: +)"}, tc.failed},
+			{chproto.Exception{Code: 442, Message: "DB::Exception: Temporary tables cannot be inside a database. You should not specify a database for a temporary table."}, tc.failed || tc.leaves == temporaryTable},
+			{chproto.Exception{Code: 442, Message: "DB::Exception: bad row: while executing 'FUNCTION throwIf(equals(number, 3), 'bad row', 442)'"}, tc.failed},
+			{chproto.Exception{Code: 395, Message: "DB::Exception: Syntax error: a number cannot be inside a database: while executing 'FUNCTION throwIf(...)'"}, tc.failed},
 			{chproto.Exception{Code: 403, Message: "DB::Exception: Cannot determine join keys"}, tc.failed},
 			{chproto.Exception{Code: 403, Message: "DB::Exception: no column 'rewriter rejected SQL (code=' or 'commitgate (': in JOIN ON"}, tc.failed},
 			{chproto.Exception{Code: 403, Message: "rewriter rejected SQL (code=UnsupportedStatement): statement is not supported"}, true},
@@ -687,6 +692,8 @@ func TestServerState(t *testing.T) {
 	for sql, want := range map[string]string{
 		"set a = 1":                                                  "SET",
 		"SET ROLE NONE":                                              "SET",
+		"SET a = 1, b = 2":                                           severalSettings,
+		"set profile = 'p'":                                          severalSettings, // all that p has
 		"begin":                                                      "BEGIN",
 		"START TRANSACTION":                                          "START",
 		"EXECUTE AS bob":                                             "EXECUTE",
@@ -706,9 +713,8 @@ func TestServerState(t *testing.T) {
 		"SELECT 1 PARALLEL WITH SET a = 1":                                 statementChain,
 		"drop table t parallel /* c */\nwith use db":                       statementChain,
 		"CREATE TEMPORARY TABLE t (x Int8) PARALLEL WITH DROP TABLE u":     statementChain,
-		"SELECT 1. PARALLEL WITH (SELECT 2)":                               statementChain,
 		"SELECT a FROM t GROUP BY a PARALLEL WITH WITH 1 AS x SELECT x":    statementChain,
-		"DROP TABLE by PARALLEL WITH SET a = 1":                            statementChain,
+		"SELECT 1 FROM t GROUP BY parallel WITH CUBE PARALLEL WITH USE db": statementChain,
 		"SET a = 1 PARALLEL WITH totals":                                   statementChain, // a SELECT, with implicit_select
 		// An INSERT whose text has no rows can be part of one.
 		"INSERT INTO t SELECT format FROM u PARALLEL WITH SET a = 1":                       statementChain,
@@ -752,9 +758,11 @@ func TestServerState(t *testing.T) {
 		"CREATE ROW POLICY p ON t", "CREATE MASKING POLICY p ON t", "CREATE RESOURCE r (READ DISK d)", "CREATE WORKLOAD w",
 		// The words of a chain in other places.
 		"SELECT 'PARALLEL WITH', parallel /* PARALLEL WITH */ FROM t -- PARALLEL WITH", "WITH 1 AS parallel SELECT parallel",
-		"SELECT 1 SETTINGS max_parallel_replicas = 2", "SELECT `parallel` WITH TOTALS",
+		"SELECT 1 SETTINGS max_parallel_replicas = 2", "INSERT INTO `parallel` WITH 1 AS x SELECT x",
 		"SELECT v AS parallel, count() FROM t GROUP BY parallel WITH TOTALS", "SELECT a AS parallel FROM t GROUP BY b, parallel with rollup",
-		"SELECT count() FROM t GROUP BY t.parallel WITH CUBE", "SELECT v AS parallel FROM t ORDER BY parallel WITH FILL",
+		"SELECT count() FROM t GROUP BY 1 + t.parallel WITH CUBE", "SELECT v AS parallel FROM t ORDER BY parallel WITH FILL",
+		"WITH 5 AS parallel SELECT x FROM t ORDER BY x LIMIT parallel WITH TIES", "SELECT count() FROM parallel WITH TOTALS",
+		"CREATE VIEW v AS SELECT count() FROM t GROUP BY parallel WITH TOTALS", "(SELECT count() FROM t GROUP BY a IN parallel WITH TOTALS)",
 		"INSERT INTO t FORMAT CSV\n1,parallel with\n", "insert into table t format TSV it's done in parallel with the rest\n",
 		"INSERT INTO db.`t` /* c */ (a, `b)`, \"c\".d) FORMAT Values (1, 'x') parallel with nothing",
 	} {
