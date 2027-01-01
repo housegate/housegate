@@ -14,6 +14,7 @@ import (
 	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/config"
 	"github.com/housegate/housegate/pkg/endpointtls/endpointtlstest"
+	"github.com/housegate/housegate/pkg/plugins/agent"
 )
 
 const tlsTestAgentKey = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -108,7 +109,7 @@ func TestAgentPinnedUpstreamTLS(t *testing.T) {
 	cfg.Agent.Upstream = addr
 	cfg.Agent.UpstreamTLS = true
 	cfg.NetworkState.TLSCAFile = ca.File
-	dialer, err := buildAgentDialer(Options{Config: &cfg}, nil, "0xaa", "0xaa", nil)
+	dialer, _, err := buildAgentDialer(Options{Config: &cfg}, nil, "0xaa", "0xaa", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +123,7 @@ func TestAgentPinnedUpstreamTLS(t *testing.T) {
 	// Without upstream_tls the pinned dial stays plaintext, as before.
 	cfg.Agent.UpstreamTLS = false
 	cfg.NetworkState.TLSCAFile = ""
-	dialer, err = buildAgentDialer(Options{Config: &cfg}, nil, "0xaa", "0xaa", nil)
+	dialer, _, err = buildAgentDialer(Options{Config: &cfg}, nil, "0xaa", "0xaa", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +152,7 @@ func TestAgentDiscoveredUpstreamFollowsEndpointTLS(t *testing.T) {
 	cfg.NetworkState.Source = networkStateYAML(t, port)
 	cfg.NetworkState.EndpointTLS = tlsOn()
 	cfg.NetworkState.TLSCAFile = ca.File
-	dialer, err := buildAgentDialer(Options{Config: &cfg}, nil, "0xaa", "0xaa", nil)
+	dialer, _, err := buildAgentDialer(Options{Config: &cfg}, nil, "0xaa", "0xaa", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +176,7 @@ func TestAgentDiscoveredUpstreamFollowsEndpointTLS(t *testing.T) {
 
 	// An endpoint whose certificate the agent cannot verify is refused.
 	cfg.NetworkState.TLSCAFile = ""
-	dialer, err = buildAgentDialer(Options{Config: &cfg}, nil, "0xaa", "0xaa", nil)
+	dialer, _, err = buildAgentDialer(Options{Config: &cfg}, nil, "0xaa", "0xaa", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,6 +211,48 @@ func TestAgentModuleDialsFollowEndpointTLS(t *testing.T) {
 	}
 	requireTLSCodec(t, codec, addr)
 	awaitHandshake(t, handshakes, true)
+}
+
+// TestAgentRehomeDialsFollowEndpointTLS: the indexer that a USE moves a session
+// to gets the agent's signed queries, so its certificate is checked like that
+// of the session's first upstream.
+func TestAgentRehomeDialsFollowEndpointTLS(t *testing.T) {
+	ca := endpointtlstest.NewCA(t)
+	ln := ca.Listen(t, "localhost")
+	handshakes := acceptHandshakes(t, ln)
+	addr, port := localhostAddr(t, ln)
+
+	rehomer := func(caFile string) *agent.Rehomer {
+		cfg := minimalAgentConfig(t)
+		cfg.Agent.Upstream = ""
+		cfg.NetworkState.Source = networkStateYAML(t, port)
+		cfg.NetworkState.EndpointTLS = tlsOn()
+		cfg.NetworkState.TLSCAFile = caFile
+		bs, err := buildAgent(Options{Config: cfg}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(bs.teardown)
+		for _, p := range requireListenersShareChain(t, bs, "agent").QueryPlugins {
+			if r, ok := p.(*agent.Rehomer); ok {
+				return r
+			}
+		}
+		t.Fatal("an agent without agent.upstream has no rehome plugin")
+		return nil
+	}
+
+	codec, err := rehomer(ca.File).Dial(context.Background(), addr)
+	if err != nil {
+		t.Fatalf("rehome dial: %v", err)
+	}
+	requireTLSCodec(t, codec, addr)
+	awaitHandshake(t, handshakes, true)
+
+	if codec, err := rehomer("").Dial(context.Background(), addr); err == nil {
+		_ = codec.Conn().(net.Conn).Close()
+		t.Fatal("the dial verified a certificate from an unknown CA")
+	}
 }
 
 func TestRouterOnlyServerDialsPeersWithEndpointTLS(t *testing.T) {

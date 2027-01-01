@@ -6,7 +6,7 @@ Each subdirectory is one plugin package plus its config and tests. The manifests
 ## STRUCTURE
 ```
 pkg/plugins/
-|-- agent/          # agent-mode query signing, driver/payer settings, upstream Selector
+|-- agent/          # agent-mode query signing, driver/payer settings, upstream Selector, session move on USE
 |-- auth/           # SQL-bound JWS auth
 |-- commitgate/     # DDL/DCL observer gate
 |-- concurrency/    # per-query/session quota acquisition and release
@@ -30,6 +30,7 @@ pkg/plugins/
 | New plugin template | `../../.claude/skills/add-housegate-plugin/SKILL.md` | Skim before adding to the chain. |
 | SQL metadata source | `rewrite/`, `../../pkg/rewriter/` | Ordinary policy consumes `QueryContext`; the narrow text-inspection exceptions are listed below. |
 | Agent read failover | `../proxy/relay_replica_failover.go`, `../plugin/upstream_failover.go` | The relay decides when a session may fail over (hello, or an eligible read's first answer) and replays it; a module's `plugin.UpstreamFailover` names the candidates and classifies the failure. The port lives in `../plugin/` so the policy never imports `pkg/proxy` (spec 2026-10-14 §11, Plan S3-C4 K46). Core has no policy of its own. |
+| Agent session move on USE | `agent/rehome.go`, `agent/upstream_select.go` | `Rehomer` (manifest name `rehome`) is registered only when the agent discovers its upstream. It reads the `USE` with `ParseUseDatabaseStrict` and installs a `MoveUpstream` plan, which the relay runs after the signers: the host completes the client's own `USE` before `SwitchUpstreamConfirmed` switches the session. It refuses to move a session that may hold state only its server has. |
 | Other USE routing/state | `forward/`, `rewrite/`, `../../pkg/rewriter/` | `forward.matchUse` delegates to shared fail-open `ParseUseDatabase`; `sentioRewriter` uses backend classification plus a known-physical fallback to mirror state. With `forward.Plugin.LocalServing`, a hello or standalone USE of a replica-served database stays local and marks the session, which gets the retryable 733 reconnect refusal once serving ends (spec 2026-10-14 §11). |
 | DDL/DCL gates | `commitgate/` | Observers may abort with synthetic success. |
 
@@ -44,7 +45,7 @@ pkg/plugins/
 
 ## ANTI-PATTERNS
 - Do not import `pkg/proxy` from a plugin; use interfaces to avoid cycles. An external test (`package x_test`) may import it to drive the plugin through a real relay.
-- Do not re-parse general SQL in downstream plugins when rewrite metadata exists. Deliberate narrow correctness boundaries in core are forward's shared fail-open `ParseUseDatabase` wrapper and `sentioRewriter`'s backend-classified known-physical USE fallback. Neither rewrites SQL locally.
+- Do not re-parse general SQL in downstream plugins when rewrite metadata exists. Deliberate narrow correctness boundaries in core are forward's shared fail-open `ParseUseDatabase` wrapper, the agent `Rehomer`'s strict `USE` and leading keywords, and `sentioRewriter`'s backend-classified known-physical USE fallback. None rewrites SQL locally.
 - Do not double-fire commitgate on routed, ordinary `remote()` peer-trusted, or origin-side forwarding traffic. `IsForwardedFromPeer` is the receiving-host override where commitgate must run once against the original client SQL.
 - Do not add a plugin to `build.go` without tests proving marker-interface behavior if it participates in route, peer-trust, or forward paths.
 - Do not hide new Redis requirements outside config validation.

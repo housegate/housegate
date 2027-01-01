@@ -188,6 +188,38 @@ func TestPluginChain_AgentPrepareContinuationResumesOnlyRemainingHooksOnce(t *te
 	}
 }
 
+// Relay runs a MoveUpstream plan before it runs a preparation, so a plan that a
+// plugin installs after the preparation is refused instead of being ignored.
+func TestPluginChain_MoveUpstreamIsRefusedDuringAContinuation(t *testing.T) {
+	move := funcPlugin(func(_ context.Context, qctx *QueryContext) error {
+		qctx.MoveUpstream = func(context.Context) (bool, error) { return true, nil }
+		return nil
+	})
+	var called []string
+	after := &fakeQueryPlugin{name: "after", called: &called}
+
+	qctx := &QueryContext{Session: newFakeSession(), Query: &chproto.Query{Body: "USE db2"}}
+	if err := (&PluginChain{QueryPlugins: []QueryPlugin{move, after}}).OnQuery(context.Background(), qctx); err != nil {
+		t.Fatalf("OnQuery: %v", err)
+	}
+	if qctx.MoveUpstream == nil || len(called) != 1 {
+		t.Fatalf("plan kept: %t, called=%v; want the plan and the rest of the chain", qctx.MoveUpstream != nil, called)
+	}
+
+	called = nil
+	chain := &PluginChain{QueryPlugins: []QueryPlugin{&prepareQueryPlugin{name: "prepare", called: &called}, move, after}}
+	qctx = &QueryContext{Session: newFakeSession(), Query: &chproto.Query{Body: "USE db2"}}
+	if err := chain.OnQuery(context.Background(), qctx); err != nil {
+		t.Fatalf("OnQuery: %v", err)
+	}
+	if err := chain.ResumeQuery(context.Background(), qctx); err == nil || !strings.Contains(err.Error(), "upstream move") {
+		t.Fatalf("ResumeQuery = %v, want the plan refused", err)
+	}
+	if got := strings.Join(called, ","); got != "prepare" {
+		t.Fatalf("called=%q, want the chain to stop at the plan", got)
+	}
+}
+
 func TestPluginChain_OnConnect_RunsInOrderAndShortCircuits(t *testing.T) {
 	var connects, disconnects []string
 	chain := &PluginChain{

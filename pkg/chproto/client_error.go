@@ -9,6 +9,17 @@ import (
 // clients already treat it as retryable.
 const CodeTooManyParts int32 = 252
 
+// How the messages of two refusals start that a server makes before a statement
+// reaches ClickHouse: the rewriter's (rewriter.RejectedError) and the commit
+// gate's. Their code, 403, is also one of ClickHouse's own errors, whose messages
+// start with DB::Exception. An agent takes a message with such a start for the
+// proof that the statement never ran, whatever the version of the server, so
+// neither may change.
+const (
+	RewriterRefusalPrefix   = "rewriter rejected SQL (code="
+	CommitGateRefusalPrefix = "commitgate ("
+)
+
 // ClickHouse error codes a plugin may give a ClientError. None of them is the
 // 252 back-pressure or the 403 generic plugin rejection, and neither ClickHouse
 // client treats them specially.
@@ -25,6 +36,9 @@ const (
 	// CodeQuotaExceeded is QUOTA_EXCEEDED: the user is over a quota and may
 	// retry later.
 	CodeQuotaExceeded int32 = 201
+	// CodeNetworkError is NETWORK_ERROR: a server the query needs could not be
+	// found or reached.
+	CodeNetworkError int32 = 210
 )
 
 // ClientError lets a plugin choose the ClickHouse exception code and exact

@@ -38,6 +38,9 @@ type fakeUpstream struct {
 	t    *testing.T
 	ln   net.Listener
 	addr string
+	// closing, if not nil, holds back the relay's Close of its connection to
+	// this server until it is closed (startRehomeRelay).
+	closing chan struct{}
 
 	mu      sync.Mutex
 	hellos  []chproto.ClientHello
@@ -195,6 +198,7 @@ type fakeFailover struct {
 	mu      sync.Mutex
 	asked   []string
 	reports []string
+	owners  []string
 }
 
 func (f *fakeFailover) Candidates(_ context.Context, database string) ([]string, error) {
@@ -214,16 +218,24 @@ func (f *fakeFailover) Reason(phase FailoverPhase, cause error, exc *chproto.Exc
 	return "", false
 }
 
-func (f *fakeFailover) FailedOver(_ context.Context, database, reason, _, to string) {
+func (f *fakeFailover) FailedOver(_ context.Context, database, reason, from, to string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reports = append(f.reports, database+" "+reason+" "+to)
+	f.owners = append(f.owners, from)
 }
 
 func (f *fakeFailover) state() (asked, reports []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.asked...), append([]string(nil), f.reports...)
+}
+
+// failedOwners returns the failed upstream's address of every report.
+func (f *fakeFailover) failedOwners() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.owners...)
 }
 
 // failoverClient is the client end of a relay under test.

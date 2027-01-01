@@ -379,3 +379,39 @@ func TestSelector_PickFor_RegistryWithoutHostingLookup(t *testing.T) {
 		}
 	}
 }
+
+// HostOf finds the host as PickFor does, but chooses no other indexer: a
+// database the registry does not host has none, and that is no error.
+func TestSelector_HostOf(t *testing.T) {
+	ns := buildNS(t,
+		map[uint64]network.IndexerInfo{
+			1: {IndexerId: 1, IndexerUrl: "a.example.com", ClickhouseProxyPort: 9000},
+			2: {IndexerId: 2, IndexerUrl: "b.example.com", ClickhouseProxyPort: 9000},
+		},
+		map[network.Database]network.DatabaseInfo{
+			"onA":      {DatabaseId: "onA", IndexerId: 1},
+			"onB":      {DatabaseId: "onB", IndexerId: 2},
+			"onGone":   {DatabaseId: "onGone", IndexerId: 9},
+			"deleting": {DatabaseId: "deleting", IndexerId: 2, PendingDelete: true},
+		},
+		map[network.AccountAddress]network.DatabasePermissions{"0xalice": {"onA": registry.DbAuthOwner}},
+	)
+	host := Choice{IndexerId: 2, Address: registry.ProxyAddress{Url: "b.example.com", HousegatePort: 9000}, IsHost: true}
+	for name, sel := range map[string]*Selector{
+		"with a hosting lookup":    {Topology: ns, Databases: ns, Access: ns, Account: "0xalice"},
+		"without a hosting lookup": {Topology: ns, Databases: getOnly{ns}, Access: ns, Account: "0xalice"},
+	} {
+		for database, want := range map[string]Choice{"onB": host, "": {}, "unknown": {}, "ONB": {}, "deleting": {}} {
+			if got, err := sel.HostOf(context.Background(), database); err != nil || got != want {
+				t.Errorf("%s, %q: %+v, %v; want %+v", name, database, got, err, want)
+			}
+		}
+	}
+	sel := &Selector{Topology: ns, Databases: ns, Access: ns, Account: "0xalice"}
+	if got, err := sel.HostOf(context.Background(), "onGone"); !errors.Is(err, plugin.ErrUpstreamNotResolved) || got != (Choice{}) {
+		t.Errorf("onGone: %+v, %v; want an error", got, err)
+	}
+	if got, err := (&Selector{}).HostOf(context.Background(), "onB"); err != nil || got != (Choice{}) {
+		t.Errorf("without a registry: %+v, %v", got, err)
+	}
+}

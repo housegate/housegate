@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/housegate/housegate/pkg/chproto"
 	pb "github.com/housegate/rewriter-proto/gen/pb"
 )
 
@@ -134,7 +135,7 @@ type RejectedError struct {
 }
 
 func (e *RejectedError) Error() string {
-	return "rewriter rejected SQL (code=" + e.Code.String() + "): " + e.Message
+	return chproto.RewriterRefusalPrefix + e.Code.String() + "): " + e.Message
 }
 
 func (e *RejectedError) Unwrap() error {

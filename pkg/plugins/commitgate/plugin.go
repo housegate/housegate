@@ -123,7 +123,7 @@ func (p *Plugin) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error {
 				qctx.AbortWithSuccess = true
 				return nil
 			}
-			return fmt.Errorf("commitgate (%s): %w", qctx.StatementType, err)
+			return fmt.Errorf(chproto.CommitGateRefusalPrefix+"%s): %w", qctx.StatementType, err)
 		}
 		if _, authorizes := o.(DatabaseAuthorizer); authorizes && qctx.Authorization != nil {
 			qctx.Authorization.AcceptedSQL = qctx.RewrittenSQL
