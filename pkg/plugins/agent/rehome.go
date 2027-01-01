@@ -172,8 +172,6 @@ func (h *Rehomer) move(ctx context.Context, qctx *plugin.QueryContext, db string
 			"USE %s: cannot move the session to indexer %d (%s), which hosts the database: %v; the session is unchanged; reconnect with --database %s",
 			db, host.IndexerId, host.Addr(), err, db))
 	}
-	// The relay opens its completion probes in this database.
-	sess.State().SetDatabase(db)
 	_, logger := log.FromContext(ctx)
 	logger.Infow("agent: session moved to the indexer hosting its database",
 		"database", db, "indexer_id", host.IndexerId, "from", from, "upstream", host.Addr())

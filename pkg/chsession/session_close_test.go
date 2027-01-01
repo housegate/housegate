@@ -77,3 +77,30 @@ func TestSession_RebindUpstreamAfterCloseIsRefused(t *testing.T) {
 		t.Fatalf("RebindUpstream on a closed session: err = %v, want ErrRebindDenied", err)
 	}
 }
+
+// A switch does not report a move to a session that is closed, or that closes
+// while the switch is under way. Either way the new connection is closed.
+func TestSession_SwitchUpstreamAfterCloseIsRefused(t *testing.T) {
+	const rev = chproto.RevisionMinAddendum
+	for name, before := range map[string]bool{"closed before": true, "closed by the time of the confirmation": false} {
+		t.Run(name, func(t *testing.T) {
+			sess, _ := boundSession(t)
+			sess.State().ClientRevision = rev
+			serverConn, clientConn := net.Pipe()
+			hellos := make(chan *chproto.ClientHello, 1)
+			switchServer(t, serverConn, rev, hellos)
+			if before {
+				_ = sess.Close()
+			}
+			err := sess.(ConfirmedSwitcher).SwitchUpstreamConfirmed(context.Background(), chproto.NewCodec(clientConn, chproto.DirToUpstream), &chproto.ClientHello{ProtocolVersion: rev},
+				func(context.Context, *chproto.Codec) error { return sess.Close() })
+			if !errors.Is(err, ErrRebindDenied) {
+				t.Errorf("err = %v, want ErrRebindDenied", err)
+			}
+			assertConnClosed(t, clientConn)
+			if hello := <-hellos; before && hello != nil {
+				t.Errorf("the new server got %+v for a session that was closed already", hello)
+			}
+		})
+	}
+}

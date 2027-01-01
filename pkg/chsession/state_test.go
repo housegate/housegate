@@ -531,6 +531,7 @@ func TestSession_SwitchUpstreamReplaysHelloVerbatim(t *testing.T) {
 	sess, _ := boundSession(t)
 	sess.State().ClientRevision = rev
 	sess.State().SetForwarding(false)
+	sess.State().SetDatabase("before")
 	serverConn, clientConn := net.Pipe()
 	hellos := make(chan *chproto.ClientHello, 1)
 	switchServer(t, serverConn, rev, hellos)
@@ -553,6 +554,11 @@ func TestSession_SwitchUpstreamReplaysHelloVerbatim(t *testing.T) {
 	snap := sess.State().Snapshot()
 	if snap.IsForwarding || snap.IsPeerTrusted || snap.RouteTarget != "" || len(sess.State().PeerServerHelloRaw) != 0 {
 		t.Fatalf("SwitchUpstream must not write peer/forward state: %+v", snap)
+	}
+	// The database of the previous server may not exist on this one: the relay
+	// opens its completion probes in Database.
+	if snap.Database != "devuser1" {
+		t.Errorf("Database = %q after the switch, want the one the new upstream was opened in", snap.Database)
 	}
 }
 

@@ -169,11 +169,12 @@ func (r *Relay) spliceClientPacket(up *chproto.Codec, pkt *chproto.Packet, input
 // candidate, so a reachable host that cannot serve the read never ends the
 // failover. The failover counts as served, and is reported, only at the first
 // answer that is not such a failure. It never fails over once a packet of the
-// answer reached the client.
+// answer reached the client, nor for an up that the session has left (a
+// MoveUpstream plan closes it): the armed query went to the one that replaced it.
 func (r *Relay) failoverRead(ctx context.Context, up *chproto.Codec, pkt *chproto.Packet, readErr error) (bool, *chproto.Packet, error) {
 	r.failoverMu.Lock()
 	fq := r.failoverQuery
-	if fq == nil {
+	if fq == nil || up != r.sess.Upstream() {
 		r.failoverMu.Unlock()
 		return false, pkt, readErr
 	}

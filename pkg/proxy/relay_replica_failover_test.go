@@ -38,6 +38,9 @@ type fakeUpstream struct {
 	t    *testing.T
 	ln   net.Listener
 	addr string
+	// closing, if not nil, holds back the relay's Close of its connection to
+	// this server until it is closed (startRehomeRelay).
+	closing chan struct{}
 
 	mu      sync.Mutex
 	hellos  []chproto.ClientHello

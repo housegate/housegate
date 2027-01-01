@@ -129,7 +129,11 @@ func startRehomeRelay(t *testing.T, home *fakeUpstream, host string, f UpstreamF
 	clientEnd, relayEnd := tcpConnPair(t)
 	t.Cleanup(func() { _ = clientEnd.Close() })
 	r := withRefusalHooks(NewRelay(chsession.New(1, relayEnd), hooks, nil, func(ctx context.Context, _ chsession.Session) (*chproto.Codec, error) {
-		return dial(ctx, home.addr)
+		up, err := dial(ctx, home.addr)
+		if err != nil || home.closing == nil {
+			return up, err
+		}
+		return chproto.NewCodec(lateClose{up.Conn().(net.Conn), home.closing}, chproto.DirToUpstream), nil
 	}))
 	r.failover = f
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -140,6 +144,17 @@ func startRehomeRelay(t *testing.T, home *fakeUpstream, host string, f UpstreamF
 		t.Fatalf("hello = %q, %v; want the ServerHello of home", name, err)
 	}
 	return c
+}
+
+// lateClose is a connection that closes only once when is closed.
+type lateClose struct {
+	net.Conn
+	when <-chan struct{}
+}
+
+func (c lateClose) Close() error {
+	<-c.when
+	return c.Conn.Close()
 }
 
 // servesAs answers the hello as name and every query with EndOfStream, except
@@ -475,6 +490,37 @@ func TestRehome_ReplicaFailoverFollowsTheMove(t *testing.T) {
 			requireQueries(t, "home", home)
 		})
 	}
+}
+
+// A move closes the connection that the session leaves, and the relay may see
+// that only once the client's next statement is under way at the host. It is no
+// failure of that statement: the statement runs once, and no replica gets it.
+func TestRehome_TheEndOfTheOldConnectionFailsNoLaterRead(t *testing.T) {
+	home := startFakeUpstream(t, servesAs("home", nil))
+	home.closing = make(chan struct{})
+	host := startFakeUpstream(t, func(c *fakeConn) {
+		if !c.hello("host") {
+			return
+		}
+		if _, ok := c.query(); !ok || !c.data() {
+			return
+		}
+		c.endOfStream()
+		if _, ok := c.query(); !ok || !c.data() {
+			return
+		}
+		close(home.closing)
+		c.endOfStream()
+		c.drain()
+	})
+	replica := startFakeUpstream(t, replicaServes)
+	f := &fakeFailover{candidates: []string{replica.addr}}
+	c := startRehomeRelay(t, home, host.addr, f)
+	c.mustComplete("q1", "USE db2")
+	c.mustComplete("q2", "SELECT 1")
+	requireNoFailover(t, f)
+	requireQueries(t, "host", host, "q1 USE db2", "q2 SELECT 1")
+	requireQueries(t, "replica", replica)
 }
 
 // After a failover the session is on a replica of db2. While the owner is

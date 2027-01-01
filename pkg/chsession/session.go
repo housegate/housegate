@@ -76,9 +76,10 @@ type Session interface {
 	// timezone, report the same one (ErrUpstreamTimezoneMismatch). ctx bounds
 	// the handshake: its deadline is applied to the new conn and its
 	// cancellation fails the switch. It writes no peer or forward state and
-	// replays nothing. It owns newUp in every case: on error newUp is closed,
-	// the old upstream stays bound and the session state is untouched.
-	// Call it only from OnQuery, where no query is active.
+	// replays nothing; SessionState.Database becomes that of hello. It owns
+	// newUp in every case: on error newUp is closed, the old upstream stays
+	// bound and the session state is untouched. A closed session does not move
+	// (ErrRebindDenied). Call it only from OnQuery, where no query is active.
 	SwitchUpstream(ctx context.Context, newUp *chproto.Codec, hello *chproto.ClientHello) error
 }
 
@@ -243,6 +244,10 @@ func (s *sessionImpl) SwitchUpstreamConfirmed(ctx context.Context, newUp *chprot
 	if newUp == nil {
 		return fmt.Errorf("%w: switch-upstream: nil upstream", ErrRebindDenied)
 	}
+	if s.closed.Load() {
+		closeNew()
+		return fmt.Errorf("%w: switch-upstream: session closed", ErrRebindDenied)
+	}
 	snap := s.state.Snapshot()
 	if snap.ClientRevision <= 0 {
 		closeNew()
@@ -270,7 +275,13 @@ func (s *sessionImpl) SwitchUpstreamConfirmed(ctx context.Context, newUp *chprot
 		return err
 	}
 	s.state.SetUpstreamHello(hs.upstreamHello)
+	// The relay opens its completion probes in it. The one the session had may
+	// not exist on this server.
+	s.state.SetDatabase(hello.Database)
 	s.swapAndCloseOld(newUp)
+	if s.closed.Load() { // and newUp with it
+		return fmt.Errorf("%w: switch-upstream: session closed", ErrRebindDenied)
+	}
 	return nil
 }
 
