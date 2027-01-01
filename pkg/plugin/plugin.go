@@ -30,7 +30,8 @@ type QueryPlugin interface {
 //
 // OnQuerySuccess is intentionally narrower than OnQueryComplete: Relay invokes
 // it only after decoding a framed upstream EndOfStream packet for a query that
-// was not canceled by the client. ClickHouse also uses EndOfStream for client
+// was not canceled by the client, or after a QueryContext.MoveUpstream plan
+// decoded that packet itself. ClickHouse also uses EndOfStream for client
 // cancellation, so cancellation must remain a distinct terminal outcome.
 // Rejections, forwarding failures, synthetic success, and Exception cleanup
 // never enter this chain. Dispatch is best-effort only across process crash or

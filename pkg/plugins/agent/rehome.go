@@ -5,10 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
-
-	"github.com/ClickHouse/ch-go/proto"
 
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/chsession"
@@ -17,7 +16,7 @@ import (
 	"github.com/housegate/housegate/pkg/sqlsurface"
 )
 
-// defaultRehomeTimeout bounds one move when Rehomer.Timeout is zero.
+// defaultRehomeTimeout is Rehomer.Timeout when it is zero.
 const defaultRehomeTimeout = 10 * time.Second
 
 // rehomeRefusalLogEvery throttles the log line of a USE that could not move
@@ -26,16 +25,18 @@ const rehomeRefusalLogEvery = time.Minute
 
 // Rehomer moves a session of an agent that discovers its upstream to the
 // indexer hosting the database that a standalone USE names, over a connection
-// the agent opens and signs itself. Left to the indexer the session is on,
-// such a USE would be relayed to the host with a __peer__ login, which a server
-// whose registry trusts no indexer signer refuses.
+// the agent opens itself. Left to the indexer the session is on, such a USE
+// would be relayed to the host with a __peer__ login, which a server whose
+// registry trusts no indexer signer refuses.
 //
-// The host answers the USE before the session moves: the agent first sends its
-// own copy on the new connection, and only when the host accepts that copy does
-// the session switch and the client's USE follow it. Every failure ends that
+// OnQuery only decides. A USE that has to move the session gets a MoveUpstream
+// plan (plugin.QueryContext), which the relay runs in place of forwarding it,
+// once the plugins after this one have signed it: the plan opens the connection
+// and sends the client's own USE there, and the session switches to it only when
+// the host accepts that USE. So the USE runs once, and every failure ends that
 // one USE and leaves the session on its indexer, in its database.
 //
-// The database is the only thing a move can restore, so a session that holds
+// The database is the only thing a move can restore, so a session that may hold
 // other state on its server (serverState) does not move: its USE is refused and
 // the client is told to open a new connection with the database instead.
 //
@@ -48,10 +49,8 @@ type Rehomer struct {
 	// so that the host's certificate is checked like a first upstream's. The
 	// connection reports the address it was dialed with (UpstreamAddress).
 	Dial func(ctx context.Context, addr string) (*chproto.Codec, error)
-	// Signer signs the agent's copy of the USE like every query of the client.
-	Signer *Plugin
-	// Timeout bounds one move: the lookup, the dial, the handshake and the
-	// host's answer. Zero means defaultRehomeTimeout.
+	// Timeout bounds the lookup of the host, and then the move: the dial, the
+	// handshake and the host's answer. Zero means defaultRehomeTimeout.
 	Timeout time.Duration
 
 	mu       sync.Mutex
@@ -60,164 +59,162 @@ type Rehomer struct {
 
 // rehomeState is what the Rehomer knows about one session.
 type rehomeState struct {
-	// last is the statement OnQuery let through last. What it changes counts
-	// once it has succeeded.
-	last rehomeStatement
-	// holds names the first state a statement left on the server. It stays for
-	// the life of the session: whether a transaction ended or a temporary
-	// table was dropped is not followed.
+	// holds names the first state that a statement left on the server, or may
+	// have left. It stays for the life of the session: whether a transaction
+	// ended or a temporary table was dropped is not followed.
 	holds string
-	// unsettled is the database the session moved into while no USE of the
-	// client has succeeded since. The host accepted the agent's copy, so its
-	// session is in that database; the client, whose own USE failed or was
-	// canceled, may believe it is still in the previous one.
-	unsettled string
+	// last is the statement under way, the one OnQuery let through last.
+	last rehomeStatement
 }
 
 // rehomeStatement is a statement under way: the database it selects, for a USE
-// the agent can follow, or else the state it leaves on the server (serverState).
+// the agent can follow, or the state it leaves on the server (serverState), if
+// that is what holds names.
 type rehomeStatement struct{ queryID, use, leaves string }
 
 // OnQuery follows a standalone USE to the indexer hosting its database and
-// notes what every other statement would leave on the server.
+// notes what every other statement leaves on the server.
 func (h *Rehomer) OnQuery(ctx context.Context, qctx *plugin.QueryContext) error {
 	if qctx == nil || qctx.Query == nil || qctx.Session == nil {
 		return nil
 	}
 	id := qctx.Session.ID()
 	h.mu.Lock()
-	known := *h.state(id)
+	st := h.state(id)
+	st.last = rehomeStatement{} // it has ended
+	holds := st.holds
 	h.mu.Unlock()
 
 	stmt := rehomeStatement{queryID: qctx.Query.ID}
 	// A USE that cannot be read exactly is not followed: it is forwarded, and
-	// its success counts as state like that of any other statement.
+	// counts as state like that of any other statement.
 	if db, isUse, err := sqlsurface.ParseUseDatabaseStrict(qctx.Query.Body); err == nil && isUse {
-		moved, err := h.follow(ctx, qctx, db, known)
-		if err != nil {
+		if err := h.follow(ctx, qctx, db, holds); err != nil {
 			return err
 		}
-		if moved || known.unsettled != "" {
-			qctx.Query.Settings = withoutDatabase(qctx.Query.Settings)
-		}
 		stmt.use = db
-	} else if known.unsettled != "" {
-		return &chproto.ClientError{Code: chproto.CodeQueryIsProhibited, Message: fmt.Sprintf(
-			"the session moved to the indexer hosting %[1]s, but its USE %[1]s did not complete there; send a USE again, or reconnect with --database %[1]s",
-			known.unsettled)}
-	} else {
+	} else if holds == "" {
 		stmt.leaves = serverState(qctx.Query.Body)
 	}
 
 	h.mu.Lock()
-	h.state(id).last = stmt
-	h.mu.Unlock()
+	defer h.mu.Unlock()
+	st = h.state(id)
+	st.last = stmt
+	if stmt.leaves != "" {
+		// From now on, and not from its success on: a canceled statement may
+		// have taken effect. OnException and OnQueryAbort take it back.
+		st.holds = stmt.leaves
+	}
 	return nil
 }
 
-// follow moves the session to the indexer hosting db, unless it is there
-// already or the registry does not host db: the client's USE then goes to the
-// server the session is on, which answers it. known is what OnQuery found
-// recorded about the session. An error is the refusal the client gets; the
-// session is then where it was.
-func (h *Rehomer) follow(ctx context.Context, qctx *plugin.QueryContext, db string, known rehomeState) (moved bool, err error) {
+// follow has the relay move the session to the indexer hosting db (move),
+// unless the session is there already or the registry does not host db: the
+// server the session is on then answers the USE as it came. holds is the state
+// that keeps the session where it is, if any. An error is the refusal that the
+// client gets.
+func (h *Rehomer) follow(ctx context.Context, qctx *plugin.QueryContext, db, holds string) error {
 	sess := qctx.Session
-	_, logger := log.FromContext(ctx)
-	// A session that cannot move to the host of the database it is in already
-	// (a replica serves it while the owner is down, say) has lost nothing: the
-	// server it is on answers.
-	inDatabase := known.unsettled == "" && sess.State().LogicalDatabaseName() == db
-	refuse := func(code int32, message string) (bool, error) {
-		logger.InfoEvery(fmt.Sprintf("agent-rehome-refused-%d", code), rehomeRefusalLogEvery,
-			"agent: a USE could not move its session to the indexer hosting the database",
-			"database", db, "left_to_current_upstream", inDatabase, "reason", message)
-		if inDatabase {
-			return false, nil
-		}
-		return false, &chproto.ClientError{Code: code, Message: message}
-	}
+	// A session that is in db already has nothing to lose when it cannot move
+	// to the host (a replica serves it while the owner is down, say): the USE
+	// is left to the server it is on. Not so with state, which is lost if that
+	// server relays the session to the host.
+	stays := holds == "" && sess.State().LogicalDatabaseName() == db
 
-	timeout := h.Timeout
-	if timeout <= 0 {
-		timeout = defaultRehomeTimeout
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	lookup, cancel := h.bounded(ctx)
 	defer cancel()
-
-	host, err := h.Selector.HostOf(ctx, db)
+	host, err := h.Selector.HostOf(lookup, db)
 	if err != nil {
-		return refuse(chproto.CodeNetworkError, fmt.Sprintf("USE %s: %v; the session is unchanged", db, err))
+		return h.cannotMove(ctx, db, stays, chproto.CodeNetworkError, fmt.Sprintf("USE %s: %v; the session is unchanged", db, err))
 	}
-	from := upstreamAddress(sess.Upstream())
-	if !host.IsHost || host.Addr() == from {
-		return false, nil
+	if !host.IsHost || host.Addr() == upstreamAddress(sess.Upstream()) {
+		return nil
 	}
-	if known.holds != "" {
-		return refuse(chproto.CodeQueryIsProhibited, fmt.Sprintf(
+	if holds != "" {
+		return h.cannotMove(ctx, db, stays, chproto.CodeQueryIsProhibited, fmt.Sprintf(
 			"USE %s: indexer %d hosts the database, and the session cannot move there without losing state on its current server (%s); reconnect with --database %s",
-			db, host.IndexerId, known.holds, db))
+			db, host.IndexerId, holds, db))
 	}
+	qctx.Query.Settings = withoutDatabase(qctx.Query.Settings)
+	qctx.MoveUpstream = func(ctx context.Context) (bool, error) {
+		return h.move(ctx, qctx, db, host, stays)
+	}
+	return nil
+}
 
-	err = h.move(ctx, qctx, db, host.Addr())
-	var refused *hostRefusal
+// cannotMove reports a USE of db whose session stays where it is. It returns
+// the refusal for the client, or nil when the server the session is on answers
+// the USE (stays).
+func (h *Rehomer) cannotMove(ctx context.Context, db string, stays bool, code int32, message string) error {
+	_, logger := log.FromContext(ctx)
+	logger.InfoEvery(fmt.Sprintf("agent-rehome-refused-%d", code), rehomeRefusalLogEvery,
+		"agent: a USE could not move its session to the indexer hosting the database",
+		"database", db, "left_to_current_upstream", stays, "reason", message)
+	if stays {
+		return nil
+	}
+	return &chproto.ClientError{Code: code, Message: message}
+}
+
+// move is the MoveUpstream plan of a USE of db: it runs the USE on host, and
+// moves the session there if host accepts it. stays is as in cannotMove.
+func (h *Rehomer) move(ctx context.Context, qctx *plugin.QueryContext, db string, host Choice, stays bool) (moved bool, err error) {
+	sess := qctx.Session
+	from := upstreamAddress(sess.Upstream())
+	err = h.switchTo(ctx, sess, db, host.Addr(), qctx.Query)
+	var refusal *chproto.ClientError
 	switch {
-	case errors.As(err, &refused):
-		return false, &chproto.ClientError{Code: int32(refused.exc.Code), Message: refused.exc.Message}
+	case errors.As(err, &refusal): // the host's own
+		return false, refusal
 	case err != nil:
-		return refuse(chproto.CodeNetworkError, fmt.Sprintf(
+		return false, h.cannotMove(ctx, db, stays, chproto.CodeNetworkError, fmt.Sprintf(
 			"USE %s: cannot move the session to indexer %d (%s), which hosts the database: %v; the session is unchanged; reconnect with --database %s",
 			db, host.IndexerId, host.Addr(), err, db))
 	}
 	// The relay opens its completion probes in this database.
 	sess.State().SetDatabase(db)
-	h.mu.Lock()
-	h.state(sess.ID()).unsettled = db
-	h.mu.Unlock()
+	_, logger := log.FromContext(ctx)
 	logger.Infow("agent: session moved to the indexer hosting its database",
 		"database", db, "indexer_id", host.IndexerId, "from", from, "upstream", host.Addr())
 	return true, nil
 }
 
-// move connects to the housegate at addr, opens the session there in db and
-// switches to it once it has accepted the agent's copy of the client's USE. A
-// *hostRefusal is its refusal of that copy.
-func (h *Rehomer) move(ctx context.Context, qctx *plugin.QueryContext, db, addr string) error {
-	sess := qctx.Session
+// switchTo opens the session in db on the housegate at addr and switches to it
+// once that housegate has completed use. A *chproto.ClientError is its refusal
+// of use.
+func (h *Rehomer) switchTo(ctx context.Context, sess chsession.Session, db, addr string, use *chproto.Query) error {
 	hello := sess.State().UpstreamHello() // a clone
 	switcher, ok := sess.(chsession.ConfirmedSwitcher)
 	if hello == nil || !ok {
 		return errors.New("the session has no handshake to repeat")
 	}
 	hello.Database = db
+	ctx, cancel := h.bounded(ctx)
+	defer cancel()
 	up, err := h.Dial(ctx, addr)
 	if err != nil {
 		return err
 	}
-	return switcher.SwitchUpstreamConfirmed(ctx, up, hello, func(ctx context.Context, up *chproto.Codec) error {
-		return h.confirmUse(ctx, sess, qctx.Query, up)
+	return switcher.SwitchUpstreamConfirmed(ctx, up, hello, func(_ context.Context, up *chproto.Codec) error {
+		return complete(up, use)
 	})
 }
 
-// hostRefusal is a host's own refusal of a USE.
-type hostRefusal struct{ exc *chproto.Exception }
-
-func (e *hostRefusal) Error() string {
-	return fmt.Sprintf("refused: code=%d %s", e.exc.Code, e.exc.Message)
+func (h *Rehomer) bounded(ctx context.Context) (context.Context, context.CancelFunc) {
+	timeout := h.Timeout
+	if timeout <= 0 {
+		timeout = defaultRehomeTimeout
+	}
+	return context.WithTimeout(ctx, timeout)
 }
 
-// confirmUse sends the agent's own signed copy of the client's USE over up and
-// reads the answer to its end. nil means the host accepted it.
-func (h *Rehomer) confirmUse(ctx context.Context, sess chsession.Session, clientUse *chproto.Query, up *chproto.Codec) error {
-	use := *clientUse
-	use.ID = fmt.Sprintf("__housegate_rehome_%d_%d", sess.ID(), time.Now().UnixNano())
-	use.Info.InitialQueryID = use.ID
-	use.Compression = proto.CompressionDisabled
-	use.Settings = withoutDatabase(clientUse.Settings)
-	if err := h.Signer.OnQuery(ctx, &plugin.QueryContext{Session: sess, OriginalSQL: use.Body, Query: &use, Values: make(map[string]any)}); err != nil {
-		return err
-	}
+// complete sends use, which has no input and no result, over up and reads the
+// answer to its end. nil means that the server completed it, and a
+// *chproto.ClientError carries the code and the text of the server's Exception.
+func complete(up *chproto.Codec, use *chproto.Query) error {
 	up.SetCompression(use.Compression)
-	if err := up.WriteQuery(&use); err != nil {
+	if err := up.WriteQuery(use); err != nil {
 		return fmt.Errorf("send USE: %w", err)
 	}
 	if err := up.WriteEmptyDataBlock(); err != nil {
@@ -236,13 +233,14 @@ func (h *Rehomer) confirmUse(ctx context.Context, sess chsession.Session, client
 			if !ok {
 				return fmt.Errorf("read the answer to USE: %w: exception decoded as %T", chproto.ErrDecode, pkt.Decoded)
 			}
-			return &hostRefusal{exc: exc}
+			return &chproto.ClientError{Code: int32(exc.Code), Message: exc.Message}
 		}
 	}
 }
 
-// OnQuerySuccess records what the statement changed, now that the server has
-// completed it.
+// OnQuerySuccess makes the database of a USE that took effect the session's. A
+// replica failover looks up the replicas of that database and opens the
+// session in it.
 func (h *Rehomer) OnQuerySuccess(_ context.Context, sess chsession.Session, queryID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -250,13 +248,43 @@ func (h *Rehomer) OnQuerySuccess(_ context.Context, sess chsession.Session, quer
 	if st.last.queryID != queryID {
 		return
 	}
-	if use := st.last.use; use != "" {
-		st.unsettled = ""
-		// A replica failover looks up the replicas of this database and opens
-		// the session in it.
-		sess.State().SetLogicalDatabase(use)
-	} else if st.holds == "" {
-		st.holds = st.last.leaves
+	if st.last.use != "" {
+		sess.State().SetLogicalDatabase(st.last.use)
+	}
+	st.last = rehomeStatement{}
+}
+
+// OnException takes back the state of a statement that failed, unless ClickHouse
+// may have kept it: the table of a CREATE ... AS SELECT whose SELECT failed, or
+// what the other statements of a PARALLEL WITH did. Only a refusal by the server's
+// housegate shows that the statement never reached ClickHouse.
+func (h *Rehomer) OnException(_ context.Context, sess chsession.Session, exc *chproto.Exception) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	st := h.state(sess.ID())
+	refusedByHousegate := int32(exc.Code) == chproto.CodePluginRefusal && !strings.HasPrefix(exc.Message, "DB::Exception")
+	switch leaves := st.last.leaves; {
+	case leaves == "": // and what an earlier statement left stays
+	case refusedByHousegate || (leaves != temporaryTable && leaves != statementChain):
+		st.holds = ""
+	case leaves == temporaryTable:
+		st.holds = temporaryTable + ", which its failed creation may have left"
+	}
+	st.last = rehomeStatement{}
+	return nil
+}
+
+// OnQueryAbort takes back the state of a statement that a plugin of the agent
+// refused.
+func (h *Rehomer) OnQueryAbort(_ context.Context, qctx *plugin.QueryContext) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	st := h.state(qctx.Session.ID())
+	if st.last.queryID != qctx.Query.ID {
+		return
+	}
+	if st.last.leaves != "" {
+		st.holds = ""
 	}
 	st.last = rehomeStatement{}
 }
@@ -282,45 +310,88 @@ func (h *Rehomer) state(id int64) *rehomeState {
 	return st
 }
 
-// serverState names what sql, once it succeeds, leaves in the server's session
-// that cannot be rebuilt on another server, or returns "". ClickHouse 25.8 and
-// 26.8 keep settings and roles (SET), temporary tables and views, a
-// transaction, the user of an EXECUTE AS and the current database. A USE gets
-// here only when ParseUseDatabaseStrict does not take it (USE DATABASE db), so
-// the database it selects is unknown. A statement whose first words cannot be
-// read counts as state: refusing a later move loses nothing.
+// The states (serverState) that a statement can leave although it failed.
+const (
+	temporaryTable = "a temporary table"
+	statementChain = "a PARALLEL WITH statement"
+)
+
+// What leaves nothing in the server's session: statements, by their first word,
+// and what a CREATE, an ATTACH or a REPLACE makes. These are all the words that
+// ClickHouse 25.8 and 26.8 take in these places, except those that serverState
+// names as state.
+var (
+	harmlessStatements = strings.Fields(`ALTER BACKUP CHECK COMMIT COPY DELETE DESC DESCRIBE DETACH
+		DROP EXCHANGE EXISTS EXPLAIN FROM GRANT INSERT KILL MOVE OPTIMIZE RENAME REVOKE ROLLBACK
+		SELECT SHOW SNAPSHOT SYSTEM TRUNCATE UNDROP UPDATE WATCH WITH`)
+	harmlessObjects = strings.Fields(`DATABASE DEFINER DICTIONARY FUNCTION HANDLER INDEX LIVE MASKING
+		MATERIALIZED NAMED POLICY PROFILE QUOTA RESOURCE ROLE ROW SETTINGS SQL TABLE UNIQUE USER VIEW
+		WINDOW WORKLOAD`)
+)
+
+// serverState names what sql can leave in the server's session, where it cannot
+// be rebuilt on another server: a setting, a temporary table, a transaction. It
+// returns "" only for a statement known to leave nothing. One that the agent
+// does not know or cannot read keeps the session too, since refusing a later
+// move loses nothing. A USE gets here only when ParseUseDatabaseStrict does not
+// take it (USE DATABASE db), so the database it selects is unknown.
 func serverState(sql string) string {
 	const unreadable = "a statement the agent cannot read"
-	first, err := sqlsurface.LeadingKeywords(sql, 1)
+	if chain, err := isChain(sql); err != nil {
+		return unreadable
+	} else if chain {
+		return statementChain
+	}
+	words, err := sqlsurface.LeadingKeywords(sql, 1)
+	switch {
+	case err != nil:
+		return unreadable
+	case len(words) == 0 || slices.Contains(harmlessStatements, words[0]): // (SELECT 1) starts with no word
+		return ""
+	case words[0] == "USE":
+		return "a USE the agent cannot follow"
+	case words[0] != "CREATE" && words[0] != "ATTACH" && words[0] != "REPLACE":
+		return words[0]
+	}
+	words, err = sqlsurface.LeadingKeywords(sql, 4)
 	if err != nil {
 		return unreadable
 	}
-	if len(first) == 0 {
+	object := words[1:]
+	if len(object) > 2 && object[0] == "OR" { // OR REPLACE
+		object = object[2:]
+	}
+	switch {
+	case len(object) == 0:
+		return words[0]
+	case object[0] == "TEMPORARY":
+		return temporaryTable
+	case slices.Contains(harmlessObjects, object[0]):
 		return ""
 	}
-	switch first[0] {
-	case "SET":
-		return "SET"
-	case "USE":
-		return "a USE the agent cannot follow"
-	case "BEGIN", "START":
-		return "a transaction"
-	case "EXECUTE":
-		return "EXECUTE AS"
-	case "CREATE", "REPLACE", "ATTACH":
-		words, err := sqlsurface.LeadingKeywords(sql, 4)
-		if err != nil {
-			return unreadable
-		}
-		words = words[1:]
-		if len(words) > 1 && words[0] == "OR" { // OR REPLACE
-			words = words[2:]
-		}
-		if len(words) > 0 && words[0] == "TEMPORARY" {
-			return "a temporary table"
+	return words[0] + " " + object[0]
+}
+
+// isChain reports whether sql is several statements in one, <statement> PARALLEL
+// WITH <statement>. Any statement can be part of it, a SET or a USE too, and has
+// its effect even if another one fails.
+func isChain(sql string) (bool, error) {
+	if !strings.Contains(strings.ToUpper(sql), "PARALLEL") {
+		return false, nil // without reading all of it
+	}
+	surfaces, err := sqlsurface.ScanWith(sql, sqlsurface.Options{AllowStringEscapes: true, DecodeIdentifierEscapes: true})
+	if err != nil {
+		return false, err
+	}
+	isWord := func(t sqlsurface.Token, word string) bool {
+		return t.Kind == sqlsurface.TokenWord && strings.EqualFold(t.Text, word)
+	}
+	for i, token := range surfaces.Tokens {
+		if i > 0 && isWord(surfaces.Tokens[i-1], "PARALLEL") && isWord(token, "WITH") {
+			return true, nil
 		}
 	}
-	return ""
+	return false, nil
 }
 
 // withoutDatabase returns a copy of settings without the database setting.
@@ -346,6 +417,8 @@ func upstreamAddress(up *chproto.Codec) string {
 
 var (
 	_ plugin.QueryPlugin        = (*Rehomer)(nil)
+	_ plugin.ExceptionPlugin    = (*Rehomer)(nil)
+	_ plugin.QueryAbortPlugin   = (*Rehomer)(nil)
 	_ plugin.QuerySuccessPlugin = (*Rehomer)(nil)
 	_ plugin.ClosePlugin        = (*Rehomer)(nil)
 )

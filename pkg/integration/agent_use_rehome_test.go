@@ -9,7 +9,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/ClickHouse/ch-go/proto"
 	clickhouse "github.com/ClickHouse/clickhouse-go/v2"
 
 	housegate "github.com/housegate/housegate"
@@ -125,10 +127,17 @@ func withDeadIndexer(t *testing.T, id uint64) testenv.ProxyOption {
 // connect time ("" selects none), and keeps it for every statement.
 func (n *rehomeNetwork) session(t *testing.T, database string) *sql.Conn {
 	t.Helper()
+	return n.sessionWith(t, database, nil)
+}
+
+// sessionWith is session with settings that the client sends with every query.
+func (n *rehomeNetwork) sessionWith(t *testing.T, database string, settings clickhouse.Settings) *sql.Conn {
+	t.Helper()
 	db := clickhouse.OpenDB(&clickhouse.Options{
 		Addr:     []string{n.agent.Addr},
 		Auth:     clickhouse.Auth{Database: database, Username: chEnv.User, Password: chEnv.Password},
 		Protocol: clickhouse.Native,
+		Settings: settings,
 	})
 	t.Cleanup(func() { _ = db.Close() })
 	conn, err := db.Conn(context.Background())
@@ -146,22 +155,22 @@ func mustSessionExec(t *testing.T, conn *sql.Conn, statement string) {
 	}
 }
 
-// requireRefusedUse wants the USE of database to fail with an exception of
-// code whose message contains every text.
-func requireRefusedUse(t *testing.T, conn *sql.Conn, database string, code int32, contains ...string) {
+// requireRefused wants statement to fail with an exception of code whose message
+// contains every text.
+func requireRefused(t *testing.T, conn *sql.Conn, statement string, code int32, contains ...string) {
 	t.Helper()
-	_, err := conn.ExecContext(context.Background(), "USE "+database)
+	_, err := conn.ExecContext(context.Background(), statement)
 	var exc *clickhouse.Exception
 	if !errors.As(err, &exc) {
-		t.Fatalf("USE %s: %v, want an exception", database, err)
+		t.Fatalf("%s: %v, want an exception", statement, err)
 	}
-	t.Logf("USE %s: %v", database, exc)
+	t.Logf("%s: %v", statement, exc)
 	if exc.Code != code {
-		t.Errorf("USE %s: code %d, want %d", database, exc.Code, code)
+		t.Errorf("%s: code %d, want %d", statement, exc.Code, code)
 	}
 	for _, text := range contains {
 		if !strings.Contains(exc.Message, text) {
-			t.Errorf("USE %s: %q does not contain %q", database, exc.Message, text)
+			t.Errorf("%s: %q does not contain %q", statement, exc.Message, text)
 		}
 	}
 }
@@ -275,10 +284,10 @@ func TestAgent_AUseThatCannotMoveLeavesTheSession(t *testing.T) {
 		}
 	}
 
-	// The refusal is server B's own: 403 is the code of a plugin's plain error.
-	requireRefusedUse(t, conn, n.dbB, 403, "lacks read on database", n.dbB)
+	// The refusal is server B's own.
+	requireRefused(t, conn, "USE "+n.dbB, chproto.CodePluginRefusal, "lacks read on database", n.dbB)
 	requireStayed(t)
-	requireRefusedUse(t, conn, n.dbDown, chproto.CodeNetworkError,
+	requireRefused(t, conn, "USE "+n.dbDown, chproto.CodeNetworkError,
 		"cannot move the session to indexer 3", "connection refused", "reconnect with --database "+n.dbDown)
 	requireStayed(t)
 	mustSessionExec(t, conn, "INSERT INTO marker VALUES (10)")
@@ -288,25 +297,113 @@ func TestAgent_AUseThatCannotMoveLeavesTheSession(t *testing.T) {
 	}
 }
 
+// TestAgent_AMoveIsBilledAsOneStatement: a server bills every signed statement
+// that it takes, so the host may get the USE only once.
+func TestAgent_AMoveIsBilledAsOneStatement(t *testing.T) {
+	usage := &recordingUsageClient{allowAll: true}
+	n := startRehomeNetwork(t, "rehome_billing", registry.DbAuthOwner, withUsageClient(usage))
+	conn := n.session(t, n.dbA)
+	requireMarker(t, conn, "before the USE", 1)
+	checksBefore, reportsBefore := usage.snapshot()
+	mustSessionExec(t, conn, "USE "+n.dbB)
+	checks, reports := usage.snapshot()
+	if len(checks)-len(checksBefore) != 1 || len(reports)-len(reportsBefore) != 1 {
+		t.Fatalf("the USE cost %d balance checks and %d reports, want one each", len(checks)-len(checksBefore), len(reports)-len(reportsBefore))
+	}
+	requireMarker(t, conn, "after USE "+n.dbB, 2)
+}
+
+// TestAgent_ACanceledUseIsAnswered: a Cancel that reaches the agent while the
+// session moves finds the USE answered. ClickHouse ignores a Cancel between two
+// queries, so the session goes on in the new database, as the client was told.
+func TestAgent_ACanceledUseIsAnswered(t *testing.T) {
+	n := startRehomeNetwork(t, "rehome_cancel", registry.DbAuthOwner)
+	raw, err := net.DialTimeout("tcp", n.agent.Addr, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	_ = raw.SetDeadline(time.Now().Add(30 * time.Second))
+	codec := chproto.NewCodec(raw, chproto.DirToUpstream)
+	const revision = 54453 // before the addendum and chunked packets
+	if err := codec.WriteClientHello(&chproto.ClientHello{Name: "canceling client", Major: 25, Minor: 8, ProtocolVersion: revision, Database: n.dbA, User: chEnv.User, Password: chEnv.Password}); err != nil {
+		t.Fatal(err)
+	}
+	codec.SetServerHelloRevisionHint(revision)
+	if pkt, err := codec.ReadPacket(uint64(chproto.ServerHelloCode), uint64(chproto.ServerExceptionCode)); err != nil || pkt.Type != uint64(chproto.ServerHelloCode) {
+		t.Fatalf("server hello: %+v, %v", pkt, err)
+	}
+	codec.SetRevision(revision)
+	for i, statement := range []string{"USE " + n.dbB, "SELECT throwIf(v != 2, 'not the database of the USE') FROM marker WHERE v < 10"} {
+		if err := codec.WriteQuery(&chproto.Query{ID: fmt.Sprintf("rehome-cancel-%d", i), Body: statement, Stage: proto.StageComplete, Info: proto.ClientInfo{
+			ProtocolVersion: revision, Major: 25, Minor: 8, Interface: proto.InterfaceTCP, Query: proto.ClientQueryInitial, InitialAddress: "127.0.0.1:0",
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := codec.WriteEmptyDataBlock(); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if err := codec.WriteRawPacket([]byte{byte(chproto.ClientCancelCode)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for done := false; !done; {
+			pkt, err := codec.ReadPacket(uint64(chproto.ServerExceptionCode))
+			if err != nil || pkt.Type == uint64(chproto.ServerExceptionCode) {
+				t.Fatalf("%s: answer %+v, %v", statement, pkt, err)
+			}
+			done = pkt.Type == uint64(chproto.ServerEndOfStreamCode)
+		}
+	}
+}
+
+// TestAgent_AStatementThatTheServerRefusedKeepsNothing: servers with auth on
+// refuse a SET and a temporary table, as statements they do not know. Neither
+// exists then, so neither keeps the session from moving.
+func TestAgent_AStatementThatTheServerRefusedKeepsNothing(t *testing.T) {
+	n := startRehomeNetwork(t, "rehome_refused", registry.DbAuthOwner)
+	for _, statement := range []string{"SET max_threads = 3", "CREATE TEMPORARY TABLE mine AS SELECT toUInt64(7) AS v"} {
+		conn := n.session(t, n.dbA)
+		requireRefused(t, conn, statement, chproto.CodePluginRefusal)
+		mustSessionExec(t, conn, "USE "+n.dbB)
+		requireMarker(t, conn, "after USE "+n.dbB, 2)
+	}
+}
+
 // TestAgent_ServerStateKeepsTheSession: a session with state that only its
 // server holds refuses to leave it, keeps the state, and says how to go on. The
-// servers have auth off here: with auth on they refuse a SET and whatever else
-// the rewriter does not classify, so a session there has no such state.
+// servers have auth off here, and take statements that they do not know.
 func TestAgent_ServerStateKeepsTheSession(t *testing.T) {
 	n := startRehomeNetwork(t, "rehome_state", registry.DbAuthOwner,
 		testenv.WithConfigMutator(func(cfg *config.Config) { cfg.Auth.Enabled = false }))
+	noTraces := clickhouse.Settings{"calculate_text_stack_trace": 0}
 	for _, tc := range []struct {
-		name, statement, state string
-		read                   string
-		want                   uint64
+		name, statement string
+		fails           int32 // the code of its exception
+		state           string
+		read            string
+		want            uint64
 	}{
-		{"a setting", "SET max_threads = 3", "(SET)", "SELECT toUInt64(getSetting('max_threads'))", 3},
-		{"a temporary table", "CREATE TEMPORARY TABLE mine AS SELECT toUInt64(7) AS v", "(a temporary table)", "SELECT v FROM mine", 7},
+		{"a setting", "SET max_threads = 3", 0, "(SET)", "SELECT toUInt64(getSetting('max_threads'))", 3},
+		{"a setting next to another statement", "OPTIMIZE TABLE marker PARALLEL WITH SET max_threads = 4", 0,
+			"(a PARALLEL WITH statement)", "SELECT toUInt64(getSetting('max_threads'))", 4},
+		{"a temporary table", "CREATE TEMPORARY TABLE mine AS SELECT toUInt64(7) AS v", 0, "(a temporary table)", "SELECT v FROM mine", 7},
+		{"a temporary table whose creation failed", "CREATE TEMPORARY TABLE mine AS SELECT throwIf(number = 3) AS v FROM numbers(5)", 395,
+			"(a temporary table, which its failed creation may have left)", "EXISTS TEMPORARY TABLE mine", 1},
+		// The code of a housegate refusal, from ClickHouse, and without a stack
+		// trace: the table exists.
+		{"a temporary table whose creation failed with code 403", "CREATE TEMPORARY TABLE mine (v UInt64) AS SELECT a.number FROM numbers(3) AS a LEFT JOIN numbers(3) AS b ON a.number", 403,
+			"(a temporary table, which its failed creation may have left)", "EXISTS TEMPORARY TABLE mine", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			conn := n.session(t, n.dbA)
-			mustSessionExec(t, conn, tc.statement)
-			requireRefusedUse(t, conn, n.dbB, chproto.CodeQueryIsProhibited, tc.state, "reconnect with --database "+n.dbB)
+			conn := n.sessionWith(t, n.dbA, noTraces)
+			if tc.fails != 0 {
+				requireRefused(t, conn, tc.statement, tc.fails)
+			} else {
+				mustSessionExec(t, conn, tc.statement)
+			}
+			requireRefused(t, conn, "USE "+n.dbB, chproto.CodeQueryIsProhibited, tc.state, "reconnect with --database "+n.dbB)
 			requireMarker(t, conn, "after the refused USE", 1)
 			var got uint64
 			if err := conn.QueryRowContext(context.Background(), tc.read).Scan(&got); err != nil || got != tc.want {

@@ -171,8 +171,8 @@ type QueryContext struct {
 	// packets with the upstream codec, hashes them through the strict
 	// input-complete hook, and only then writes Query + packets + terminator
 	// upstream. Mutually exclusive with DeferredInsert,
-	// SuppressUpstreamExecution, AgentPrepare, QueryOnly and AbortWithSuccess;
-	// Relay rejects a query that sets more than one of them.
+	// SuppressUpstreamExecution, AgentPrepare, QueryOnly, MoveUpstream and
+	// AbortWithSuccess; Relay rejects a query that sets more than one of them.
 	SynthesizedInsert *SynthesizedInsertPlan
 
 	// UpstreamQueryUnsent is Relay's proof that this query's Query packet
@@ -201,6 +201,25 @@ type QueryContext struct {
 	// the latter produces a signed Query for a host, while this plan owns the
 	// host-side intake acknowledgement.
 	QueryOnly *QueryOnlyPlan
+
+	// MoveUpstream, when set by a QueryPlugin during OnQuery, runs this query on
+	// another server and moves the session there if that server accepts it.
+	// Relay calls it instead of forwarding the query, once every QueryPlugin has
+	// let the query through: the plan sends the query as they left it (signed,
+	// on an agent), and sends it once.
+	//
+	//   - true: the query ran to its EndOfStream and the session is on the new
+	//     server. Relay fires OnQuerySuccess and OnQueryComplete and answers
+	//     the client EndOfStream.
+	//   - false without an error: nothing happened. Relay forwards the query to
+	//     the session's upstream as usual.
+	//   - an error: the query failed and the session is where it was. Relay
+	//     treats it like a rejection by the OnQuery chain.
+	//
+	// It fits a statement without input and without a result, such as a USE:
+	// Relay drops the client's terminating empty Data block and runs no input
+	// hook. It is mutually exclusive with every other plan of this struct.
+	MoveUpstream func(ctx context.Context) (moved bool, err error)
 
 	Values map[string]any
 

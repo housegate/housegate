@@ -9,6 +9,12 @@ import (
 // clients already treat it as retryable.
 const CodeTooManyParts int32 = 252
 
+// CodePluginRefusal is the code of a plugin's plain error, one without a
+// ClientError: the query was refused before it ran. ClickHouse itself uses 403
+// for INVALID_JOIN_ON_EXPRESSION, with a message that starts with DB::Exception
+// like all of its own.
+const CodePluginRefusal int32 = 403
+
 // ClickHouse error codes a plugin may give a ClientError. None of them is the
 // 252 back-pressure or the 403 generic plugin rejection, and neither ClickHouse
 // client treats them specially.

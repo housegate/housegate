@@ -167,8 +167,16 @@ agent can bring a session to the other host.
 - `TestAgent_AUseThatCannotMoveLeavesTheSession` — the host refuses the
   account, or cannot be reached: the `USE` fails with the reason and the
   session goes on, on the same ClickHouse connection.
-- `TestAgent_ServerStateKeepsTheSession` — a `SET` and a temporary table
-  keep the session on its server.
+- `TestAgent_AMoveIsBilledAsOneStatement` — the host takes the `USE` once:
+  one balance check, one usage report.
+- `TestAgent_ACanceledUseIsAnswered` — a client that cancels the `USE` while
+  the session moves gets it answered, and goes on in the new database.
+- `TestAgent_AStatementThatTheServerRefusedKeepsNothing` — a `SET` or a
+  temporary table that the server's housegate refused does not keep the
+  session from moving.
+- `TestAgent_ServerStateKeepsTheSession` — a `SET`, also one inside a
+  `PARALLEL WITH`, and a temporary table, also one whose creation failed, keep
+  the session on its server.
 - `TestAgent_UseWithTheOfficialClient` — the same through
   `clickhouse-client`, which names its current database in a setting of
   every query since 26.8.

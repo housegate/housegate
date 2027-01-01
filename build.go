@@ -1351,10 +1351,9 @@ func buildAgentWithMaterializerBuilder(
 		regs = append(regs, plugin.Registration{Name: "rehome", Plugin: &agent.Rehomer{
 			Selector: discovery.selector,
 			Dial:     discovery.dial,
-			Signer:   agentPlug,
 			// A dial may take all of dial_timeout: leave time for what follows.
 			Timeout: max(10*time.Second, cfg.DialTimeout.Duration+5*time.Second),
-		}, Events: []plugin.Event{plugin.EventQuery, plugin.EventQuerySuccess, plugin.EventClose}})
+		}, Events: []plugin.Event{plugin.EventQuery, plugin.EventException, plugin.EventQueryAbort, plugin.EventQuerySuccess, plugin.EventClose}})
 	}
 
 	contributed, err := contributeAgent(modules, agentChainEnv(opts, rf, signer, upstreamTLS, materializerDegraded), regs, func(release func()) { moduleTeardowns = append(moduleTeardowns, release) })

@@ -19,6 +19,7 @@ import (
 	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/plugin"
+	"github.com/housegate/housegate/pkg/registry"
 )
 
 // The Rehomer tests put a session on indexer 1 (rehomeHome) and run USE
@@ -128,6 +129,18 @@ func (f *fakeHost) seen() ([]chproto.ClientHello, []chproto.Query) {
 	return append([]chproto.ClientHello(nil), f.hellos...), append([]chproto.Query(nil), f.queries...)
 }
 
+// hangingHosting is a registry whose hosting lookup does not answer.
+type hangingHosting struct{ registry.Registry }
+
+func (hangingHosting) DatabaseHosting(ctx context.Context, _ string) (registry.ProxyAddress, uint64, bool, error) {
+	select {
+	case <-ctx.Done():
+		return registry.ProxyAddress{}, 0, false, ctx.Err()
+	case <-time.After(3 * time.Second):
+		return registry.ProxyAddress{}, 0, false, errors.New("nobody gave up on the lookup")
+	}
+}
+
 // addressedConn reports the address it was dialed with, as the connections of
 // the agent's dialer do.
 type addressedConn struct {
@@ -181,7 +194,6 @@ func newRehomeTest(t *testing.T, host *fakeHost) *rehomeTest {
 	r.rehomer = &Rehomer{
 		Selector: &Selector{Topology: reg, Databases: reg, Access: reg},
 		Dial:     r.dial,
-		Signer:   &Plugin{Signer: r.signer},
 		Timeout:  5 * time.Second,
 	}
 	r.sess, r.home = r.newSession(1)
@@ -220,9 +232,8 @@ func (r *rehomeTest) newSession(id int64) (chsession.Session, net.Conn) {
 	return sess, home
 }
 
-// send runs sql through OnQuery like the relay does for a new client query.
-func (r *rehomeTest) send(sql string, settings ...chproto.Setting) (*plugin.QueryContext, error) {
-	r.t.Helper()
+// query is the context of a new query of the session's client.
+func (r *rehomeTest) query(sql string, settings ...chproto.Setting) *plugin.QueryContext {
 	r.queries++
 	qctx := newTestQueryContext(r.sess, sql)
 	qctx.Query.ID = fmt.Sprintf("q%d", r.queries)
@@ -230,7 +241,29 @@ func (r *rehomeTest) send(sql string, settings ...chproto.Setting) (*plugin.Quer
 	qctx.Query.Stage = proto.StageComplete
 	qctx.Query.Compression = proto.CompressionEnabled
 	qctx.Query.Settings = settings
-	return qctx, r.rehomer.OnQuery(context.Background(), qctx)
+	return qctx
+}
+
+// send does with sql what the relay does before the query reaches the server
+// the session is on: it runs the plugin, the signer after it, and the plan that
+// moves the session. An error is the refusal the client gets.
+func (r *rehomeTest) send(sql string, settings ...chproto.Setting) (*plugin.QueryContext, error) {
+	r.t.Helper()
+	ctx := context.Background()
+	qctx := r.query(sql, settings...)
+	err := r.rehomer.OnQuery(ctx, qctx)
+	if err == nil {
+		if err := (&Plugin{Signer: r.signer}).OnQuery(ctx, qctx); err != nil {
+			r.t.Fatal(err)
+		}
+		if qctx.MoveUpstream != nil {
+			_, err = qctx.MoveUpstream(ctx)
+		}
+	}
+	if err != nil {
+		r.rehomer.OnQueryAbort(ctx, qctx)
+	}
+	return qctx, err
 }
 
 // run is send for a statement that the plugin lets through and the server
@@ -304,50 +337,63 @@ func (r *rehomeTest) requireOn(host *fakeHost) {
 func TestRehomer_MovesOnceTheHostAcceptedTheUse(t *testing.T) {
 	host := startFakeHost(t, "UTC", acceptAll)
 	r := newRehomeTest(t, host)
+	ctx := context.Background()
 	maxThreads := chproto.Setting{Key: "max_threads", Value: "1", Important: true}
 
-	qctx, err := r.send("USE db2", maxThreads, chproto.Setting{Key: "database", Value: "db1", Important: true})
-	if err != nil {
+	// OnQuery decides and touches nothing: a later plugin may still refuse the
+	// USE, and the signer has yet to sign it, without the setting that names the
+	// previous database.
+	qctx := r.query("USE db2", maxThreads, chproto.Setting{Key: "database", Value: "db1", Important: true})
+	if err := r.rehomer.OnQuery(ctx, qctx); err != nil || qctx.MoveUpstream == nil {
+		t.Fatalf("err = %v, want a plan that moves the session", err)
+	}
+	if !reflect.DeepEqual(qctx.Query.Settings, []chproto.Setting{maxThreads}) {
+		t.Errorf("the signer gets the settings %+v, want only %+v", qctx.Query.Settings, maxThreads)
+	}
+	if len(r.dials) != 0 {
+		t.Errorf("OnQuery dialed %q", r.dials)
+	}
+	r.requireUnmoved()
+	if err := (&Plugin{Signer: r.signer}).OnQuery(ctx, qctx); err != nil {
 		t.Fatal(err)
 	}
+	if moved, err := qctx.MoveUpstream(ctx); err != nil || !moved {
+		t.Fatalf("the plan returned %v, %v; want the session moved", moved, err)
+	}
 
-	// The host got the client's hello, in the new database.
+	// The host got the client's hello, in the new database, and then exactly the
+	// query that the plugins made of the client's, once.
 	hellos, queries := host.seen()
 	if len(hellos) != 1 || hellos[0].User != "alice" || hellos[0].Password != "pw" || hellos[0].Name != "ClickHouse client" || hellos[0].Database != "db2" {
 		t.Fatalf("the host saw the hellos %+v", hellos)
 	}
-	// It was asked first with a signed copy of the USE, under a query id of its
-	// own and without the setting that names the previous database.
 	if len(queries) != 1 {
-		t.Fatalf("the host got %d queries before the client's USE, want the agent's copy", len(queries))
+		t.Fatalf("the host got %d queries, want the client's USE once", len(queries))
 	}
-	probe := queries[0]
-	if probe.Body != "USE db2" || !strings.HasPrefix(probe.ID, "__housegate_rehome_1_") || probe.Info.InitialQueryID != probe.ID || probe.Info.InitialUser != "alice" {
-		t.Errorf("the agent's copy is %+v", probe)
+	got := queries[0]
+	if got.ID != "q1" || got.Body != "USE db2" || got.Info.InitialQueryID != "q1" || got.Info.InitialUser != "alice" || got.Compression != proto.CompressionEnabled {
+		t.Errorf("the host got %+v, want the client's own query", got)
 	}
-	if want := []chproto.Setting{maxThreads, {Key: auth.AuthTokenSettingKey, Value: "'token-at-100'", Custom: true}}; !reflect.DeepEqual(probe.Settings, want) {
-		t.Errorf("settings of the agent's copy = %+v, want %+v", probe.Settings, want)
+	if want := []chproto.Setting{maxThreads, {Key: auth.AuthTokenSettingKey, Value: "'token-at-100'", Custom: true}}; !reflect.DeepEqual(got.Settings, want) {
+		t.Errorf("settings at the host = %+v, want %+v", got.Settings, want)
 	}
-
-	// Now the session is there, and the client's own USE goes the same way: its
-	// query is as the client sent it, for the signer that runs next, without the
-	// previous database.
 	r.requireOn(host)
-	if qctx.Query.ID != "q1" || qctx.Query.Body != "USE db2" || qctx.Query.Compression != proto.CompressionEnabled || !reflect.DeepEqual(qctx.Query.Settings, []chproto.Setting{maxThreads}) {
-		t.Errorf("the client's query became %+v", qctx.Query)
-	}
 	if _, err := r.home.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
 		t.Errorf("read on the previous connection = %v, want EOF: the session left it", err)
 	}
 
-	// The client's database changes with the success of its own USE.
+	// The relay reports the success of the USE, and of no other query, which
+	// changes the client's database.
+	r.rehomer.OnQuerySuccess(ctx, r.sess, "q0")
 	r.requireDatabases("db1", "db2", "db2")
 	r.succeed(qctx)
 	r.requireDatabases("db2", "db2", "db2")
 
 	// The session stays there for the host's databases.
 	r.run("SELECT 1")
-	r.run("USE db2b")
+	if qctx := r.run("USE db2b"); qctx.MoveUpstream != nil {
+		t.Error("a USE of another database of the same host moves the session")
+	}
 	r.requireOn(host)
 	r.requireDatabases("db2b", "db2", "db2")
 	if len(r.dials) != 1 {
@@ -381,19 +427,19 @@ func TestRehomer_LeavesOtherUsesToTheServer(t *testing.T) {
 		t.Run(database, func(t *testing.T) {
 			r := newRehomeTest(t, startFakeHost(t, "UTC", acceptAll))
 			settings := []chproto.Setting{{Key: "database", Value: "db1", Important: true}, {Key: "max_threads", Value: "1"}}
-			qctx, err := r.send("USE "+database, settings...)
-			if err != nil {
+			qctx := r.query("USE "+database, settings...)
+			if err := r.rehomer.OnQuery(context.Background(), qctx); err != nil {
 				t.Fatal(err)
 			}
-			if qctx.Query.Body != "USE "+database || !reflect.DeepEqual(qctx.Query.Settings, settings) {
-				t.Errorf("the query became %+v", qctx.Query)
+			if qctx.Query.Body != "USE "+database || !reflect.DeepEqual(qctx.Query.Settings, settings) || qctx.MoveUpstream != nil {
+				t.Errorf("the query became %+v, with a plan: %v", qctx.Query, qctx.MoveUpstream != nil)
 			}
 			r.requireUnmoved()
 			r.succeed(qctx)
 			// The client is in the new database; the connection was not reopened.
 			r.requireDatabases(database, "db1", "db1")
-			if len(r.dials) != 0 || len(r.signer.calls) != 0 {
-				t.Errorf("dialed %q and signed %q, want neither", r.dials, r.signer.calls)
+			if len(r.dials) != 0 {
+				t.Errorf("dialed %q", r.dials)
 			}
 		})
 	}
@@ -421,11 +467,6 @@ func TestRehomer_AHostThatRefusesTheUseLeavesTheSession(t *testing.T) {
 	r.requireDatabases("db1b", "db1", "db1")
 }
 
-type failingSigner struct{ err error }
-
-func (s failingSigner) Address() string                  { return "0x0000000000000000000000000000000000000002" }
-func (s failingSigner) SignToken(string) (string, error) { return "", s.err }
-
 // A lookup that fails, a host without an address and a host the session cannot
 // be opened on each fail the one USE, say why, and leave the session.
 func TestRehomer_AUseThatCannotMoveFailsAlone(t *testing.T) {
@@ -450,6 +491,12 @@ func TestRehomer_AUseThatCannotMoveFailsAlone(t *testing.T) {
 				r.rehomer.Selector.Databases = &failingHosting{err: errors.New("network state unreachable")}
 			},
 			want: []string{"resolve the indexer hosting database db2", "network state unreachable"}},
+		{name: "the lookup does not end in time", use: "db2",
+			change: func(r *rehomeTest) {
+				r.rehomer.Selector.Databases = hangingHosting{}
+				r.rehomer.Timeout = 200 * time.Millisecond
+			},
+			want: []string{"resolve the indexer hosting database db2", "deadline exceeded"}},
 		{name: "the host advertises no address", use: "nowhere",
 			want: []string{"indexer 4 hosting nowhere advertises no housegate address"}},
 		{name: "the host cannot be dialed", use: "db3",
@@ -462,11 +509,6 @@ func TestRehomer_AUseThatCannotMoveFailsAlone(t *testing.T) {
 			want:   []string{cannotMove + "2 (127.0.0.1:", "deadline exceeded"}},
 		{name: "the host has another timezone", use: "db2", timezone: "Asia/Tokyo",
 			want: []string{cannotMove + "2 (127.0.0.1:", `timezone "Asia/Tokyo"`, "reconnect with --database db2"}},
-		{name: "the copy cannot be signed", use: "db2",
-			change: func(r *rehomeTest) {
-				r.rehomer.Signer = &Plugin{Signer: failingSigner{errors.New("no key")}}
-			},
-			want: []string{cannotMove + "2 (127.0.0.1:", "no key"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.timezone == "" {
@@ -508,7 +550,8 @@ func TestRehomer_ServerStateKeepsTheSession(t *testing.T) {
 	for sql, state := range map[string]string{
 		"SET max_threads = 1":                      "SET",
 		"CREATE TEMPORARY TABLE t (x Int8)":        "a temporary table",
-		"BEGIN TRANSACTION":                        "a transaction",
+		"BEGIN TRANSACTION":                        "BEGIN",
+		"DROP TABLE t PARALLEL WITH USE db1b":      "a PARALLEL WITH statement",
 		"USE DATABASE db1b":                        "a USE the agent cannot follow",
 		"USE \"db\\1b\"":                           "a USE the agent cannot follow",
 		"/* /* */ */ SET max_threads = 1":          "a statement the agent cannot read",
@@ -531,72 +574,148 @@ func TestRehomer_ServerStateKeepsTheSession(t *testing.T) {
 	}
 }
 
-// Only a statement that succeeded left state behind.
-func TestRehomer_AFailedStatementLeavesNoState(t *testing.T) {
+// A statement that a later plugin refuses leaves no state. (How the server's
+// answer counts is pkg/proxy's to test, with the relay that reports it.)
+func TestRehomer_AnAbortedStatementLeavesNoState(t *testing.T) {
+	ctx := context.Background()
 	host := startFakeHost(t, "UTC", acceptAll)
 	r := newRehomeTest(t, host)
-	if _, err := r.send("SET no_such_setting = 1"); err != nil { // the server refuses it
+	set := r.query("SET max_threads = 1")
+	if err := r.rehomer.OnQuery(ctx, set); err != nil {
 		t.Fatal(err)
 	}
-	r.rehomer.OnQuerySuccess(context.Background(), r.sess, "another query")
-	r.run("SELECT 1")
+	r.rehomer.OnQueryAbort(ctx, set)
 	r.run("USE db2")
 	r.requireOn(host)
 }
 
-func TestServerState(t *testing.T) {
-	const table, unread = "a temporary table", "a statement the agent cannot read"
-	for sql, want := range map[string]string{
-		"set a = 1":         "SET",
-		"SET ROLE NONE":     "SET",
-		"begin":             "a transaction",
-		"START TRANSACTION": "a transaction",
-		"EXECUTE AS bob":    "EXECUTE AS",
-		"create /* c */ temporary table t (x Int8)": table,
-		"CREATE TEMPORARY VIEW v AS SELECT 1":       table,
-		"REPLACE TEMPORARY TABLE t (x Int8)":        table,
-		"ATTACH TEMPORARY TABLE t (x Int8)":         table,
-		"USE {db:Identifier}":                       "a USE the agent cannot follow",
-		"#x":                                        unread,
-		"CREATE /* /* */ */ TABLE t (x Int8)":       unread,
+// What a statement left on the server stays there, whatever becomes of the
+// statements after it.
+func TestRehomer_LaterStatementsTakeNoStateBack(t *testing.T) {
+	ctx := context.Background()
+	fails := func(sql string) func(*rehomeTest) {
+		return func(r *rehomeTest) {
+			if _, err := r.send(sql); err != nil {
+				r.t.Fatal(err)
+			}
+			_ = r.rehomer.OnException(ctx, r.sess, &chproto.Exception{Code: 115, Message: "Unknown setting", Stack: "0. clickhouse"})
+		}
+	}
+	isRefused := func(sql string) func(*rehomeTest) {
+		return func(r *rehomeTest) {
+			qctx := r.query(sql)
+			if err := r.rehomer.OnQuery(ctx, qctx); err != nil {
+				r.t.Fatal(err)
+			}
+			r.rehomer.OnQueryAbort(ctx, qctx)
+		}
+	}
+	for name, later := range map[string]func(*rehomeTest){
+		"a SELECT fails":                    fails("SELECT 1"),
+		"another SET fails":                 fails("SET no_such_setting = 1"),
+		"a later plugin refuses a SELECT":   isRefused("SELECT 1"),
+		"a later plugin refuses a SET":      isRefused("SET max_threads = 2"),
+		"an earlier plugin refuses a SET":   func(r *rehomeTest) { r.rehomer.OnQueryAbort(ctx, r.query("SET max_threads = 2")) },
+		"a USE is refused here":             func(r *rehomeTest) { _, _ = r.send("USE db2") },
+		"a USE with the same id is refused": func(r *rehomeTest) { r.queries = 0; _, _ = r.send("USE db2") },
+	} {
+		// A canceled statement ends without a success and without an Exception.
+		for _, canceled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s after a SET, canceled: %t", name, canceled), func(t *testing.T) {
+				r := newRehomeTest(t, startFakeHost(t, "UTC", acceptAll))
+				set, err := r.send("SET max_threads = 1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !canceled {
+					r.succeed(set)
+				}
+				later(r)
+				_, err = r.send("USE db2")
+				requireRefused(t, err, chproto.CodeQueryIsProhibited, "(SET)")
+				r.requireUnmoved()
+			})
+		}
+	}
+}
 
-		"":                                       "",
-		"SELECT 1":                               "",
-		"(SELECT 1)":                             "",
-		"SELECT /* /* */ */ 1":                   "", // the first word is enough
-		"INSERT INTO t VALUES (1)":               "",
-		"WITH 1 AS x SELECT x":                   "",
-		"SHOW TABLES":                            "",
-		"SYSTEM START MERGES":                    "",
-		"CREATE TABLE temporary (x Int8)":        "",
-		"CREATE TABLE IF NOT EXISTS t (x Int8)":  "",
-		"CREATE OR REPLACE TABLE t (x Int8)":     "",
-		"CREATE OR REPLACE TABLE temporary AS t": "",
-		"REPLACE TABLE t (x Int8)":               "",
-		"ATTACH TABLE t":                         "",
-		"DROP TABLE t":                           "",
-		"COMMIT":                                 "",
+// The statements are those of ClickHouse 25.8 and 26.8: one for every word that
+// can start one there, and one for everything that a CREATE can make.
+func TestServerState(t *testing.T) {
+	const unread = "a statement the agent cannot read"
+	for sql, want := range map[string]string{
+		"set a = 1":                                                    "SET",
+		"SET ROLE NONE":                                                "SET",
+		"begin":                                                        "BEGIN",
+		"START TRANSACTION":                                            "START",
+		"EXECUTE AS bob":                                               "EXECUTE",
+		"RESTORE TEMPORARY TABLE t FROM b":                             "RESTORE",
+		"USE DATABASE db":                                              "a USE the agent cannot follow",
+		"USE {db:Identifier}":                                          "a USE the agent cannot follow",
+		"CREATE HYPOTHETICAL INDEX i ON t (a)":                         "CREATE HYPOTHETICAL",
+		"create /* c */ temporary table t (x Int8)":                    temporaryTable,
+		"CREATE OR REPLACE TEMPORARY TABLE t (x Int8)":                 temporaryTable,
+		"CREATE TEMPORARY VIEW v AS SELECT 1":                          temporaryTable,
+		"REPLACE TEMPORARY TABLE t (x Int8)":                           temporaryTable,
+		"ATTACH TEMPORARY TABLE t (x Int8)":                            temporaryTable,
+		"SELECT 1 PARALLEL WITH SET a = 1":                             statementChain,
+		"drop table t parallel /* c */\nwith use db":                   statementChain,
+		"CREATE TEMPORARY TABLE t (x Int8) PARALLEL WITH DROP TABLE u": statementChain,
+
+		// What the agent does not know, or cannot read, may be anything.
+		"DECLARE x = 1":                       "DECLARE",
+		"CREATE SESSION VARIABLE x":           "CREATE SESSION",
+		"CREATE OR":                           "CREATE OR",
+		"CREATE":                              "CREATE",
+		"#x":                                  unread,
+		"CREATE /* /* */ */ TABLE t (x Int8)": unread,
+		"SELECT parallel, #x":                 unread,
 	} {
 		if got := serverState(sql); got != want {
 			t.Errorf("serverState(%q) = %q, want %q", sql, got, want)
+		}
+	}
+	for _, sql := range []string{
+		"", "SELECT 1", "(SELECT 1)", "FROM t SELECT x", "WITH 1 AS x SELECT x", "INSERT INTO t VALUES (1)",
+		"SELECT /* /* */ */ 1", // the first word is enough
+		"ALTER TABLE t DELETE WHERE 1", "BACKUP TABLE t TO b", "CHECK TABLE t", "COMMIT", "COPY t TO 'f'", "DELETE FROM t WHERE 1",
+		"DESC t", "DESCRIBE TABLE t", "DETACH TABLE t", "DROP TABLE t", "EXCHANGE TABLES t AND u", "EXISTS t", "EXPLAIN SELECT 1",
+		"GRANT SELECT ON t TO bob", "KILL QUERY WHERE 1", "MOVE USER bob TO s", "OPTIMIZE TABLE t", "RENAME TABLE t TO u",
+		"REVOKE SELECT ON t FROM bob", "ROLLBACK", "SHOW TABLES", "SNAPSHOT TABLE t TO b", "SYSTEM START MERGES", "TRUNCATE TABLE t",
+		"UNDROP TABLE t", "UPDATE t SET x = 1 WHERE 1", "WATCH v",
+		"CREATE TABLE temporary (x Int8)", "CREATE TABLE IF NOT EXISTS t (x Int8)", "CREATE OR REPLACE TABLE temporary AS t",
+		"REPLACE TABLE t (x Int8)", "ATTACH TABLE t", "CREATE DATABASE d", "CREATE DEFINER = bob VIEW v AS SELECT 1",
+		"CREATE SQL SECURITY NONE VIEW v AS SELECT 1", "CREATE VIEW v AS SELECT 1", "CREATE MATERIALIZED VIEW v TO t AS SELECT 1",
+		"CREATE LIVE VIEW v AS SELECT 1", "CREATE WINDOW VIEW v AS SELECT 1", "CREATE DICTIONARY d (x Int8)", "CREATE FUNCTION f AS x -> x",
+		"CREATE HANDLER h", "CREATE INDEX i ON t (x)", "CREATE UNIQUE INDEX i ON t (x)", "CREATE NAMED COLLECTION c AS a = 1",
+		"CREATE USER bob", "CREATE ROLE r", "CREATE QUOTA q", "CREATE PROFILE p", "CREATE SETTINGS PROFILE p", "CREATE POLICY p ON t",
+		"CREATE ROW POLICY p ON t", "CREATE MASKING POLICY p ON t", "CREATE RESOURCE r (READ DISK d)", "CREATE WORKLOAD w",
+		// The words of a chain in other places.
+		"SELECT 'PARALLEL WITH', parallel /* PARALLEL WITH */ FROM t -- PARALLEL WITH", "WITH 1 AS parallel SELECT parallel",
+		"SELECT 1 SETTINGS max_parallel_replicas = 2", "SELECT `parallel` WITH TOTALS",
+	} {
+		if got := serverState(sql); got != "" {
+			t.Errorf("serverState(%q) = %q, want none", sql, got)
 		}
 	}
 }
 
 // A session that is in the database already, on an indexer that is not its
 // host (a replica took it over, say), gets a USE of it answered there when it
-// cannot move: refusing the USE would break what works.
-func TestRehomer_AUseOfTheSessionsOwnDatabaseIsNeverRefusedHere(t *testing.T) {
-	refuseLookup := func(r *rehomeTest) {
+// cannot move: refusing the USE would break what works. A session with state is
+// refused all the same: the server it is on may relay it to the host, and the
+// state would be gone without a word.
+func TestRehomer_AUseOfTheSessionsOwnDatabase(t *testing.T) {
+	failLookups := func(r *rehomeTest) {
 		r.rehomer.Selector.Databases = &failingHosting{err: errors.New("network state unreachable")}
 	}
 	for _, tc := range []struct {
 		name, database string
 		change         func(r *rehomeTest)
+		stateful       int32 // the code for a session with state
 	}{
-		{name: "the host is down", database: "db3"},
-		{name: "the lookup fails", database: "db2", change: refuseLookup},
-		{name: "the session holds state", database: "db2", change: func(r *rehomeTest) { r.run("SET max_threads = 1") }},
+		{"the host is down", "db3", nil, chproto.CodeQueryIsProhibited},
+		{"the lookup fails", "db2", failLookups, chproto.CodeNetworkError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRehomeTest(t, startFakeHost(t, "UTC", acceptAll))
@@ -604,81 +723,40 @@ func TestRehomer_AUseOfTheSessionsOwnDatabaseIsNeverRefusedHere(t *testing.T) {
 			if tc.change != nil {
 				tc.change(r)
 			}
-			restated := []chproto.Setting{{Key: "database", Value: tc.database}}
-			qctx, err := r.send("USE "+tc.database, restated...)
-			if err != nil {
+			qctx := r.query("USE " + tc.database)
+			if err := r.rehomer.OnQuery(context.Background(), qctx); err != nil {
 				t.Fatal(err)
 			}
-			if got := upstreamAddress(r.sess.Upstream()); got != rehomeHome || !reflect.DeepEqual(qctx.Query.Settings, restated) {
-				t.Fatalf("on %s with %+v, want the query forwarded as it came", got, qctx.Query)
+			if qctx.MoveUpstream != nil {
+				if moved, err := qctx.MoveUpstream(context.Background()); moved || err != nil {
+					t.Fatalf("the plan returned %v, %v; want the USE left to the server", moved, err)
+				}
 			}
+			if got := upstreamAddress(r.sess.Upstream()); got != rehomeHome {
+				t.Fatalf("the session is on %s", got)
+			}
+			r.succeed(qctx)
+
+			r.run("SET max_threads = 1")
+			_, err := r.send("USE " + tc.database)
+			requireRefused(t, err, tc.stateful, "USE "+tc.database+": ")
 		})
 	}
 
-	// When the host can be reached, the session goes back to it.
+	// The host can be reached. The session goes back to it, and the host's own
+	// refusal counts.
 	host := startFakeHost(t, "UTC", acceptAll)
 	r := newRehomeTest(t, host)
 	r.sess.State().SetLogicalDatabase("db2")
 	r.run("USE db2")
 	r.requireOn(host)
 
-	// And the host's own refusal counts.
 	r = newRehomeTest(t, startFakeHost(t, "UTC", func(*chproto.Query) error {
 		return &chproto.ClientError{Code: chproto.CodeAccessDenied, Message: "no access"}
 	}))
 	r.sess.State().SetLogicalDatabase("db2")
 	_, err := r.send("USE db2")
 	requireRefused(t, err, chproto.CodeAccessDenied, "no access")
-}
-
-// The host accepted the agent's copy, so the session moved, but the client's
-// own USE did not succeed: the client may believe it is still in the previous
-// database, and its next statement must not run in the other one.
-func TestRehomer_AMoveWithoutTheClientsUseTakesOnlyAUse(t *testing.T) {
-	stale := chproto.Setting{Key: "database", Value: "db1"}
-	setup := func(t *testing.T) (*rehomeTest, *fakeHost) {
-		host := startFakeHost(t, "UTC", acceptAll)
-		r := newRehomeTest(t, host)
-		if _, err := r.send("USE db2"); err != nil { // no success follows
-			t.Fatal(err)
-		}
-		r.requireOn(host)
-		for _, sql := range []string{"SELECT 1", "USE DATABASE db2", "INSERT INTO t FORMAT Native"} {
-			_, err := r.send(sql)
-			requireRefused(t, err, chproto.CodeQueryIsProhibited, "the indexer hosting db2", "send a USE again", "reconnect with --database db2")
-		}
-		r.requireDatabases("db1", "db2", "db2")
-		return r, host
-	}
-
-	t.Run("the same USE again", func(t *testing.T) {
-		r, _ := setup(t)
-		qctx := r.run("USE db2", stale)
-		if len(qctx.Query.Settings) != 0 {
-			t.Errorf("settings = %+v, want none: the host's session is in db2", qctx.Query.Settings)
-		}
-		r.requireDatabases("db2", "db2", "db2")
-		r.run("SELECT 1")
-		if len(r.dials) != 1 {
-			t.Errorf("dialed %q, want the host once", r.dials)
-		}
-	})
-	t.Run("another database of the host", func(t *testing.T) {
-		r, _ := setup(t)
-		r.run("USE db2b", stale)
-		r.requireDatabases("db2b", "db2", "db2")
-		r.run("SELECT 1")
-	})
-	t.Run("the previous database, whose host is down", func(t *testing.T) {
-		r, host := setup(t)
-		// db1 is still the client's database, but this is not a server it was
-		// in: the USE must not be left to it.
-		_, err := r.send("USE db1", stale)
-		requireRefused(t, err, chproto.CodeNetworkError, "USE db1: cannot move the session to indexer 1")
-		r.requireOn(host)
-		_, err = r.send("SELECT 1")
-		requireRefused(t, err, chproto.CodeQueryIsProhibited, "send a USE again")
-	})
 }
 
 func TestRehomer_CloseForgetsTheSession(t *testing.T) {
@@ -710,6 +788,9 @@ func TestRehomer_SessionsMoveIndependently(t *testing.T) {
 		qctx.Query.ID = "q"
 		if err := r.rehomer.OnQuery(context.Background(), qctx); err != nil {
 			return err
+		}
+		if moved, err := qctx.MoveUpstream(context.Background()); err != nil || !moved {
+			return fmt.Errorf("the plan returned %v, %w", moved, err)
 		}
 		r.rehomer.OnQuerySuccess(context.Background(), sess, "q")
 		return nil

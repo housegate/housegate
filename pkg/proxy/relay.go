@@ -1195,6 +1195,16 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 			if r.failover != nil {
 				r.noteFailoverStatement(qctx)
 			}
+			if qctx.MoveUpstream != nil {
+				ended, err := r.runMoveUpstream(ctx, qctx)
+				if err != nil {
+					return err
+				}
+				if ended {
+					rejectedQctx = qctx // its terminator is still to be drained
+					continue
+				}
+			}
 			if qctx.SynthesizedInsert != nil && (qctx.AgentPrepare != nil || qctx.QueryOnly != nil || qctx.DeferredInsert != nil || qctx.SuppressUpstreamExecution || qctx.AbortWithSuccess) {
 				err := r.markPreInputRefusal(qctx.Query, fmt.Errorf("query %q: SynthesizedInsert conflicts with another ownership plan", q.ID))
 				r.hooks.OnQueryAbort(ctx, qctx)
@@ -1582,6 +1592,40 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 			curQctxSawPayload = false
 		}
 	}
+}
+
+// runMoveUpstream runs the MoveUpstream plan of qctx and reports whether the
+// query ended with it: completed on the server the session moved to, or failed
+// with an Exception. The client has its answer then, and the caller drains the
+// query's terminator. A query that has not ended is the caller's to forward. An
+// error means that the client is gone.
+//
+// Nothing reads the client meanwhile, as during the OnQuery chain: a Cancel sent
+// while the plan runs is read after the answer and finds no active query.
+func (r *Relay) runMoveUpstream(ctx context.Context, qctx *plugin.QueryContext) (ended bool, err error) {
+	id := qctx.Query.ID
+	moved, err := false, error(nil)
+	if qctx.AgentPrepare != nil || qctx.QueryOnly != nil || qctx.SynthesizedInsert != nil || qctx.DeferredInsert != nil || qctx.SuppressUpstreamExecution || qctx.AbortWithSuccess {
+		err = fmt.Errorf("query %q: MoveUpstream conflicts with another ownership plan", id)
+	} else {
+		moved, err = qctx.MoveUpstream(ctx)
+	}
+	// The hooks run before the client can see that its query ended.
+	switch {
+	case err != nil:
+		r.hooks.OnQueryAbort(ctx, qctx)
+		r.hooks.OnQueryComplete(ctx, r.sess)
+		r.writeExceptionToClient(ctx, err)
+		return true, nil
+	case !moved:
+		return false, nil
+	}
+	r.hooks.OnQuerySuccess(ctx, r.sess, id)
+	r.hooks.OnQueryComplete(ctx, r.sess)
+	if err := r.sess.Client().WriteRawPacket([]byte{byte(chproto.ServerEndOfStreamCode)}); err != nil {
+		return true, fmt.Errorf("write end-of-stream: %w", err)
+	}
+	return true, nil
 }
 
 // runDeferredInsert drives the deferred-INSERT protocol (spec 2026-08-18
@@ -2408,7 +2452,7 @@ func compressionMode(c proto.Compression) string {
 // gets chproto.SeqUnspentSuffix exactly once — the only place it is rendered;
 // an unflagged refusal is rendered without it even when its text ends with it.
 func exceptionForPluginError(pluginErr error) *chproto.Exception {
-	exception := &chproto.Exception{Code: 403, Name: "DB::Exception", Message: pluginErr.Error()} // 403 = AUTHENTICATION_FAILED; generic plugin-reject
+	exception := &chproto.Exception{Code: proto.Error(chproto.CodePluginRefusal), Name: "DB::Exception", Message: pluginErr.Error()}
 	var clientErr *chproto.ClientError
 	if errors.As(pluginErr, &clientErr) {
 		exception.Code = proto.Error(clientErr.Code)

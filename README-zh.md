@@ -699,13 +699,13 @@ func (f *ownerFlag) ValidateStandalone(cfg *config.Config) error {
 
 **先看会话的数据库。** 会话打开时选了数据库（`clickhouse-client --database <db>`），agent 直接拨托管它的 indexer。这一步不看账户权限：通过公开授权可读的库同样能到达，宿主要拒绝的会话由宿主拒绝。在服务端不信任任何 indexer signer、因而不接受其他 indexer 转来的会话的网络上，这是到达正确宿主的唯一办法：落到别处的会话，服务端不会替它迁移。刚创建的库要过几秒 network state 才认识，在那之前选它的会话按下面的两层算法挑，可能落到别处。
 
-**会话中途的 `USE <db>` 会迁移会话**，条件是那个库托管在别的 indexer 上。agent 先连上那台 indexer，让它先回答这条 `USE`，它接受了才把会话迁过去，并关闭到原 indexer 的连接。失败时只有这条 `USE` 失败，会话留在原来的 indexer、原来的库继续：
+**会话中途的 `USE <db>` 会迁移会话**，条件是那个库托管在别的 indexer 上。agent 连上那台 indexer，在那里执行这条 `USE`，对方接受了才把会话迁过去，并关闭到原 indexer 的连接。失败时只有这条 `USE` 失败，会话留在原来的 indexer、原来的库继续：
 
 - 宿主拒绝这条 `USE`（例如账户没有权限）：客户端收到宿主自己的错误。
-- network state 查不到，或宿主未知、没有公布 HouseGate 地址、连不上：错误码 210，附原因。
-- 会话里有只存在于当前服务端的东西：执行成功的 `SET`、临时表、事务，或者 agent 不跟随的写法（如 `USE DATABASE <db>`）的效果。错误码 392，并提示用 `--database <db>` 重新连接。
+- network state 查不到，或宿主未知、没有公布 HouseGate 地址、连不上，或者宿主的 ClickHouse 比客户端连接时的那台更旧、时区不同，接不了这个会话：错误码 210，附原因。
+- 会话里可能有只存在于当前服务端的东西：`SET`、临时表、事务，或者 agent 不跟随（如 `USE DATABASE <db>`）、不认识的语句留下的效果。错误码 392，并提示用 `--database <db>` 重新连接。执行失败的语句只有在 ClickHouse 可能留下一部分时才算：`CREATE ... AS SELECT` 的临时表，或 `PARALLEL WITH` 中其他语句的效果。
 
-network state 不托管的库，`USE` 由当前 indexer 回答。引用其他库的表的语句（`SELECT ... FROM db2.t`）不会迁移会话：在服务端不信任任何 indexer signer 的网络上，那个库在别的 indexer 上时语句会失败，请先 `USE` 那个库。
+network state 不托管的库，`USE` 由当前 indexer 回答。会话已经在某个库里、又没有上面那些东西时，对这个库的 `USE` 迁移不成也不报 210，改由当前 indexer 回答：宿主宕机时，可能正由副本服务着这个会话。引用其他库的表的语句（`SELECT ... FROM db2.t`）不会迁移会话：在服务端不信任任何 indexer signer 的网络上，那个库在别的 indexer 上时语句会失败，请先 `USE` 那个库。
 
 没有数据库，或 network state 不托管的名字（`default`、`system`、刚创建或正在删除的库）时，按两层算法。查询失败则不回落：network state 查不到，或库的宿主未知、没有公布 HouseGate 地址时，会话以 `agent select upstream: resolve the indexer hosting database <db>: ...` 被拒，而不是被送到服务不了它的 indexer。
 

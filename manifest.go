@@ -108,10 +108,9 @@ var agentManifest = plugin.Manifest{
 		// Before the signers, so that they see the query with the settings it is
 		// sent with.
 		"si_read_mode",
-		// After si_read_mode, so that the USE it asks the new host first carries
-		// the settings the client's is sent with. Before sistatement, which takes
-		// the session's database from the USEs that reach it, and before agent,
-		// which signs the query without the setting rehome drops.
+		// Before sistatement, which looks the database of every USE that reaches
+		// it up, and before agent, which signs the query without the setting
+		// rehome drops. The USE that moves a session is sent after all of these.
 		"rehome",
 		// After materialize, so that it signs the final SQL, and before agent, so
 		// that both tokens bind the same body.
@@ -123,12 +122,12 @@ var agentManifest = plugin.Manifest{
 	plugin.EventStrictData: {"sistatement"},
 	// sistatement is first: it matches the unspent marker as a suffix of the
 	// server's text, and the hints it adds are part of what later plugins see.
-	plugin.EventException: {"sistatement", "metrics"},
+	plugin.EventException: {"sistatement", "rehome", "metrics"},
 	// sistatement reserves client_seq and writes the statement id here (spec
 	// 2026-10-09 D16). Collecting a deferred payload can outlive the auth token,
 	// which does not bind the query id, so agent refreshes it after sistatement.
 	plugin.EventQueryInputCompleteStrict: {"sistatement", "agent"},
-	plugin.EventQueryAbort:               {"sistatement"},
+	plugin.EventQueryAbort:               {"rehome", "sistatement"},
 	plugin.EventQuerySuccess:             {"rehome", "sistatement"},
 	plugin.EventQueryComplete:            {"sistatement"},
 	plugin.EventClose:                    {"rehome", "sistatement"},
