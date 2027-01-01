@@ -108,6 +108,11 @@ var agentManifest = plugin.Manifest{
 		// Before the signers, so that they see the query with the settings it is
 		// sent with.
 		"si_read_mode",
+		// After si_read_mode, so that the USE it asks the new host first carries
+		// the settings the client's is sent with. Before sistatement, which takes
+		// the session's database from the USEs that reach it, and before agent,
+		// which signs the query without the setting rehome drops.
+		"rehome",
 		// After materialize, so that it signs the final SQL, and before agent, so
 		// that both tokens bind the same body.
 		"sistatement",
@@ -124,9 +129,9 @@ var agentManifest = plugin.Manifest{
 	// which does not bind the query id, so agent refreshes it after sistatement.
 	plugin.EventQueryInputCompleteStrict: {"sistatement", "agent"},
 	plugin.EventQueryAbort:               {"sistatement"},
-	plugin.EventQuerySuccess:             {"sistatement"},
+	plugin.EventQuerySuccess:             {"rehome", "sistatement"},
 	plugin.EventQueryComplete:            {"sistatement"},
-	plugin.EventClose:                    {"sistatement"},
+	plugin.EventClose:                    {"rehome", "sistatement"},
 }
 
 // serverModuleSlots and agentModuleSlots are the names that a module may

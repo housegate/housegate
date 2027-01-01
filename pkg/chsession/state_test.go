@@ -733,3 +733,120 @@ func TestSession_SwitchUpstreamHonoursContext(t *testing.T) {
 		})
 	}
 }
+
+// confirmRefusal is an error a caller's confirm returns.
+type confirmRefusal struct{ code int }
+
+func (e *confirmRefusal) Error() string { return "refused by the new server" }
+
+// The session moves only after confirm returned nil: until then the old
+// upstream stays bound, and the new server has completed its handshake.
+func TestSession_SwitchUpstreamConfirmedMovesAfterTheConfirmation(t *testing.T) {
+	const rev = chproto.RevisionMinAddendum
+	sess, old := boundSession(t)
+	sess.State().ClientRevision = rev
+	serverConn, clientConn := net.Pipe()
+	hellos := make(chan *chproto.ClientHello, 1)
+	switchServer(t, serverConn, rev, hellos)
+	newUp := chproto.NewCodec(clientConn, chproto.DirToUpstream)
+
+	calls := 0
+	confirm := func(_ context.Context, up *chproto.Codec) error {
+		calls++
+		if up != newUp || up.Revision() != rev {
+			t.Errorf("confirm got codec %p at revision %d, want the new upstream after its handshake", up, up.Revision())
+		}
+		if sess.Upstream() != old {
+			t.Error("the session moved before the confirmation returned")
+		}
+		if stored := sess.State().UpstreamHello(); stored != nil {
+			t.Errorf("stored upstream hello = %+v before the confirmation returned", stored)
+		}
+		return nil
+	}
+	if err := sess.(ConfirmedSwitcher).SwitchUpstreamConfirmed(context.Background(), newUp, &chproto.ClientHello{ProtocolVersion: rev, Database: "after"}, confirm); err != nil {
+		t.Fatalf("SwitchUpstreamConfirmed: %v", err)
+	}
+	if got := <-hellos; got == nil || got.Database != "after" {
+		t.Fatalf("upstream saw hello %+v, want database after", got)
+	}
+	if calls != 1 {
+		t.Fatalf("confirm ran %d times, want once", calls)
+	}
+	if sess.Upstream() != newUp {
+		t.Fatal("the session did not move after the confirmation")
+	}
+	if stored := sess.State().UpstreamHello(); stored == nil || stored.Database != "after" {
+		t.Fatalf("stored upstream hello = %+v", stored)
+	}
+}
+
+func TestSession_SwitchUpstreamConfirmedStaysWhenTheConfirmationFails(t *testing.T) {
+	const rev = chproto.RevisionMinAddendum
+	sess, old := boundSession(t)
+	sess.State().ClientRevision = rev
+	sess.State().SetUpstreamHello(&chproto.ClientHello{Database: "before"})
+	before, beforeHello := sess.State().Snapshot(), sess.State().UpstreamHello()
+	serverConn, clientConn := net.Pipe()
+	switchServer(t, serverConn, rev, make(chan *chproto.ClientHello, 1))
+
+	err := sess.(ConfirmedSwitcher).SwitchUpstreamConfirmed(context.Background(), chproto.NewCodec(clientConn, chproto.DirToUpstream), &chproto.ClientHello{ProtocolVersion: rev, Database: "after"},
+		func(context.Context, *chproto.Codec) error { return &confirmRefusal{code: 7} })
+	var refusal *confirmRefusal
+	if !errors.As(err, &refusal) || refusal.code != 7 {
+		t.Fatalf("err = %v, want the confirmation's own error", err)
+	}
+	assertSwitchRefused(t, sess, old, before, beforeHello)
+	assertConnClosed(t, clientConn)
+}
+
+// A server the client leg cannot talk to is refused before anything is asked
+// of it.
+func TestSession_SwitchUpstreamConfirmedChecksTheServerFirst(t *testing.T) {
+	const rev = chproto.RevisionMinAddendum
+	sess, old := boundSession(t)
+	sess.State().ClientRevision = rev
+	sess.State().Timezone = "UTC"
+	before, beforeHello := sess.State().Snapshot(), sess.State().UpstreamHello()
+	serverConn, clientConn := net.Pipe()
+	switchServerWith(t, serverConn, proto.ServerHello{Name: "switch-target", Major: 24, Minor: 1, Revision: rev, Timezone: "Asia/Tokyo"}, make(chan *chproto.ClientHello, 1))
+
+	err := sess.(ConfirmedSwitcher).SwitchUpstreamConfirmed(context.Background(), chproto.NewCodec(clientConn, chproto.DirToUpstream), &chproto.ClientHello{ProtocolVersion: rev},
+		func(context.Context, *chproto.Codec) error {
+			t.Error("confirm ran on a server whose timezone was refused")
+			return nil
+		})
+	if !errors.Is(err, ErrUpstreamTimezoneMismatch) {
+		t.Fatalf("err = %v, want ErrUpstreamTimezoneMismatch", err)
+	}
+	assertSwitchRefused(t, sess, old, before, beforeHello)
+	assertConnClosed(t, clientConn)
+}
+
+// The context of the switch bounds the confirmation too: a server that never
+// answers it cannot hold the session.
+func TestSession_SwitchUpstreamConfirmedBoundsTheConfirmation(t *testing.T) {
+	const rev = chproto.RevisionMinAddendum
+	sess, old := boundSession(t)
+	sess.State().ClientRevision = rev
+	before, beforeHello := sess.State().Snapshot(), sess.State().UpstreamHello()
+	serverConn, clientConn := net.Pipe()
+	switchServer(t, serverConn, rev, make(chan *chproto.ClientHello, 1))
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	err := sess.(ConfirmedSwitcher).SwitchUpstreamConfirmed(ctx, chproto.NewCodec(clientConn, chproto.DirToUpstream), &chproto.ClientHello{ProtocolVersion: rev},
+		func(_ context.Context, up *chproto.Codec) error {
+			_, err := up.ReadPacket(uint64(chproto.ServerExceptionCode)) // never answered
+			return err
+		})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("the switch took %v; its context should have ended it", elapsed)
+	}
+	assertSwitchRefused(t, sess, old, before, beforeHello)
+	assertConnClosed(t, clientConn)
+}

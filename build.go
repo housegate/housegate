@@ -1343,9 +1343,18 @@ func buildAgentWithMaterializerBuilder(
 	if routingAccount == "" {
 		routingAccount = signer.Address()
 	}
-	dialer, err := buildAgentDialer(opts, rf, signer.Address(), routingAccount, obs)
+	dialer, discovery, err := buildAgentDialer(opts, rf, signer.Address(), routingAccount, obs)
 	if err != nil {
 		return nil, err
+	}
+	if discovery != nil {
+		regs = append(regs, plugin.Registration{Name: "rehome", Plugin: &agent.Rehomer{
+			Selector: discovery.selector,
+			Dial:     discovery.dial,
+			Signer:   agentPlug,
+			// A dial may take all of dial_timeout: leave time for what follows.
+			Timeout: max(10*time.Second, cfg.DialTimeout.Duration+5*time.Second),
+		}, Events: []plugin.Event{plugin.EventQuery, plugin.EventQuerySuccess, plugin.EventClose}})
 	}
 
 	contributed, err := contributeAgent(modules, agentChainEnv(opts, rf, signer, upstreamTLS, materializerDegraded), regs, func(release func()) { moduleTeardowns = append(moduleTeardowns, release) })
@@ -1427,13 +1436,22 @@ func agentNetworkState(opts Options, rf *redisFactory) (registry.Registry, error
 	return loadNetworkState(opts.Config, rf)
 }
 
+// agentDiscovery is how an agent without agent.upstream finds an indexer and
+// dials it. The session dialer and the rehome plugin share one, so that a
+// session moves by the registry it was opened by, and the indexer it moves to
+// passes the same certificate check.
+type agentDiscovery struct {
+	selector *agent.Selector
+	dial     func(ctx context.Context, addr string) (*chproto.Codec, error)
+}
+
 // buildAgentDialer returns the per-session upstream dialer for agent
 // mode. When cfg.Agent.Upstream is set, every dial returns that exact
-// address. Otherwise, NetworkState is loaded once at build time and a
-// Selector picks, for each new session, the indexer that hosts the database
-// the session opened with, or else a random permissioned peer (or any bound
-// peer for brand-new accounts).
-func buildAgentDialer(opts Options, rf *redisFactory, signerAddress, routingAccount string, obs *proxy.MetricsObserver) (func(context.Context, chsession.Session) (*chproto.Codec, error), error) {
+// address, and the returned discovery is nil. Otherwise, NetworkState is
+// loaded once at build time and a Selector picks, for each new session, the
+// indexer that hosts the database the session opened with, or else a random
+// permissioned peer (or any bound peer for brand-new accounts).
+func buildAgentDialer(opts Options, rf *redisFactory, signerAddress, routingAccount string, obs *proxy.MetricsObserver) (func(context.Context, chsession.Session) (*chproto.Codec, error), *agentDiscovery, error) {
 	cfg := opts.Config
 
 	if cfg.Agent.Upstream != "" {
@@ -1441,29 +1459,34 @@ func buildAgentDialer(opts Options, rf *redisFactory, signerAddress, routingAcco
 			"signer_address", signerAddress, "upstream", cfg.Agent.Upstream)
 		upstreamTLS, err := agentUpstreamTLS(cfg, nil)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		return func(ctx context.Context, _ chsession.Session) (*chproto.Codec, error) {
 			return dialEndpoint(ctx, cfg.Agent.Upstream, cfg.DialTimeout.Duration, upstreamTLS)
-		}, nil
+		}, nil, nil
 	}
 
 	reg, err := agentNetworkState(opts, rf)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if reg == nil {
-		return nil, fmt.Errorf("agent auto-discovery: NetworkState is nil")
-	}
-	selector := &agent.Selector{
-		Topology:  reg,
-		Databases: reg,
-		Access:    reg,
-		Account:   routingAccount,
+		return nil, nil, fmt.Errorf("agent auto-discovery: NetworkState is nil")
 	}
 	endpointTLS, err := endpointTLSConfig(cfg, func() (registry.Topology, error) { return reg, nil })
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	discovery := &agentDiscovery{
+		selector: &agent.Selector{
+			Topology:  reg,
+			Databases: reg,
+			Access:    reg,
+			Account:   routingAccount,
+		},
+		dial: func(ctx context.Context, addr string) (*chproto.Codec, error) {
+			return dialEndpoint(ctx, addr, cfg.DialTimeout.Duration, endpointTLS)
+		},
 	}
 	log.Infow("agent proxy mode: signing queries with NetworkState upstream auto-discovery",
 		"signer_address", signerAddress,
@@ -1474,7 +1497,8 @@ func buildAgentDialer(opts Options, rf *redisFactory, signerAddress, routingAcco
 	return func(ctx context.Context, sess chsession.Session) (*chproto.Codec, error) {
 		// The dialer runs after OnHello, so the database the client opened
 		// the session with is recorded by now. No indexer relays a session
-		// to the host of its database any more: the agent dials the host.
+		// to the host of its database any more: the agent dials the host, here
+		// and when a later USE names another database (agent.Rehomer).
 		database := ""
 		if sess != nil && sess.State() != nil {
 			database = sess.State().LogicalDatabaseName()
@@ -1483,7 +1507,7 @@ func buildAgentDialer(opts Options, rf *redisFactory, signerAddress, routingAcco
 		// the cost is a single syscall per session — negligible against
 		// the TCP dial that follows.
 		r := rand.New(rand.NewSource(time.Now().UnixNano()))
-		choice, err := selector.PickFor(ctx, database, r)
+		choice, err := discovery.selector.PickFor(ctx, database, r)
 		if err != nil {
 			return nil, fmt.Errorf("agent select upstream: %w", err)
 		}
@@ -1496,8 +1520,8 @@ func buildAgentDialer(opts Options, rf *redisFactory, signerAddress, routingAcco
 				"routing_account", routingAccount, "indexer_id", choice.IndexerId, "addr", choice.Addr())
 			obs.AgentBootstrapFallback()
 		}
-		return dialEndpoint(ctx, choice.Addr(), cfg.DialTimeout.Duration, endpointTLS)
-	}, nil
+		return discovery.dial(ctx, choice.Addr())
+	}, discovery, nil
 }
 
 // dialRaw dials a configured plaintext upstream (a local ClickHouse or a

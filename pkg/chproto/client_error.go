@@ -25,6 +25,9 @@ const (
 	// CodeQuotaExceeded is QUOTA_EXCEEDED: the user is over a quota and may
 	// retry later.
 	CodeQuotaExceeded int32 = 201
+	// CodeNetworkError is NETWORK_ERROR: a server the query needs could not be
+	// found or reached.
+	CodeNetworkError int32 = 210
 )
 
 // ClientError lets a plugin choose the ClickHouse exception code and exact

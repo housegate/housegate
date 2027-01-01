@@ -153,6 +153,26 @@ didn't, the server would reject with "no token".
   bootstrap tier fires; query still succeeds and the bootstrap counter
   increments by ≥ 1.
 
+### Agent session move on USE ([agent_use_rehome_test.go](agent_use_rehome_test.go))
+
+An agent that discovers its upstream, in front of two server-mode
+housegates that host one database each. No registry names an indexer
+signer, so neither server takes a session relayed by the other: only the
+agent can bring a session to the other host.
+
+- `TestAgent_UseMovesTheSessionToTheHost` — `USE` of the other server's
+  database, then reads and writes there, and a `USE` back.
+- `TestAgent_UseReachesTheHostWithoutADatabase` — the same from a session
+  that opened without a database.
+- `TestAgent_AUseThatCannotMoveLeavesTheSession` — the host refuses the
+  account, or cannot be reached: the `USE` fails with the reason and the
+  session goes on, on the same ClickHouse connection.
+- `TestAgent_ServerStateKeepsTheSession` — a `SET` and a temporary table
+  keep the session on its server.
+- `TestAgent_UseWithTheOfficialClient` — the same through
+  `clickhouse-client`, which names its current database in a setting of
+  every query since 26.8.
+
 ### Peer-trust / cross-housegate routing ([peer_envelope_test.go](peer_envelope_test.go), [forward_test.go](forward_test.go), [route_envelope_test.go](route_envelope_test.go))
 
 The three envelope/forward paths that move a session between housegate

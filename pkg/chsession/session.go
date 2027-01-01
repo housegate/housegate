@@ -82,6 +82,20 @@ type Session interface {
 	SwitchUpstream(ctx context.Context, newUp *chproto.Codec, hello *chproto.ClientHello) error
 }
 
+// ConfirmedSwitcher is implemented by the sessions New returns. It is not part
+// of Session, so that an implementation of Session elsewhere keeps compiling.
+type ConfirmedSwitcher interface {
+	// SwitchUpstreamConfirmed is SwitchUpstream with a last check on the new
+	// server before the session moves. confirm runs once the handshake is
+	// complete and its revision and timezone are accepted; it may exchange
+	// whole queries over newUp, which no one else reads or writes yet, and must
+	// leave it at a packet boundary. The ctx of the switch bounds it too. When
+	// it returns an error the switch fails like any other: newUp is closed, the
+	// old upstream stays bound, the session state is untouched, and errors.Is
+	// and errors.As find confirm's error in the result.
+	SwitchUpstreamConfirmed(ctx context.Context, newUp *chproto.Codec, hello *chproto.ClientHello, confirm func(ctx context.Context, newUp *chproto.Codec) error) error
+}
+
 type sessionImpl struct {
 	id         int64
 	state      *SessionState
@@ -208,6 +222,12 @@ func (s *sessionImpl) RebindToLocal(ctx context.Context, newUp *chproto.Codec, h
 
 // SwitchUpstream implements Session.SwitchUpstream.
 func (s *sessionImpl) SwitchUpstream(ctx context.Context, newUp *chproto.Codec, hello *chproto.ClientHello) error {
+	return s.SwitchUpstreamConfirmed(ctx, newUp, hello, nil)
+}
+
+// SwitchUpstreamConfirmed implements ConfirmedSwitcher. A nil confirm checks
+// nothing.
+func (s *sessionImpl) SwitchUpstreamConfirmed(ctx context.Context, newUp *chproto.Codec, hello *chproto.ClientHello, confirm func(context.Context, *chproto.Codec) error) error {
 	closeNew := func() {
 		if newUp == nil {
 			return
@@ -233,29 +253,32 @@ func (s *sessionImpl) SwitchUpstream(ctx context.Context, newUp *chproto.Codec, 
 	clamped := *hello
 	clamped.ProtocolVersion = snap.ClientRevision
 
-	hs, err := s.handshakeWithContext(ctx, newUp, &clamped)
+	hs, err := s.handshakeWithContext(ctx, newUp, &clamped, func(hs upstreamHandshake) error {
+		if hs.rev != snap.ClientRevision {
+			return fmt.Errorf("%w: switch-upstream negotiated %d, client leg uses %d", ErrUpstreamRevisionTooLow, hs.rev, snap.ClientRevision)
+		}
+		if snap.Timezone != "" && hs.serverHello.Timezone != snap.Timezone {
+			return fmt.Errorf("%w: switch-upstream server timezone %q, client received %q", ErrUpstreamTimezoneMismatch, hs.serverHello.Timezone, snap.Timezone)
+		}
+		if confirm != nil {
+			return confirm(ctx, newUp)
+		}
+		return nil
+	})
 	if err != nil {
 		closeNew()
 		return err
-	}
-	if hs.rev != snap.ClientRevision {
-		closeNew()
-		return fmt.Errorf("%w: switch-upstream negotiated %d, client leg uses %d", ErrUpstreamRevisionTooLow, hs.rev, snap.ClientRevision)
-	}
-	if snap.Timezone != "" && hs.serverHello.Timezone != snap.Timezone {
-		closeNew()
-		return fmt.Errorf("%w: switch-upstream server timezone %q, client received %q", ErrUpstreamTimezoneMismatch, hs.serverHello.Timezone, snap.Timezone)
 	}
 	s.state.SetUpstreamHello(hs.upstreamHello)
 	s.swapAndCloseOld(newUp)
 	return nil
 }
 
-// handshakeWithContext runs handshakeNewUpstream bounded by ctx: the ctx
-// deadline becomes the conn deadline (cleared afterwards) and a ctx
-// cancellation closes the conn to unblock the exchange. The caller owns
+// handshakeWithContext runs handshakeNewUpstream and then accept bounded by
+// ctx: the ctx deadline becomes the conn deadline (cleared afterwards) and a
+// ctx cancellation closes the conn to unblock the exchange. The caller owns
 // newUp and closes it on error.
-func (s *sessionImpl) handshakeWithContext(ctx context.Context, newUp *chproto.Codec, hello *chproto.ClientHello) (upstreamHandshake, error) {
+func (s *sessionImpl) handshakeWithContext(ctx context.Context, newUp *chproto.Codec, hello *chproto.ClientHello, accept func(upstreamHandshake) error) (upstreamHandshake, error) {
 	if err := ctx.Err(); err != nil {
 		return upstreamHandshake{}, fmt.Errorf("switch-upstream: %w", err)
 	}
@@ -269,6 +292,9 @@ func (s *sessionImpl) handshakeWithContext(ctx context.Context, newUp *chproto.C
 		}
 	})
 	hs, err := s.handshakeNewUpstream(newUp, hello, "switch-upstream")
+	if err == nil {
+		err = accept(hs)
+	}
 	if !stop() {
 		// ctx ended during the exchange: the conn is closed or being closed.
 		if err != nil {

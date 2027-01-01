@@ -22,7 +22,7 @@ var ErrNoNetworkState = errors.New("agent selector: no network state")
 // hosts it (PickFor). A server whose registry trusts no indexer signer
 // refuses a session that another indexer relays to it, so on such a network
 // a session that lands elsewhere is not moved to the host: the agent has to
-// choose it.
+// choose it. A later USE of another database is the Rehomer's.
 //
 // For a session without a database, or one the registry does not know, the
 // selection is two-tier:
@@ -55,8 +55,8 @@ type Selector struct {
 
 // Choice records which indexer was selected and how. Callers use
 // IsBootstrap to decide whether to emit a fallback log line + metric.
-// IsHost marks a choice made for the session's database (PickFor): the
-// indexer hosts it, whatever the account's permissions are.
+// IsHost marks a choice made for a database (HostOf, PickFor): the indexer
+// hosts it, whatever the account's permissions are.
 type Choice struct {
 	IndexerId   uint64
 	Address     registry.ProxyAddress
@@ -70,26 +70,36 @@ func (c Choice) Addr() string {
 }
 
 // PickFor chooses the indexer for a session that opened with database
-// selected: the indexer hosting it. The account's permissions are not
-// consulted, so a database the account may read through a grant to everyone
-// is reached too, and a session the host will refuse is refused by the host,
-// with its own error.
+// selected: the indexer hosting it (HostOf). Without a database, or with one
+// the registry does not host, it falls back to Pick.
 //
-// Without a database, or with one the registry does not host (a name that is
-// not a logical database, one created a moment ago, one that is being
-// deleted), it falls back to Pick.
-//
-// A lookup that fails is an error (wrapping plugin.ErrUpstreamNotResolved),
-// not a fallback and not a reason to fail over to a replica: the session named a
-// database, and on a network whose servers take no relayed session another
-// indexer cannot serve it, so a random pick would only turn a failed lookup
-// into a misleading refusal. The same holds for a database whose host is
-// unknown or advertises no housegate address. A registry that cannot tell a
-// failed lookup from a miss (no registry.DatabaseHosting) is asked with Get,
-// and what it cannot place falls back.
+// A lookup that fails is an error, not a fallback and not a reason to fail over
+// to a replica: the session named a database, and on a network whose servers
+// take no relayed session another indexer cannot serve it, so a random pick
+// would only turn a failed lookup into a misleading refusal.
 func (s *Selector) PickFor(ctx context.Context, database string, r *rand.Rand) (Choice, error) {
+	host, err := s.HostOf(ctx, database)
+	if err != nil || host.IsHost {
+		return host, err
+	}
+	return s.Pick(r)
+}
+
+// HostOf returns the indexer hosting database, marked IsHost. The account's
+// permissions are not consulted, so a database the account may read through a
+// grant to everyone is reached too, and a session the host will refuse is
+// refused by the host, with its own error.
+//
+// A database the registry does not host (none, a name that is not a logical
+// database, one created a moment ago, one that is being deleted) is the zero
+// Choice without an error. A failed lookup is an error wrapping
+// plugin.ErrUpstreamNotResolved, and so is a database whose host is unknown or
+// advertises no housegate address. A registry that cannot tell a failed lookup
+// from a miss (no registry.DatabaseHosting) is asked with Get, and what it
+// cannot place counts as not hosted.
+func (s *Selector) HostOf(ctx context.Context, database string) (Choice, error) {
 	if database == "" || s.Topology == nil || s.Databases == nil {
-		return s.Pick(r)
+		return Choice{}, nil
 	}
 	if hosting, ok := s.Databases.(registry.DatabaseHosting); ok {
 		addr, indexerID, hosted, err := hosting.DatabaseHosting(ctx, database)
@@ -98,10 +108,10 @@ func (s *Selector) PickFor(ctx context.Context, database string, r *rand.Rand) (
 			// owner and move the session to a replica.
 			return Choice{}, fmt.Errorf("resolve the indexer hosting database %s: %w: %w", database, plugin.ErrUpstreamNotResolved, err)
 		}
-		if hosted {
-			return Choice{IndexerId: indexerID, Address: addr, IsHost: true}, nil
+		if !hosted {
+			return Choice{}, nil
 		}
-		return s.Pick(r)
+		return Choice{IndexerId: indexerID, Address: addr, IsHost: true}, nil
 	}
 	// A database that is being deleted is not routed to, like one that does
 	// not exist (registry.Database.PendingDelete).
@@ -110,7 +120,7 @@ func (s *Selector) PickFor(ctx context.Context, database string, r *rand.Rand) (
 			return Choice{IndexerId: info.IndexerId, Address: addr, IsHost: true}, nil
 		}
 	}
-	return s.Pick(r)
+	return Choice{}, nil
 }
 
 // dialable reports whether addr names a housegate endpoint: a host and a

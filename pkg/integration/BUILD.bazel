@@ -5,6 +5,7 @@ go_test(
     srcs = [
         "agent_local_default_test.go",
         "agent_test.go",
+        "agent_use_rehome_test.go",
         "auth_test.go",
         "cancel_test.go",
         "chunked_addendum_test.go",

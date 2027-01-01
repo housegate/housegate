@@ -697,7 +697,15 @@ func (f *ownerFlag) ValidateStandalone(cfg *config.Config) error {
 
 当 `agent.upstream` 留空时，[`pkg/plugins/agent.Selector`](pkg/plugins/agent/upstream_select.go) 会按 `network_state.source` 在每个 session 挑一个 server-mode peer。
 
-**先看会话的数据库。** 会话打开时选了数据库（`clickhouse-client --database <db>`），agent 直接拨托管它的 indexer。这一步不看账户权限：通过公开授权可读的库同样能到达，宿主要拒绝的会话由宿主拒绝。在服务端不信任任何 indexer signer、因而不接受其他 indexer 转来的会话的网络上，这是到达正确宿主的唯一办法，所以连接时要选好数据库。会话中途的 `USE <db>` 不会迁移会话，引用其他库的表的语句也不会：那个库在别的 indexer 上时两者都会失败，需要选好数据库重新连接。刚创建的库要过几秒 network state 才认识，在那之前选它的会话按下面的两层算法挑，可能落到别处。
+**先看会话的数据库。** 会话打开时选了数据库（`clickhouse-client --database <db>`），agent 直接拨托管它的 indexer。这一步不看账户权限：通过公开授权可读的库同样能到达，宿主要拒绝的会话由宿主拒绝。在服务端不信任任何 indexer signer、因而不接受其他 indexer 转来的会话的网络上，这是到达正确宿主的唯一办法：落到别处的会话，服务端不会替它迁移。刚创建的库要过几秒 network state 才认识，在那之前选它的会话按下面的两层算法挑，可能落到别处。
+
+**会话中途的 `USE <db>` 会迁移会话**，条件是那个库托管在别的 indexer 上。agent 先连上那台 indexer，让它先回答这条 `USE`，它接受了才把会话迁过去，并关闭到原 indexer 的连接。失败时只有这条 `USE` 失败，会话留在原来的 indexer、原来的库继续：
+
+- 宿主拒绝这条 `USE`（例如账户没有权限）：客户端收到宿主自己的错误。
+- network state 查不到，或宿主未知、没有公布 HouseGate 地址、连不上：错误码 210，附原因。
+- 会话里有只存在于当前服务端的东西：执行成功的 `SET`、临时表、事务，或者 agent 不跟随的写法（如 `USE DATABASE <db>`）的效果。错误码 392，并提示用 `--database <db>` 重新连接。
+
+network state 不托管的库，`USE` 由当前 indexer 回答。引用其他库的表的语句（`SELECT ... FROM db2.t`）不会迁移会话：在服务端不信任任何 indexer signer 的网络上，那个库在别的 indexer 上时语句会失败，请先 `USE` 那个库。
 
 没有数据库，或 network state 不托管的名字（`default`、`system`、刚创建或正在删除的库）时，按两层算法。查询失败则不回落：network state 查不到，或库的宿主未知、没有公布 HouseGate 地址时，会话以 `agent select upstream: resolve the indexer hosting database <db>: ...` 被拒，而不是被送到服务不了它的 indexer。
 
@@ -719,7 +727,7 @@ default:                     return error("no bound indexers")
 
 Bootstrap 路径会打 warn 日志，并把 Prometheus counter `clickhouse_proxy_agent_bootstrap_fallback_total` 自增 1，方便运维识别那些不该走 bootstrap 路径的账户。
 
-在选定 tier 内做随机选择既能均衡负载，也免费送一个 fail-over 机制（下一次 session 重新 roll）。固定 `agent.upstream` 仍然有效，作为显式的 override。
+在选定 tier 内做随机选择既能均衡负载，也免费送一个 fail-over 机制（下一次 session 重新 roll）。固定 `agent.upstream` 仍然有效，作为显式的 override；这时 `USE` 不会迁移会话。
 
 ## 跨分片 `remote()` 信封
 

@@ -4,6 +4,7 @@ go_library(
     name = "agent",
     srcs = [
         "config.go",
+        "rehome.go",
         "signer.go",
         "upstream_select.go",
     ],
@@ -12,9 +13,12 @@ go_library(
     deps = [
         "//pkg/auth",
         "//pkg/chproto",
+        "//pkg/chsession",
         "//pkg/log",
         "//pkg/plugin",
         "//pkg/registry",
+        "//pkg/sqlsurface",
+        "@com_github_clickhouse_ch_go//proto",
         "@com_github_ethereum_go_ethereum//common",
     ],
 )
@@ -22,6 +26,7 @@ go_library(
 go_test(
     name = "agent_test",
     srcs = [
+        "rehome_test.go",
         "signer_test.go",
         "upstream_select_test.go",
     ],
@@ -33,6 +38,7 @@ go_test(
         "//pkg/network",
         "//pkg/plugin",
         "//pkg/registry",
+        "@com_github_clickhouse_ch_go//proto",
         "@org_golang_x_crypto//sha3",
     ],
 )
