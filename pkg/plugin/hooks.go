@@ -28,7 +28,8 @@ import (
 //     withheld from ordinary upstream.
 //   - OnQueryAbort — when Relay rejects a query lifecycle, including after a
 //     Query or earlier Data packets have already reached upstream.
-//   - OnQuerySuccess — after an isolated upstream EndOfStream packet.
+//   - OnQuerySuccess — after an isolated upstream EndOfStream packet, or after
+//     a QueryContext.MoveUpstream plan read one.
 //   - OnQueryComplete — once per Query when its lifecycle ends
 //     (rejected, forward failed, or upstream produced EndOfStream /
 //     Exception).

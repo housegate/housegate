@@ -17,6 +17,7 @@ go_library(
     importpath = "github.com/housegate/housegate/pkg/rewriter",
     visibility = ["//visibility:public"],
     deps = [
+        "//pkg/chproto",
         "//pkg/cluster",
         "//pkg/credentials",
         "//pkg/log",

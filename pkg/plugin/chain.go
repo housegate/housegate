@@ -218,6 +218,10 @@ func (c *PluginChain) runQueryFrom(ctx context.Context, qctx *QueryContext, star
 		if qctx.QueryOnly != nil && (qctx.DeferredInsert != nil || qctx.SuppressUpstreamExecution || qctx.AbortWithSuccess) {
 			return fmt.Errorf("query-only conflicts with another query ownership plan")
 		}
+		if qctx.MoveUpstream != nil && !allowSuspend {
+			// Relay runs the plan before a preparation, never after one.
+			return fmt.Errorf("upstream move installed during query continuation")
+		}
 	}
 	if qctx.ForwardingAuthorization && (qctx.Authorization != nil || qctx.Query == nil || qctx.Query.Body != qctx.OriginalSQL || !qctx.Authenticated || qctx.AbortWithSuccess || qctx.SuppressUpstreamExecution || qctx.QueryOnly != nil || qctx.DeferredInsert != nil || qctx.SynthesizedInsert != nil) {
 		return fmt.Errorf("database authorization must reach the execution host unchanged")

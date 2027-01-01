@@ -46,6 +46,7 @@ var chainPlugins = map[string]string{
 	"pkg/plugins/tablepolicy.BeforeRewrite":     "physical_table_policy",
 	"pkg/plugins/tablepolicy.AfterRewrite":      "table_policy",
 	"pkg/plugins/agent.Plugin":                  "agent",
+	"pkg/plugins/agent.Rehomer":                 "rehome",
 	"pkg/plugins/auth.Plugin":                   "auth",
 	"pkg/plugins/commitgate.AuthorizationGuard": "database_authorization",
 	"pkg/plugins/commitgate.Plugin":             "commitgate",
@@ -287,7 +288,8 @@ func buildAgentChain(t *testing.T, change func(*config.Config)) *plugin.PluginCh
 }
 
 // TestAgentChainOrder_StorageIntegrityOff has no statement plugin.
-// Materialization and the read mode do not depend on it.
+// Materialization and the read mode do not depend on it. The agent has
+// agent.upstream, so its sessions stay on that server: no rehome.
 func TestAgentChainOrder_StorageIntegrityOff(t *testing.T) {
 	all := map[string][]string{
 		"conn":                        {"metrics"},
@@ -327,4 +329,25 @@ func TestAgentChainOrder_StorageIntegrityOff(t *testing.T) {
 			requireChain(t, buildAgentChain(t, tc.change), without(t, all, tc.absent))
 		})
 	}
+}
+
+// TestAgentChainOrder_DiscoveredUpstream has no agent.upstream: sessionstate
+// records the database the dialer chooses the indexer by, and rehome moves the
+// session when a USE names a database of another indexer.
+func TestAgentChainOrder_DiscoveredUpstream(t *testing.T) {
+	requireChain(t, buildAgentChain(t, func(c *config.Config) { c.Agent.Upstream = "" }), map[string][]string{
+		"conn":                        {"metrics"},
+		"hello":                       {"sessionstate"},
+		"handshake_complete":          {"metrics"},
+		"query":                       {"materialize", "si_read_mode", "rehome", "agent", "metrics"},
+		"strict_data":                 nil,
+		"data":                        nil,
+		"exception":                   {"rehome", "metrics"},
+		"query_input_complete_strict": nil,
+		"query_input_complete":        nil,
+		"query_abort":                 {"rehome"},
+		"query_success":               {"rehome"},
+		"query_complete":              nil,
+		"close":                       {"rehome"},
+	})
 }
