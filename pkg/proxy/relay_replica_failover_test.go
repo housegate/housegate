@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -93,6 +94,8 @@ type fakeConn struct {
 	up    *fakeUpstream
 	conn  net.Conn
 	codec *chproto.Codec
+	// timezone is the one hello reports; empty means UTC.
+	timezone string
 }
 
 // hello reads the ClientHello and answers a ServerHello named name.
@@ -109,7 +112,7 @@ func (c *fakeConn) hello(name string) bool {
 	c.up.hellos = append(c.up.hellos, *h)
 	c.up.mu.Unlock()
 	var b proto.Buffer
-	(&proto.ServerHello{Name: name, Major: 24, Minor: 1, Revision: deferredTestRev, Timezone: "UTC", DisplayName: name}).EncodeAware(&b, deferredTestRev)
+	(&proto.ServerHello{Name: name, Major: 24, Minor: 1, Revision: deferredTestRev, Timezone: cmp.Or(c.timezone, "UTC"), DisplayName: name}).EncodeAware(&b, deferredTestRev)
 	if _, err := c.conn.Write(b.Buf); err != nil {
 		return false
 	}
@@ -166,6 +169,14 @@ func replicaServes(c *fakeConn) {
 		}
 		c.progress()
 		c.endOfStream()
+	}
+}
+
+// replicaServesIn is replicaServes on a server in timezone.
+func replicaServesIn(timezone string) func(*fakeConn) {
+	return func(c *fakeConn) {
+		c.timezone = timezone
+		replicaServes(c)
 	}
 }
 
@@ -905,6 +916,26 @@ func TestAgentTriesTheNextCandidateWhenOneCannotServeTheRead(t *testing.T) {
 			t.Fatalf("after the failover found no replica: answer %v, exception %v, err %v", types, exc, err)
 		}
 	})
+}
+
+// TestAgentFailsOverOnlyToAServerInTheClientsTimezone: the client reads and
+// writes DateTime text in the timezone of its first server, so a server in
+// another one is passed over before it gets the read. One that calls the same
+// timezone by another name serves it.
+func TestAgentFailsOverOnlyToAServerInTheClientsTimezone(t *testing.T) {
+	owner := startFakeUpstream(t, ownerQuarantined)
+	tokyo := startFakeUpstream(t, replicaServesIn("Asia/Tokyo"))
+	utc := startFakeUpstream(t, replicaServesIn("Etc/UTC"))
+	f := &fakeFailover{candidates: []string{tokyo.addr, utc.addr}}
+	c := startFailoverRelay(t, owner.addr, f, nil, nil)
+	c.mustHello("owner")
+	c.mustServe("q1", "SELECT count() FROM t")
+	if hellos, queries := tokyo.seen(); len(hellos) != 1 || len(queries) != 0 {
+		t.Fatalf("the server in another timezone got %d hellos and the queries %+v, want a hello only", len(hellos), queries)
+	}
+	if got := c.upstreamAddress(); got != utc.addr {
+		t.Fatalf("session upstream = %q, want the server in Etc/UTC %q", got, utc.addr)
+	}
 }
 
 // TestClassifyFailoverStatementReadsTheMainStatementAfterWith: a WITH-led

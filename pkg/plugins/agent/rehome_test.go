@@ -401,6 +401,16 @@ func TestRehomer_MovesOnceTheHostAcceptedTheUse(t *testing.T) {
 	}
 }
 
+// The ClickHouse image reports the timezone UTC, a server on a Debian or Ubuntu
+// host Etc/UTC. That is one timezone, so a session moves from one to the other.
+func TestRehomer_MovesBetweenTheNamesOfUTC(t *testing.T) {
+	host := startFakeHost(t, "Etc/UTC", acceptAll)
+	r := newRehomeTest(t, host) // its first server reported UTC
+	r.run("USE db2")
+	r.requireOn(host)
+	r.requireDatabases("db2", "db2", "db2")
+}
+
 // Every spelling that ParseUseDatabaseStrict reads is followed, by its decoded
 // name.
 func TestRehomer_FollowsEverySpellingOfAStandaloneUse(t *testing.T) {

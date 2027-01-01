@@ -315,7 +315,7 @@ func (r *Relay) prepareReadCandidate(ctx context.Context, addr, database string,
 		switch {
 		case rev != snap.ClientRevision:
 			err = fmt.Errorf("negotiated revision %d, the client leg uses %d", rev, snap.ClientRevision)
-		case snap.Timezone != "" && srv.Timezone != snap.Timezone:
+		case !snap.AcceptsTimezone(srv.Timezone):
 			err = fmt.Errorf("server timezone %q, the client received %q", srv.Timezone, snap.Timezone)
 		default:
 			up.SetRevision(rev)

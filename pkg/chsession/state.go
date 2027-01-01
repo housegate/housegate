@@ -313,6 +313,26 @@ func (s *SessionState) Snapshot() SessionStateSnapshot {
 	return snap
 }
 
+// AcceptsTimezone reports whether the session can go on at a server whose
+// ServerHello names timezone server. The client learned a timezone at its own
+// handshake and reads and writes DateTime text in it, so the next server must
+// be in the same one; a session that recorded none accepts any. Timezones are
+// compared by name, except that all names of UTC are one: the ClickHouse image
+// reports UTC, a server that takes it from a Debian or Ubuntu host Etc/UTC.
+func (s SessionStateSnapshot) AcceptsTimezone(server string) bool {
+	return s.Timezone == "" || s.Timezone == server || isUTC(s.Timezone) && isUTC(server)
+}
+
+// isUTC reports whether timezone is Etc/UTC or a name that the tz database
+// links to it. GMT is a timezone of its own there.
+func isUTC(timezone string) bool {
+	switch timezone {
+	case "UTC", "UCT", "Universal", "Zulu", "Etc/UTC", "Etc/UCT", "Etc/Universal", "Etc/Zulu":
+		return true
+	}
+	return false
+}
+
 // Account returns the authenticated account address (Identity.UserID).
 // Empty when no auth has run. Implements pkg/rewriter.Session.
 func (s *SessionState) Account() string {

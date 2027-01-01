@@ -682,19 +682,50 @@ func TestSession_SwitchUpstreamRefusesADifferentTimezone(t *testing.T) {
 
 func TestSession_SwitchUpstreamAcceptsTheSameTimezone(t *testing.T) {
 	const rev = chproto.RevisionMinAddendum
-	sess, _ := boundSession(t)
-	sess.State().ClientRevision = rev
-	sess.State().Timezone = "UTC"
-	serverConn, clientConn := net.Pipe()
-	hellos := make(chan *chproto.ClientHello, 1)
-	switchServerWith(t, serverConn, proto.ServerHello{Name: "switch-target", Major: 24, Minor: 1, Revision: rev, Timezone: "UTC"}, hellos)
-	newUp := chproto.NewCodec(clientConn, chproto.DirToUpstream)
+	for _, timezone := range []string{"UTC", "Etc/UTC"} {
+		t.Run(timezone, func(t *testing.T) {
+			sess, _ := boundSession(t)
+			sess.State().ClientRevision = rev
+			sess.State().Timezone = "UTC"
+			serverConn, clientConn := net.Pipe()
+			hellos := make(chan *chproto.ClientHello, 1)
+			switchServerWith(t, serverConn, proto.ServerHello{Name: "switch-target", Major: 24, Minor: 1, Revision: rev, Timezone: timezone}, hellos)
+			newUp := chproto.NewCodec(clientConn, chproto.DirToUpstream)
 
-	if err := sess.SwitchUpstream(context.Background(), newUp, &chproto.ClientHello{ProtocolVersion: rev}); err != nil {
-		t.Fatalf("SwitchUpstream: %v", err)
+			if err := sess.SwitchUpstream(context.Background(), newUp, &chproto.ClientHello{ProtocolVersion: rev}); err != nil {
+				t.Fatalf("SwitchUpstream: %v", err)
+			}
+			if sess.Upstream() != newUp {
+				t.Fatal("upstream not switched")
+			}
+		})
 	}
-	if sess.Upstream() != newUp {
-		t.Fatal("upstream not switched")
+}
+
+func TestSessionStateSnapshot_AcceptsTimezone(t *testing.T) {
+	// What system.time_zones of ClickHouse lists for UTC.
+	utc := []string{"UTC", "UCT", "Universal", "Zulu", "Etc/UTC", "Etc/UCT", "Etc/Universal", "Etc/Zulu"}
+	for _, client := range utc {
+		for _, server := range utc {
+			if !(SessionStateSnapshot{Timezone: client}).AcceptsTimezone(server) {
+				t.Errorf("a client in %s is refused by a server in %s", client, server)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		client, server string
+		want           bool
+	}{
+		{client: "Asia/Tokyo", server: "Asia/Tokyo", want: true},
+		{client: "", server: "Asia/Tokyo", want: true}, // the session recorded none
+		{client: "UTC", server: "Asia/Tokyo"},
+		{client: "Asia/Tokyo", server: "Etc/UTC"},
+		{client: "UTC", server: "Europe/London"}, // the same clock in winter only
+		{client: "UTC", server: ""},
+	} {
+		if got := (SessionStateSnapshot{Timezone: tc.client}).AcceptsTimezone(tc.server); got != tc.want {
+			t.Errorf("client %q, server %q: accepted = %v, want %v", tc.client, tc.server, got, tc.want)
+		}
 	}
 }
 

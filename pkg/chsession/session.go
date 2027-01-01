@@ -265,7 +265,7 @@ func (s *sessionImpl) SwitchUpstreamConfirmed(ctx context.Context, newUp *chprot
 		if hs.rev != snap.ClientRevision {
 			return fmt.Errorf("%w: switch-upstream negotiated %d, client leg uses %d", ErrUpstreamRevisionTooLow, hs.rev, snap.ClientRevision)
 		}
-		if snap.Timezone != "" && hs.serverHello.Timezone != snap.Timezone {
+		if !snap.AcceptsTimezone(hs.serverHello.Timezone) {
 			return fmt.Errorf("%w: switch-upstream server timezone %q, client received %q", ErrUpstreamTimezoneMismatch, hs.serverHello.Timezone, snap.Timezone)
 		}
 		if confirm != nil {
