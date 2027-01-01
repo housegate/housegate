@@ -9,8 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ClickHouse/ch-go/proto"
-
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/log"
@@ -330,23 +328,30 @@ func leftNothing(leaves string, exc *chproto.Exception) bool {
 	if strings.HasPrefix(exc.Message, chproto.RewriterRefusalPrefix) || strings.HasPrefix(exc.Message, chproto.CommitGateRefusalPrefix) {
 		return true // the statement did not reach ClickHouse
 	}
-	// A code alone is no proof: a SELECT can fail with any (throwIf), and with that
-	// of a syntax error for the rows that it reads.
-	says := func(code proto.Error, text string) bool {
-		return exc.Code == code && strings.Contains(exc.Message, text)
-	}
 	switch leaves {
 	case "SET", "BEGIN", "START", unfollowedUse:
 		return true // these take effect as a whole or not at all
 	case temporaryTable:
 		// A server's rewriter may put the table in a database. ClickHouse makes no
 		// temporary table there.
-		return says(proto.ErrBadDatabaseForTemporaryTable, "cannot be inside a database")
+		return slices.Contains(temporaryTableInDatabase, exc.Message)
 	case severalSettings, statementChain, unreadable, "RESTORE", "EXECUTE":
 		return false
 	}
-	// A statement the agent does not know is, more often than not, a typo.
-	return says(proto.ErrSyntaxError, "Syntax error")
+	// A statement the agent does not know is, more often than not, a typo. One that
+	// runs can fail with a syntax error too (formatQuery), but then ClickHouse goes
+	// on to name the expression that it was executing.
+	return strings.HasPrefix(exc.Message, "DB::Exception: Syntax error: failed at position ") &&
+		!strings.Contains(exc.Message, ": while executing ")
+}
+
+// temporaryTableInDatabase is what ClickHouse says, up to 25.8 and since, when it
+// makes no temporary table because its name has a database. Only the message as a
+// whole shows that: the query that fills a table can fail with the same code (442)
+// and the same words (throwIf), to which ClickHouse then adds the expression.
+var temporaryTableInDatabase = []string{
+	"DB::Exception: Temporary tables cannot be inside a database. You should not specify a database for a temporary table.",
+	"DB::Exception: Temporary objects (tables/views) cannot be inside a database. You should not specify a database for a temporary objects.",
 }
 
 // What leaves nothing in the server's session: statements, by their first word,
@@ -390,9 +395,8 @@ func firstState(sql string) string {
 		return ""
 	case words[0] == "USE":
 		return unfollowedUse
-	case words[0] == "SET" && (strings.Contains(sql, ",") || strings.Contains(strings.ToUpper(sql), "PROFILE")):
-		// SET profile = ... has the settings of the profile.
-		return severalSettings
+	case words[0] == "SET":
+		return setState(sql)
 	case words[0] != "CREATE" && words[0] != "ATTACH" && words[0] != "REPLACE":
 		return words[0]
 	}
@@ -418,6 +422,22 @@ func firstState(sql string) string {
 	return words[0] + " " + object[0]
 }
 
+// setState is serverState for a SET. One with a comma counts as several settings,
+// even if the comma is in a value (a map), and so does SET profile = ..., which has
+// those of the profile.
+func setState(sql string) string {
+	surfaces, err := scan(sql)
+	if err != nil {
+		return unreadable
+	}
+	for _, token := range surfaces.Tokens {
+		if token.Kind != sqlsurface.TokenString && (token.Text == "," || token.Text == "profile") {
+			return severalSettings
+		}
+	}
+	return "SET"
+}
+
 // isChain reports whether sql is several statements in one, <statement> PARALLEL
 // WITH <statement>. Any statement can be part of it, a SET or a USE too, and has
 // its effect even if another one fails.
@@ -429,7 +449,7 @@ func isChain(sql string, firstLeaves bool) (bool, error) {
 	if !strings.Contains(strings.ToUpper(sql), "PARALLEL") || carriesRows(sql) {
 		return false, nil // without reading all of it
 	}
-	surfaces, err := sqlsurface.ScanWith(sql, sqlsurface.Options{AllowStringEscapes: true, DecodeIdentifierEscapes: true})
+	surfaces, err := scan(sql)
 	if err != nil {
 		return false, err
 	}
@@ -444,6 +464,11 @@ func isChain(sql string, firstLeaves bool) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// scan reads all of sql, with the escapes that ClickHouse takes.
+func scan(sql string) (sqlsurface.Surfaces, error) {
+	return sqlsurface.ScanWith(sql, sqlsurface.Options{AllowStringEscapes: true, DecodeIdentifierEscapes: true})
 }
 
 // carriesRows reports whether sql is INSERT INTO <table> [(<columns>)] FORMAT

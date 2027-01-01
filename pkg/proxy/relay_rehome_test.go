@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/ch-go/proto"
+
 	"github.com/housegate/housegate/pkg/chproto"
 	"github.com/housegate/housegate/pkg/chsession"
 	"github.com/housegate/housegate/pkg/network"
@@ -80,6 +82,9 @@ func chainOf(plugins ...any) *plugin.PluginChain {
 		}
 		if h, ok := p.(plugin.QueryPlugin); ok {
 			c.QueryPlugins = append(c.QueryPlugins, h)
+		}
+		if h, ok := p.(plugin.StrictDataPlugin); ok {
+			c.StrictDataPlugins = append(c.StrictDataPlugins, h)
 		}
 		if h, ok := p.(plugin.ExceptionPlugin); ok {
 			c.ExceptionPlugins = append(c.ExceptionPlugins, h)
@@ -397,8 +402,8 @@ func TestRehome_WhichStatementsKeepTheSession(t *testing.T) {
 		{name: "a temporary table that the server's commit gate refused", statement: fill, failure: refusedByTheCommitGate},
 		{name: "a temporary table that the server's rewriter put in a database", statement: fill,
 			failure: &chproto.Exception{Code: 442, Message: "DB::Exception: Temporary objects (tables/views) cannot be inside a database. You should not specify a database for a temporary objects."}},
-		{name: "a temporary table whose creation failed with the code of that", statement: fill,
-			failure: &chproto.Exception{Code: 442, Message: "DB::Exception: bad row: while executing 'FUNCTION throwIf(equals(number, 5), 'bad row', 442)'"},
+		{name: "a temporary table whose creation failed with the code and the words of that", statement: fill,
+			failure: &chproto.Exception{Code: 442, Message: "DB::Exception: Temporary objects (tables/views) cannot be inside a database. You should not specify a database for a temporary objects.: while executing 'FUNCTION throwIf(equals(number, 5), ...)'"},
 			held:    "(a temporary table, which its failed creation may have left)"},
 		{name: "a SET beside a statement that failed", statement: "SELECT 1 PARALLEL WITH SET max_threads = 1",
 			failure: &chproto.Exception{Code: 80, Message: "DB::Exception: Query SELECT 1 can't be combined with other queries", Stack: "0. clickhouse"},
@@ -428,7 +433,10 @@ func TestRehome_WhichStatementsKeepTheSession(t *testing.T) {
 		{name: "a statement that only ClickHouse knows and that read bad rows", statement: "DECLARE x = (SELECT * FROM file('rows.values'))",
 			failure: &chproto.Exception{Code: 62, Message: "DB::Exception: Cannot parse expression of type Int8 here: +)"},
 			held:    "(DECLARE" + failed},
-		{name: "a typo", statement: "CRAETE TABLE t (x Int8)", failure: &chproto.Exception{Code: 62, Message: "DB::Exception: Syntax error: failed at position 1 (CRAETE)"}},
+		{name: "a statement that only ClickHouse knows and that met a syntax error while it ran", statement: "DECLARE x = (SELECT formatQuery(q) FROM queries)",
+			failure: &chproto.Exception{Code: 62, Message: "DB::Exception: Syntax error: failed at position 1 (selec): selec 1. Expected one of: Query, EXPLAIN: while executing 'FUNCTION formatQuery(q :: 0) -> formatQuery(q) String : 1'"},
+			held:    "(DECLARE" + failed},
+		{name: "a typo", statement: "CRAETE TABLE t (x Int8)", failure: &chproto.Exception{Code: 62, Message: "DB::Exception: Syntax error: failed at position 1 (CRAETE): CRAETE TABLE t (x Int8). Expected one of: Query, EXPLAIN"}},
 		{name: "a typo that the server's rewriter refused", statement: "CRAETE TABLE t (x Int8)", failure: refusedByTheRewriter},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -650,10 +658,15 @@ func TestRehome_ASessionWithAnUnaskedAnswerDoesNotMove(t *testing.T) {
 func TestRehome_TheOldConnectionAnswersNoLaterStatement(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		goodbye bool
+		goodbye func(*fakeConn) // the last packet of its server, if any
 	}{
 		{name: "it ends"},
-		{name: "its server sends an Exception first", goodbye: true},
+		{name: "its server sends an Exception first", goodbye: func(c *fakeConn) {
+			c.exception(209, "DB::NetException: Timeout exceeded while reading from socket")
+		}},
+		{name: "its server sends a result that the relay cannot decode first", goodbye: func(c *fakeConn) {
+			_ = c.codec.WriteRawPacket(aggregateStateDataPacket(t, deferredTestRev, proto.CompressionDisabled))
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			later := make(chan struct{}) // the next statement is under way
@@ -663,15 +676,15 @@ func TestRehome_TheOldConnectionAnswersNoLaterStatement(t *testing.T) {
 					return
 				}
 				<-later
-				if tc.goodbye {
-					c.exception(209, "DB::NetException: Timeout exceeded while reading from socket")
+				if tc.goodbye != nil {
+					tc.goodbye(c)
 				} else {
 					close(home.closing)
 				}
 				c.drain()
 			})
 			home.closing = make(chan struct{})
-			if tc.goodbye {
+			if tc.goodbye != nil {
 				t.Cleanup(func() { close(home.closing) })
 			}
 			host := startFakeUpstream(t, servesAs("host", func(q *chproto.Query) *chproto.ClientError {
@@ -817,11 +830,21 @@ func TestRelay_AScalarWithoutAQueryEndsTheSession(t *testing.T) {
 }
 
 // movePlanPlugin installs a MoveUpstream plan and, for some queries, a second plan.
+// It takes no more than limit bytes of input, unless that is zero.
 type movePlanPlugin struct {
 	moved bool
 	err   error
 	also  func(*plugin.QueryContext)
+	limit uint64
 	runs  int
+}
+
+func (p *movePlanPlugin) OnClientDataStrict(context.Context, *plugin.QueryContext, []byte) error {
+	return nil
+}
+
+func (p *movePlanPlugin) ClientDataReadLimit(*plugin.QueryContext) (uint64, bool) {
+	return p.limit, p.limit > 0
 }
 
 func (p *movePlanPlugin) OnQuery(_ context.Context, qctx *plugin.QueryContext) error {
@@ -883,6 +906,17 @@ func TestRelay_MoveUpstreamPlan(t *testing.T) {
 		requireQueries(t, "home", home, "q2 SELECT 1")
 		if got, want := later.take(), []string{"query q1", "abort q1", "complete", "query q2", "success q2", "complete"}; !slices.Equal(got, want) || p.runs != 1 {
 			t.Errorf("hooks = %q, want %q; the plan ran %d times", got, want, p.runs)
+		}
+	})
+	t.Run("with more input than a plugin takes", func(t *testing.T) {
+		c, _, _ := start(t, &movePlanPlugin{moved: true, limit: 8})
+		c.sendQuery("q1", "USE db2")
+		if err := c.codec.WriteRawPacket(encodeNamedClientData(t, "ext")); err != nil {
+			t.Fatal(err)
+		}
+		c.mustEnd("q1", "USE db2")
+		if _, exc, err := c.answer(); err != nil || exc == nil || !strings.Contains(exc.Message, "exceeds remaining payload limit 8") {
+			t.Fatalf("exception %v, err %v; want the limit of the plugin", exc, err)
 		}
 	})
 	for name, also := range map[string]func(*plugin.QueryContext){

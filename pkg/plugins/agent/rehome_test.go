@@ -641,12 +641,15 @@ func TestRehomer_LaterStatementsTakeNoStateBack(t *testing.T) {
 	}
 }
 
-// Only a failure that proves it takes a statement's state back. Its code alone
-// does not: ClickHouse has the one of a syntax error for the rows that it reads,
-// too, those of file('rows.values') say, after it has made the temporary table,
-// and throwIf raises any.
+// Only a failure that proves it takes a statement's state back. Its code does not,
+// and neither do words in its message: once ClickHouse has made the temporary table,
+// the query that fills it can fail with any code (throwIf) and with a syntax error
+// (formatQuery, or the rows of file('rows.values')), and ClickHouse goes on to quote
+// the expression that failed. Nor does the error of another server.
 func TestLeftNothing(t *testing.T) {
 	const whole, parts = true, false // whether the statement takes effect as a whole or not at all
+	const until258 = "Temporary tables cannot be inside a database. You should not specify a database for a temporary table."
+	const since259 = "Temporary objects (tables/views) cannot be inside a database. You should not specify a database for a temporary objects."
 	for _, tc := range []struct {
 		leaves              string
 		failed, syntaxError bool // what each of these failures proves
@@ -670,9 +673,13 @@ func TestLeftNothing(t *testing.T) {
 			{chproto.Exception{Code: 395, Message: "DB::Exception: Value passed to 'throwIf' function is non-zero"}, tc.failed},
 			{chproto.Exception{Code: 62, Message: "DB::Exception: Syntax error: failed at position 1 (CRAETE) (line 1, col 1): CRAETE"}, tc.syntaxError},
 			{chproto.Exception{Code: 62, Message: "DB::Exception: Cannot parse expression of type Int8 here: +)"}, tc.failed},
-			{chproto.Exception{Code: 442, Message: "DB::Exception: Temporary tables cannot be inside a database. You should not specify a database for a temporary table."}, tc.failed || tc.leaves == temporaryTable},
-			{chproto.Exception{Code: 442, Message: "DB::Exception: bad row: while executing 'FUNCTION throwIf(equals(number, 3), 'bad row', 442)'"}, tc.failed},
-			{chproto.Exception{Code: 395, Message: "DB::Exception: Syntax error: a number cannot be inside a database: while executing 'FUNCTION throwIf(...)'"}, tc.failed},
+			{chproto.Exception{Code: 62, Message: "DB::Exception: Syntax error: failed at position 1 (selec): selec 1. Expected one of: Query, EXPLAIN: while executing 'FUNCTION formatQuery(if(equals(number, 3), 'selec 1', 'select 1') :: 1) -> formatQuery(...) String : 3'"}, tc.failed},
+			{chproto.Exception{Code: 62, Message: "DB::Exception: Received from 127.0.0.2:9000. DB::Exception: Syntax error: failed at position 1 (selec): selec 1. Expected one of: Query, EXPLAIN"}, tc.failed},
+			{chproto.Exception{Code: 442, Message: "DB::Exception: " + until258}, tc.failed || tc.leaves == temporaryTable},
+			{chproto.Exception{Code: 442, Message: "DB::Exception: " + since259}, tc.failed || tc.leaves == temporaryTable},
+			{chproto.Exception{Code: 442, Message: "DB::Exception: " + since259 + ": while executing 'FUNCTION throwIf(equals(number, 3) :: 0, ...) UInt8 : 1'"}, tc.failed},
+			{chproto.Exception{Code: 442, Message: "DB::Exception: Value passed to 'throwIf' function is non-zero: while executing 'FUNCTION throwIf(equals(number, 3) :: 0, '" + until258 + "'_String :: 2, 442_Int32 :: 3) UInt8 : 1'"}, tc.failed},
+			{chproto.Exception{Code: 442, Message: "DB::Exception: Received from 127.0.0.2:9000. DB::Exception: " + until258}, tc.failed},
 			{chproto.Exception{Code: 403, Message: "DB::Exception: Cannot determine join keys"}, tc.failed},
 			{chproto.Exception{Code: 403, Message: "DB::Exception: no column 'rewriter rejected SQL (code=' or 'commitgate (': in JOIN ON"}, tc.failed},
 			{chproto.Exception{Code: 403, Message: "rewriter rejected SQL (code=UnsupportedStatement): statement is not supported"}, true},
@@ -694,6 +701,14 @@ func TestServerState(t *testing.T) {
 		"SET ROLE NONE":                                              "SET",
 		"SET a = 1, b = 2":                                           severalSettings,
 		"set profile = 'p'":                                          severalSettings, // all that p has
+		"SET `profile` = 'p'":                                        severalSettings,
+		"SET a = {'b': 1, 'c': 2}":                                   severalSettings, // it might be
+		"SET a = 'b, c' /* d, e */":                                  "SET",
+		"SET a = 'b\\', c'":                                          "SET",
+		"SET log_comment = 'profile'":                                "SET",
+		"SET log_profile_events = 1":                                 "SET",
+		"SET a = 1 /* /* */ ' */, b = 2 -- '":                        severalSettings, // comments nest
+		"SET a = #x":                                                 unread,
 		"begin":                                                      "BEGIN",
 		"START TRANSACTION":                                          "START",
 		"EXECUTE AS bob":                                             "EXECUTE",
@@ -712,6 +727,7 @@ func TestServerState(t *testing.T) {
 		"create or replace sql security none temporary view v as select 1": temporaryTable,
 		"SELECT 1 PARALLEL WITH SET a = 1":                                 statementChain,
 		"drop table t parallel /* c */\nwith use db":                       statementChain,
+		"SELECT 1 AS `a\\`b` PARALLEL WITH SET a = 1":                      statementChain,
 		"CREATE TEMPORARY TABLE t (x Int8) PARALLEL WITH DROP TABLE u":     statementChain,
 		"SELECT a FROM t GROUP BY a PARALLEL WITH WITH 1 AS x SELECT x":    statementChain,
 		"SELECT 1 FROM t GROUP BY parallel WITH CUBE PARALLEL WITH USE db": statementChain,

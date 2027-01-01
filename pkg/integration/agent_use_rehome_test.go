@@ -424,7 +424,10 @@ func TestAgent_ServerStateKeepsTheSession(t *testing.T) {
 			"(a temporary table, which its failed creation may have left)", "EXISTS TEMPORARY TABLE mine", 1},
 		{"a temporary table behind a comment in a comment", "CREATE /* /* */ */ TEMPORARY TABLE mine AS SELECT throwIf(number = 3) AS v FROM numbers(5)", 395,
 			"(a statement the agent cannot read, which failed but may have had an effect)", "EXISTS TEMPORARY TABLE mine", 1},
-		{"a temporary table whose creation failed with code 442", "CREATE TEMPORARY TABLE mine AS SELECT throwIf(number = 3, 'bad row', toInt32(442)) AS v FROM numbers(5) SETTINGS allow_custom_error_code_in_throwif = 1", 442,
+		// The code and the words with which ClickHouse makes no temporary table.
+		{"a temporary table whose creation failed with code 442", "CREATE TEMPORARY TABLE mine AS SELECT throwIf(number = 3, 'Temporary tables cannot be inside a database', toInt32(442)) AS v FROM numbers(5) SETTINGS allow_custom_error_code_in_throwif = 1", 442,
+			"(a temporary table, which its failed creation may have left)", "EXISTS TEMPORARY TABLE mine", 1},
+		{"a temporary table whose creation failed with a syntax error", "CREATE TEMPORARY TABLE mine AS SELECT formatQuery(if(number = 3, 'selec 1', 'select 1')) AS v FROM numbers(5)", 62,
 			"(a temporary table, which its failed creation may have left)", "EXISTS TEMPORARY TABLE mine", 1},
 		// The code of a housegate refusal, from ClickHouse, and without a stack
 		// trace: the table exists.
@@ -451,7 +454,8 @@ func TestAgent_ServerStateKeepsTheSession(t *testing.T) {
 	// no temporary table in a database, which is where some rewriters put it.
 	conn := n.session(t, n.dbA)
 	requireRefused(t, conn, "CREATE TEMPORARY TABLE default.mine AS SELECT toUInt64(7) AS v", 442)
-	requireRefused(t, conn, "SET compatibility = 'x'", 36)
+	requireRefused(t, conn, "SET compatibility = 'x, y'", 36)
+	requireRefused(t, conn, "CRAETE TABLE mine (v UInt64) ENGINE = Memory", 62)
 	mustSessionExec(t, conn, "USE "+n.dbB)
 	requireMarker(t, conn, "after USE "+n.dbB, 2)
 	requireMarker(t, n.session(t, n.dbB), "in a new session", 2)

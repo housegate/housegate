@@ -18,7 +18,6 @@ go_library(
         "//pkg/plugin",
         "//pkg/registry",
         "//pkg/sqlsurface",
-        "@com_github_clickhouse_ch_go//proto",
         "@com_github_ethereum_go_ethereum//common",
     ],
 )

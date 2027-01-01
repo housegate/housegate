@@ -1082,7 +1082,7 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 			switch {
 			case pkt != nil && pkt.Type != uint64(chproto.ClientDataCode) && pkt.Type != uint64(chproto.ClientScalar):
 				err = fmt.Errorf("client packet type %d exceeds its size limit: %w", pkt.Type, decErr)
-			case curQctx == nil:
+			case curQctx == nil && !dropsInput:
 				err = fmt.Errorf("client Data packet exceeds the %d-byte limit for input outside an admitted query: %w", refusedClientInputMaxBytes, decErr)
 			default:
 				err = fmt.Errorf("client Data packet exceeds remaining payload limit %d: %w", limit, decErr)
@@ -2051,24 +2051,24 @@ func (r *Relay) upstreamToClient(ctx context.Context) error {
 				continue
 			}
 		}
+		// The session may have left up during the read: RebindToPeer replaces the
+		// upstream codec and closes the old one (asynchronously) while
+		// clientToUpstream's OnQuery is pivoting the session to a peer, and a
+		// MoveUpstream plan does so while the query waits. A read error is then the
+		// intended close, and a packet that up sent before it answers no query that
+		// the client sent since: continue reading from the new upstream instead of
+		// tearing down the session.
+		if newUp := r.sess.Upstream(); newUp != nil && newUp != up {
+			_, logger := log.FromContext(ctx)
+			logger.Debugw("upstreamToClient: upstream replaced mid-read (USE rebind), continuing with new upstream",
+				"old_up_addr", upstreamAddr(up),
+				"new_up_addr", upstreamAddr(newUp),
+			)
+			continue
+		}
 		if err != nil {
 			if errors.Is(err, chproto.ErrUnsupportedResultType) && pkt != nil {
 				err = r.relayOpaqueResult(ctx, up, pkt)
-			}
-			// A non-EOF read error on the current upstream codec may have been
-			// caused by a planned rebind: RebindToPeer closes the old upstream
-			// codec (asynchronously) while clientToUpstream's OnQuery is
-			// pivoting the session to a peer. If the session now holds a
-			// different upstream codec, the close was intentional — continue
-			// reading from the new upstream instead of tearing down the
-			// session.
-			if newUp := r.sess.Upstream(); newUp != nil && newUp != up {
-				_, logger := log.FromContext(ctx)
-				logger.Debugw("upstreamToClient: upstream replaced mid-read (USE rebind), continuing with new upstream",
-					"old_up_addr", upstreamAddr(up),
-					"new_up_addr", upstreamAddr(newUp),
-				)
-				continue
 			}
 			if g := r.currentDeferredInput(); g != nil {
 				if !g.claimUpstreamLifecycle() {
@@ -2098,11 +2098,6 @@ func (r *Relay) upstreamToClient(ctx context.Context) error {
 				return io.EOF
 			}
 			return fmt.Errorf("upstream read packet: %w", err)
-		}
-		if current := r.sess.Upstream(); current != nil && current != up {
-			// The session has left up, whose connection is being closed. What up
-			// sent before that answers no query that the client sent since.
-			continue
 		}
 
 		// The packet decode boundary is the lifecycle arbitration boundary. Once
