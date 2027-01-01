@@ -242,7 +242,7 @@ func (s *sessionImpl) SwitchUpstream(ctx context.Context, newUp *chproto.Codec, 
 		closeNew()
 		return fmt.Errorf("%w: switch-upstream negotiated %d, client leg uses %d", ErrUpstreamRevisionTooLow, hs.rev, snap.ClientRevision)
 	}
-	if snap.Timezone != "" && hs.serverHello.Timezone != snap.Timezone {
+	if !snap.AcceptsTimezone(hs.serverHello.Timezone) {
 		closeNew()
 		return fmt.Errorf("%w: switch-upstream server timezone %q, client received %q", ErrUpstreamTimezoneMismatch, hs.serverHello.Timezone, snap.Timezone)
 	}

@@ -16,6 +16,7 @@ var (
 
 	// ErrUpstreamTimezoneMismatch refuses an upstream switch to a server whose
 	// ServerHello timezone differs from the one the client already received
-	// at its handshake: the client renders DateTime values with that timezone.
+	// at its handshake (SessionStateSnapshot.AcceptsTimezone): the client
+	// renders DateTime values with that timezone.
 	ErrUpstreamTimezoneMismatch = errors.New("chsession: upstream timezone differs from the client's server timezone")
 )
