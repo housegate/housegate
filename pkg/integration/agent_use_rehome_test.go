@@ -13,6 +13,7 @@ import (
 
 	"github.com/ClickHouse/ch-go/proto"
 	clickhouse "github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/ClickHouse/clickhouse-go/v2/ext"
 
 	housegate "github.com/housegate/housegate"
 	"github.com/housegate/housegate/pkg/auth"
@@ -285,7 +286,7 @@ func TestAgent_AUseThatCannotMoveLeavesTheSession(t *testing.T) {
 	}
 
 	// The refusal is server B's own.
-	requireRefused(t, conn, "USE "+n.dbB, chproto.CodePluginRefusal, "lacks read on database", n.dbB)
+	requireRefused(t, conn, "USE "+n.dbB, 403, "lacks read on database", n.dbB)
 	requireStayed(t)
 	requireRefused(t, conn, "USE "+n.dbDown, chproto.CodeNetworkError,
 		"cannot move the session to indexer 3", "connection refused", "reconnect with --database "+n.dbDown)
@@ -294,6 +295,30 @@ func TestAgent_AUseThatCannotMoveLeavesTheSession(t *testing.T) {
 	n.requireRows(t, n.dbA, 10)
 	if got := took(n.seenB, "SELECT") + took(n.seenB, "INSERT"); got != 0 {
 		t.Errorf("server B took %d statements of the session, want none but the USE", got)
+	}
+}
+
+// TestAgent_AUseWithAnExternalTable: a client may send external tables with any
+// statement. A USE has no use for them, and the session goes on after it.
+func TestAgent_AUseWithAnExternalTable(t *testing.T) {
+	n := startRehomeNetwork(t, "rehome_ext", registry.DbAuthOwner)
+	conn := n.session(t, n.dbA)
+	table, err := ext.NewTable("extra", ext.Column("v", "UInt64"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := table.Append(uint64(1)); err != nil {
+		t.Fatal(err)
+	}
+	ctx := clickhouse.Context(context.Background(), clickhouse.WithExternalTable(table))
+	for _, use := range []struct {
+		database string
+		marker   uint64
+	}{{n.dbA, 1}, {n.dbB, 2}, {n.dbA, 1}} { // the first USE moves nothing
+		if _, err := conn.ExecContext(ctx, "USE "+use.database); err != nil {
+			t.Fatalf("USE %s: %v", use.database, err)
+		}
+		requireMarker(t, conn, "after USE "+use.database, use.marker)
 	}
 }
 
@@ -365,7 +390,7 @@ func TestAgent_AStatementThatTheServerRefusedKeepsNothing(t *testing.T) {
 	n := startRehomeNetwork(t, "rehome_refused", registry.DbAuthOwner)
 	for _, statement := range []string{"SET max_threads = 3", "CREATE TEMPORARY TABLE mine AS SELECT toUInt64(7) AS v"} {
 		conn := n.session(t, n.dbA)
-		requireRefused(t, conn, statement, chproto.CodePluginRefusal)
+		requireRefused(t, conn, statement, 403)
 		mustSessionExec(t, conn, "USE "+n.dbB)
 		requireMarker(t, conn, "after USE "+n.dbB, 2)
 	}
@@ -391,6 +416,8 @@ func TestAgent_ServerStateKeepsTheSession(t *testing.T) {
 		{"a temporary table", "CREATE TEMPORARY TABLE mine AS SELECT toUInt64(7) AS v", 0, "(a temporary table)", "SELECT v FROM mine", 7},
 		{"a temporary table whose creation failed", "CREATE TEMPORARY TABLE mine AS SELECT throwIf(number = 3) AS v FROM numbers(5)", 395,
 			"(a temporary table, which its failed creation may have left)", "EXISTS TEMPORARY TABLE mine", 1},
+		{"a temporary table behind a comment in a comment", "CREATE /* /* */ */ TEMPORARY TABLE mine AS SELECT throwIf(number = 3) AS v FROM numbers(5)", 395,
+			"(a statement the agent cannot read)", "EXISTS TEMPORARY TABLE mine", 1},
 		// The code of a housegate refusal, from ClickHouse, and without a stack
 		// trace: the table exists.
 		{"a temporary table whose creation failed with code 403", "CREATE TEMPORARY TABLE mine (v UInt64) AS SELECT a.number FROM numbers(3) AS a LEFT JOIN numbers(3) AS b ON a.number", 403,
@@ -412,8 +439,10 @@ func TestAgent_ServerStateKeepsTheSession(t *testing.T) {
 		})
 	}
 
-	// Without state the same session moves, and the advice works.
+	// Without state the same session moves, and the advice works. ClickHouse makes
+	// no temporary table in a database, which is where some rewriters put it.
 	conn := n.session(t, n.dbA)
+	requireRefused(t, conn, "CREATE TEMPORARY TABLE default.mine AS SELECT toUInt64(7) AS v", 442)
 	mustSessionExec(t, conn, "USE "+n.dbB)
 	requireMarker(t, conn, "after USE "+n.dbB, 2)
 	requireMarker(t, n.session(t, n.dbB), "in a new session", 2)

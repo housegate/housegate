@@ -1048,13 +1048,15 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 		if prefetched := r.prefetchedClient; prefetched != nil {
 			r.prefetchedClient = nil
 			pkt, decErr = prefetched.pkt, prefetched.err
-		} else if curQctx == nil {
+		} else if curQctx == nil && (rejectedQctx == nil || rejectedQctx.MoveUpstream == nil) {
 			// No admitted query is consuming input: this is the stream
 			// before any query, after a rejected one, or between queries.
 			// Only an empty end-of-input block is legitimate here, so a
 			// block with rows is refused before its columns are decoded
 			// and compressed frames are held to a small budget. The
-			// sender may not have authenticated anything yet.
+			// sender may not have authenticated anything yet. A query that
+			// runMoveUpstream ended is different: nothing was wrong with the
+			// external tables that its client may have sent, which are dropped.
 			pkt, decErr = client.ReadPacketRefusingData(refusedClientInputMaxBytes, uint64(chproto.ClientQueryCode))
 		} else if enforceLimit {
 			pkt, decErr = client.ReadPacketWithDataLimit(limit, uint64(chproto.ClientQueryCode))
@@ -1201,7 +1203,7 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 					return err
 				}
 				if ended {
-					rejectedQctx = qctx // its terminator is still to be drained
+					rejectedQctx = qctx // its input is still to be drained
 					continue
 				}
 			}
@@ -1597,8 +1599,8 @@ func (r *Relay) clientToUpstream(ctx context.Context) error {
 // runMoveUpstream runs the MoveUpstream plan of qctx and reports whether the
 // query ended with it: completed on the server the session moved to, or failed
 // with an Exception. The client has its answer then, and the caller drains the
-// query's terminator. A query that has not ended is the caller's to forward. An
-// error means that the client is gone.
+// query's input. A query that has not ended is the caller's to forward, with its
+// input. An error means that the client is gone.
 //
 // Nothing reads the client meanwhile, as during the OnQuery chain: a Cancel sent
 // while the plan runs is read after the answer and finds no active query.
@@ -2072,6 +2074,11 @@ func (r *Relay) upstreamToClient(ctx context.Context) error {
 			}
 			return fmt.Errorf("upstream read packet: %w", err)
 		}
+		if current := r.sess.Upstream(); current != nil && current != up {
+			// The session has left up, whose connection is being closed. What up
+			// sent before that answers no query that the client sent since.
+			continue
+		}
 
 		// The packet decode boundary is the lifecycle arbitration boundary. Once
 		// EOS/Exception has been identified, claim upstream ownership before any
@@ -2452,7 +2459,7 @@ func compressionMode(c proto.Compression) string {
 // gets chproto.SeqUnspentSuffix exactly once — the only place it is rendered;
 // an unflagged refusal is rendered without it even when its text ends with it.
 func exceptionForPluginError(pluginErr error) *chproto.Exception {
-	exception := &chproto.Exception{Code: proto.Error(chproto.CodePluginRefusal), Name: "DB::Exception", Message: pluginErr.Error()}
+	exception := &chproto.Exception{Code: 403, Name: "DB::Exception", Message: pluginErr.Error()} // 403 = AUTHENTICATION_FAILED; generic plugin-reject
 	var clientErr *chproto.ClientError
 	if errors.As(pluginErr, &clientErr) {
 		exception.Code = proto.Error(clientErr.Code)

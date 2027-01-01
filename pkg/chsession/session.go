@@ -109,6 +109,9 @@ type sessionImpl struct {
 	// is closed at once, so a session closed mid-handshake (for example by
 	// a connection limit) cannot leak the upstream it was still dialing.
 	closed atomic.Bool
+	// closing is held to set closed, and by SwitchUpstreamConfirmed while the
+	// session moves: it is closed before the move or after it, never during.
+	closing sync.Mutex
 }
 
 // New wraps clientConn in a Codec and constructs a Session. No network
@@ -274,14 +277,17 @@ func (s *sessionImpl) SwitchUpstreamConfirmed(ctx context.Context, newUp *chprot
 		closeNew()
 		return err
 	}
+	s.closing.Lock()
+	defer s.closing.Unlock()
+	if s.closed.Load() {
+		closeNew()
+		return fmt.Errorf("%w: switch-upstream: session closed", ErrRebindDenied)
+	}
 	s.state.SetUpstreamHello(hs.upstreamHello)
 	// The relay opens its completion probes in it. The one the session had may
 	// not exist on this server.
 	s.state.SetDatabase(hello.Database)
 	s.swapAndCloseOld(newUp)
-	if s.closed.Load() { // and newUp with it
-		return fmt.Errorf("%w: switch-upstream: session closed", ErrRebindDenied)
-	}
 	return nil
 }
 
@@ -434,7 +440,9 @@ func (s *sessionImpl) swapAndCloseOld(newUp *chproto.Codec) {
 // Close tears down the session. Idempotent via sync.Once.
 func (s *sessionImpl) Close() error {
 	s.closeOnce.Do(func() {
+		s.closing.Lock()
 		s.closed.Store(true)
+		s.closing.Unlock()
 		if s.clientConn != nil {
 			_ = s.clientConn.Close()
 		}

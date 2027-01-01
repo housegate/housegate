@@ -17,7 +17,11 @@ import (
 	"github.com/housegate/housegate/pkg/network"
 	"github.com/housegate/housegate/pkg/plugin"
 	"github.com/housegate/housegate/pkg/plugins/agent"
+	"github.com/housegate/housegate/pkg/plugins/commitgate"
+	"github.com/housegate/housegate/pkg/plugins/rewrite"
 	"github.com/housegate/housegate/pkg/plugins/sessionstate"
+	"github.com/housegate/housegate/pkg/rewriter"
+	pb "github.com/housegate/rewriter-proto/gen/pb"
 )
 
 // The rehome tests run the agent's relay with its rehome plugin between a
@@ -166,7 +170,7 @@ func servesAs(name string, refuse func(q *chproto.Query) *chproto.ClientError) f
 		}
 		for {
 			q, ok := c.query()
-			if !ok || !c.data() {
+			if !ok || !c.input() {
 				return
 			}
 			if refuse != nil {
@@ -176,6 +180,20 @@ func servesAs(name string, refuse func(q *chproto.Query) *chproto.ClientError) f
 				}
 			}
 			c.endOfStream()
+		}
+	}
+}
+
+// input reads the input of a query to its end, as ClickHouse does before it runs
+// one.
+func (c *fakeConn) input() bool {
+	for {
+		pkt, err := c.codec.ReadPacket()
+		if err != nil || pkt.Type != uint64(chproto.ClientDataCode) {
+			return false
+		}
+		if end, err := chproto.ClientDataPacketIsEmpty(pkt.Raw, c.codec.Compression()); end || err != nil {
+			return end
 		}
 	}
 }
@@ -323,7 +341,7 @@ func TestRehome_TheOtherPluginsSeeAnOrdinaryQuery(t *testing.T) {
 	home = startFakeUpstream(t, servesAs("home", nil))
 	host = startFakeUpstream(t, servesAs("host", nil))
 	c = startRehomeRelay(t, home, host.addr, nil, &laterPlugin{refuse: "USE db2"})
-	c.mustFail("q1", "USE db2", chproto.CodePluginRefusal, "refused by a later plugin")
+	c.mustFail("q1", "USE db2", 403, "refused by a later plugin")
 	c.mustComplete("q2", "SELECT 1")
 	requireQueries(t, "home", home, "q2 SELECT 1")
 	if hellos, _ := host.seen(); len(hellos) != 0 {
@@ -337,6 +355,19 @@ func TestRehome_TheOtherPluginsSeeAnOrdinaryQuery(t *testing.T) {
 // statement failed, and a canceled statement may have taken effect.
 func TestRehome_WhichStatementsKeepTheSession(t *testing.T) {
 	const fill = "CREATE TEMPORARY TABLE t AS SELECT throwIf(number = 5) FROM numbers(10)"
+	refusedByTheRewriter := exceptionForPluginError(&rewriter.RejectedError{Code: pb.RewriteCode_UnsupportedStatement, Message: "statement is not supported"})
+	// As on a server with auth on, for a statement that the rewriter does not classify.
+	gate := commitgate.NewPlugin([]commitgate.Observer{network.NewPermissionCommitGateObserver(network.NewInMemoryNetworkState())})
+	refusedByTheCommitGate := exceptionForPluginError(gate.OnQuery(context.Background(), &plugin.QueryContext{}))
+	// The agent and the server may be of different versions, so these do not change.
+	for want, refusal := range map[string]*chproto.Exception{
+		"rewriter rejected SQL (code=UnsupportedStatement): statement is not supported":                                refusedByTheRewriter,
+		"commitgate (UNSPECIFIED): permission: rewriter did not classify statement (Unspecified); refusing to forward": refusedByTheCommitGate,
+	} {
+		if refusal.Message != want {
+			t.Errorf("the server refuses with %q, an agent of another version expects %q", refusal.Message, want)
+		}
+	}
 	for _, tc := range []struct {
 		name, statement string
 		failure         *chproto.Exception // how home ends it; nil: EndOfStream
@@ -351,17 +382,37 @@ func TestRehome_WhichStatementsKeepTheSession(t *testing.T) {
 		{name: "a temporary table whose creation failed", statement: fill,
 			failure: &chproto.Exception{Code: 395, Message: "DB::Exception: Value passed to 'throwIf' function is non-zero", Stack: "0. clickhouse"},
 			held:    "(a temporary table, which its failed creation may have left)"},
-		{name: "a temporary table that the server's housegate refused", statement: fill,
-			failure: exceptionForPluginError(errors.New("statement type not allowed"))},
+		{name: "a temporary table that the server's rewriter refused", statement: fill, failure: refusedByTheRewriter},
+		{name: "a temporary table that the server's commit gate refused", statement: fill, failure: refusedByTheCommitGate},
+		{name: "a temporary table that the server's rewriter put in a database", statement: fill,
+			failure: &chproto.Exception{Code: 442, Message: "DB::Exception: Temporary tables cannot be inside a database"}},
 		{name: "a SET beside a statement that failed", statement: "SELECT 1 PARALLEL WITH SET max_threads = 1",
 			failure: &chproto.Exception{Code: 80, Message: "DB::Exception: Query SELECT 1 can't be combined with other queries", Stack: "0. clickhouse"},
 			held:    "(a PARALLEL WITH statement)"},
-		{name: "a PARALLEL WITH that the server's housegate refused", statement: "SELECT 1 PARALLEL WITH SET max_threads = 1",
-			failure: exceptionForPluginError(errors.New("statement is not supported"))},
-		// Without a stack trace, which the client can turn off.
-		{name: "a temporary table whose creation failed with the code of such a refusal", statement: fill,
+		{name: "a PARALLEL WITH that the server's rewriter refused", statement: "SELECT 1 PARALLEL WITH SET max_threads = 1", failure: refusedByTheRewriter},
+		// 403 is the code of every plugin's refusal, and of an error of
+		// ClickHouse's own, whose text the server withholds when it cannot map
+		// it back.
+		{name: "a temporary table whose creation failed with the code of a refusal", statement: fill,
 			failure: &chproto.Exception{Code: 403, Message: "DB::Exception: Cannot determine join keys"},
 			held:    "(a temporary table, which its failed creation may have left)"},
+		{name: "a temporary table whose creation failed for a reason that the server withholds", statement: fill,
+			failure: &chproto.Exception{Code: 403, Message: rewrite.WithheldExceptionMessage},
+			held:    "(a temporary table, which its failed creation may have left)"},
+		{name: "a temporary table that the server refused in words the agent does not know", statement: fill,
+			failure: exceptionForPluginError(errors.New("no temporary tables today")),
+			held:    "(a temporary table, which its failed creation may have left)"},
+		{name: "a RESTORE that failed", statement: "RESTORE TEMPORARY TABLE t, TEMPORARY TABLE u FROM b",
+			failure: &chproto.Exception{Code: 608, Message: "DB::Exception: Cannot restore the table u because it already contains some data"},
+			held:    "(RESTORE)"},
+		{name: "a statement with a nested comment that failed", statement: "CREATE /* /* */ */ TEMPORARY TABLE t AS SELECT throwIf(number = 5) FROM numbers(10)",
+			failure: &chproto.Exception{Code: 395, Message: "DB::Exception: Value passed to 'throwIf' function is non-zero"},
+			held:    "(a statement the agent cannot read)"},
+		{name: "a statement that only ClickHouse knows and that failed", statement: "DECLARE x = (SELECT throwIf(1))",
+			failure: &chproto.Exception{Code: 395, Message: "DB::Exception: Value passed to 'throwIf' function is non-zero"},
+			held:    "(DECLARE)"},
+		{name: "a typo", statement: "CRAETE TABLE t (x Int8)", failure: &chproto.Exception{Code: 62, Message: "DB::Exception: Syntax error: failed at position 1 (CRAETE)"}},
+		{name: "a typo that the server's rewriter refused", statement: "CRAETE TABLE t (x Int8)", failure: refusedByTheRewriter},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := startFakeUpstream(t, func(c *fakeConn) {
@@ -493,34 +544,52 @@ func TestRehome_ReplicaFailoverFollowsTheMove(t *testing.T) {
 }
 
 // A move closes the connection that the session leaves, and the relay may see
-// that only once the client's next statement is under way at the host. It is no
-// failure of that statement: the statement runs once, and no replica gets it.
-func TestRehome_TheEndOfTheOldConnectionFailsNoLaterRead(t *testing.T) {
-	home := startFakeUpstream(t, servesAs("home", nil))
-	home.closing = make(chan struct{})
-	host := startFakeUpstream(t, func(c *fakeConn) {
-		if !c.hello("host") {
-			return
-		}
-		if _, ok := c.query(); !ok || !c.data() {
-			return
-		}
-		c.endOfStream()
-		if _, ok := c.query(); !ok || !c.data() {
-			return
-		}
-		close(home.closing)
-		c.endOfStream()
-		c.drain()
-	})
-	replica := startFakeUpstream(t, replicaServes)
-	f := &fakeFailover{candidates: []string{replica.addr}}
-	c := startRehomeRelay(t, home, host.addr, f)
-	c.mustComplete("q1", "USE db2")
-	c.mustComplete("q2", "SELECT 1")
-	requireNoFailover(t, f)
-	requireQueries(t, "host", host, "q1 USE db2", "q2 SELECT 1")
-	requireQueries(t, "replica", replica)
+// its end, or a last packet of its server, only once the client's next statement
+// is under way at the host. Neither says anything about that statement: it runs
+// once, no replica gets it, and the client gets the host's answer.
+func TestRehome_TheOldConnectionAnswersNoLaterStatement(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		goodbye bool
+	}{
+		{name: "it ends"},
+		{name: "its server sends an Exception first", goodbye: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			later := make(chan struct{}) // the next statement is under way
+			var home *fakeUpstream
+			home = startFakeUpstream(t, func(c *fakeConn) {
+				if !c.hello("home") {
+					return
+				}
+				<-later
+				if tc.goodbye {
+					c.exception(209, "DB::NetException: Timeout exceeded while reading from socket")
+				} else {
+					close(home.closing)
+				}
+				c.drain()
+			})
+			home.closing = make(chan struct{})
+			if tc.goodbye {
+				t.Cleanup(func() { close(home.closing) })
+			}
+			host := startFakeUpstream(t, servesAs("host", func(q *chproto.Query) *chproto.ClientError {
+				if q.ID == "q2" {
+					close(later)
+				}
+				return nil
+			}))
+			replica := startFakeUpstream(t, replicaServes)
+			f := &fakeFailover{candidates: []string{replica.addr}}
+			c := startRehomeRelay(t, home, host.addr, f)
+			c.mustComplete("q1", "USE db2")
+			c.mustComplete("q2", "SELECT 1")
+			requireNoFailover(t, f)
+			requireQueries(t, "host", host, "q1 USE db2", "q2 SELECT 1")
+			requireQueries(t, "replica", replica)
+		})
+	}
 }
 
 // After a failover the session is on a replica of db2. While the owner is
@@ -557,6 +626,69 @@ func TestRehome_AReplicaAnswersAUseOfItsDatabaseWhileTheOwnerIsDown(t *testing.T
 	c.mustComplete("q5", "USE db1")
 	c.mustComplete("q6", "SELECT 3")
 	requireQueries(t, "home", home, "q5 USE db1", "q6 SELECT 3")
+}
+
+// A USE of the session's own database is left to its server only when the host
+// has not got it: a server bills what it takes, even if its answer is lost.
+func TestRehome_AUseThatReachedTheHostGoesToNoOtherServer(t *testing.T) {
+	home := startFakeUpstream(t, servesAs("home", nil))
+	replica := startFakeUpstream(t, replicaServes)
+	host := startFakeUpstream(t, func(c *fakeConn) {
+		if !c.hello("host") {
+			return
+		}
+		for {
+			q, ok := c.query()
+			if !ok || !c.data() || q.ID == "q3" || strings.HasPrefix(q.Body, "SELECT") {
+				return
+			}
+			c.endOfStream()
+		}
+	})
+	c := startRehomeRelay(t, home, host.addr, &fakeFailover{candidates: []string{replica.addr}})
+	c.mustComplete("q1", "USE db2")
+	c.mustServe("q2", "SELECT 1") // from the replica
+	c.mustFail("q3", "USE db2", chproto.CodeNetworkError, "the session is unchanged")
+	c.mustServe("q4", "SELECT 2")
+	requireQueries(t, "host", host, "q1 USE db2", "q2 SELECT 1", "q3 USE db2")
+	requireQueries(t, "replica", replica, "q2 SELECT 1", "q4 SELECT 2")
+}
+
+// A client may send external tables with any query, a USE too. The USE reads
+// none of them, and the session goes on after it, wherever and however it ended.
+func TestRehome_AUseWithExternalTables(t *testing.T) {
+	for _, tc := range []struct {
+		name, use string
+		refusal   *chproto.ClientError // by the host
+		home      []string
+		host      []string
+	}{
+		{name: "that moves the session", use: "USE db2", host: []string{"q1 USE db2", "q2 SELECT 1"}},
+		{name: "that the host refuses", use: "USE db2", refusal: &chproto.ClientError{Code: chproto.CodeAccessDenied, Message: "no access"},
+			host: []string{"q1 USE db2"}, home: []string{"q2 SELECT 1"}},
+		{name: "that the session's server answers", use: "USE db1", home: []string{"q1 USE db1", "q2 SELECT 1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := startFakeUpstream(t, servesAs("home", nil))
+			host := startFakeUpstream(t, servesAs("host", func(*chproto.Query) *chproto.ClientError { return tc.refusal }))
+			c := startRehomeRelay(t, home, host.addr, nil)
+			c.sendQuery("q1", tc.use)
+			for range 2 {
+				if err := c.codec.WriteRawPacket(encodeNamedClientData(t, "ext")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.sendEmptyData()
+			if tc.refusal == nil {
+				c.mustEnd("q1", tc.use)
+			} else if _, exc, err := c.answer(); err != nil || exc == nil || exc.Message != tc.refusal.Message {
+				t.Fatalf("exception %v, err %v; want the host's refusal", exc, err)
+			}
+			c.mustComplete("q2", "SELECT 1")
+			requireQueries(t, "home", home, tc.home...)
+			requireQueries(t, "host", host, tc.host...)
+		})
+	}
 }
 
 // movePlanPlugin installs a MoveUpstream plan and, for some queries, a second plan.
@@ -621,7 +753,7 @@ func TestRelay_MoveUpstreamPlan(t *testing.T) {
 	t.Run("failed", func(t *testing.T) {
 		p := &movePlanPlugin{err: errors.New("no such host")}
 		c, later, home := start(t, p)
-		c.mustFail("q1", "USE db2", chproto.CodePluginRefusal, "no such host")
+		c.mustFail("q1", "USE db2", 403, "no such host")
 		c.mustComplete("q2", "SELECT 1")
 		requireQueries(t, "home", home, "q2 SELECT 1")
 		if got, want := later.take(), []string{"query q1", "abort q1", "complete", "query q2", "success q2", "complete"}; !slices.Equal(got, want) || p.runs != 1 {
@@ -645,7 +777,7 @@ func TestRelay_MoveUpstreamPlan(t *testing.T) {
 		t.Run(fmt.Sprintf("with %s", name), func(t *testing.T) {
 			p := &movePlanPlugin{moved: true, also: also}
 			c, _, home := start(t, p)
-			c.mustFail("q1", "USE db2", chproto.CodePluginRefusal, "conflicts with another")
+			c.mustFail("q1", "USE db2", 403, "conflicts with another")
 			c.mustComplete("q2", "SELECT 1")
 			requireQueries(t, "home", home, "q2 SELECT 1")
 			if p.runs != 0 {

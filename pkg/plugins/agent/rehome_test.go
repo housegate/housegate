@@ -593,12 +593,12 @@ func TestRehomer_AnAbortedStatementLeavesNoState(t *testing.T) {
 // statements after it.
 func TestRehomer_LaterStatementsTakeNoStateBack(t *testing.T) {
 	ctx := context.Background()
-	fails := func(sql string) func(*rehomeTest) {
+	fails := func(sql string, code proto.Error, message string) func(*rehomeTest) {
 		return func(r *rehomeTest) {
 			if _, err := r.send(sql); err != nil {
 				r.t.Fatal(err)
 			}
-			_ = r.rehomer.OnException(ctx, r.sess, &chproto.Exception{Code: 115, Message: "Unknown setting", Stack: "0. clickhouse"})
+			_ = r.rehomer.OnException(ctx, r.sess, &chproto.Exception{Code: code, Message: message})
 		}
 	}
 	isRefused := func(sql string) func(*rehomeTest) {
@@ -611,8 +611,10 @@ func TestRehomer_LaterStatementsTakeNoStateBack(t *testing.T) {
 		}
 	}
 	for name, later := range map[string]func(*rehomeTest){
-		"a SELECT fails":                    fails("SELECT 1"),
-		"another SET fails":                 fails("SET no_such_setting = 1"),
+		"a SELECT fails":                    fails("SELECT x", 47, "DB::Exception: Unknown expression identifier `x`"),
+		"a SELECT has a syntax error":       fails("SELECT )", 62, "DB::Exception: Syntax error"),
+		"the server refuses a SELECT":       fails("SELECT 1", 403, "rewriter rejected SQL (code=UnsupportedStatement): no"),
+		"another SET fails":                 fails("SET no_such_setting = 1", 115, "DB::Exception: Unknown setting"),
 		"a later plugin refuses a SELECT":   isRefused("SELECT 1"),
 		"a later plugin refuses a SET":      isRefused("SET max_threads = 2"),
 		"an earlier plugin refuses a SET":   func(r *rehomeTest) { r.rehomer.OnQueryAbort(ctx, r.query("SET max_threads = 2")) },
@@ -639,28 +641,86 @@ func TestRehomer_LaterStatementsTakeNoStateBack(t *testing.T) {
 	}
 }
 
+// Only a failure that proves it takes a statement's state back. A syntax error
+// does not: ClickHouse finds one in the rows that it reads, too, those of
+// file('rows.values') say, after it has made the temporary table.
+func TestLeftNothing(t *testing.T) {
+	const whole, parts = true, false // whether the statement takes effect as a whole or not at all
+	for _, tc := range []struct {
+		leaves              string
+		failed, syntaxError bool // what each of these failures proves
+	}{
+		{"SET", whole, whole},
+		{"BEGIN", whole, whole},
+		{"START", whole, whole},
+		{unfollowedUse, whole, whole},
+		{temporaryTable, parts, parts},
+		{statementChain, parts, parts},
+		{unreadable, parts, parts},
+		{"RESTORE", parts, parts},
+		{"EXECUTE", parts, parts},
+		{"CRAETE", parts, true}, // no statement at all
+	} {
+		for _, failure := range []struct {
+			exc  chproto.Exception
+			want bool
+		}{
+			{chproto.Exception{Code: 395, Message: "DB::Exception: Value passed to 'throwIf' function is non-zero"}, tc.failed},
+			{chproto.Exception{Code: 62, Message: "DB::Exception: Cannot parse expression of type Int8 here: +)"}, tc.syntaxError},
+			{chproto.Exception{Code: 442, Message: "DB::Exception: Temporary tables cannot be inside a database"}, tc.failed || tc.leaves == temporaryTable},
+			{chproto.Exception{Code: 403, Message: "DB::Exception: Cannot determine join keys"}, tc.failed},
+			{chproto.Exception{Code: 403, Message: "DB::Exception: no column 'rewriter rejected SQL (code=' or 'commitgate (': in JOIN ON"}, tc.failed},
+			{chproto.Exception{Code: 403, Message: "rewriter rejected SQL (code=UnsupportedStatement): statement is not supported"}, true},
+			{chproto.Exception{Code: 403, Message: "commitgate (UNSPECIFIED): permission: rewriter did not classify statement (Unspecified); refusing to forward"}, true},
+		} {
+			if got := leftNothing(tc.leaves, &failure.exc); got != failure.want {
+				t.Errorf("leftNothing(%q, %d %s) = %t", tc.leaves, failure.exc.Code, failure.exc.Message, got)
+			}
+		}
+	}
+}
+
 // The statements are those of ClickHouse 25.8 and 26.8: one for every word that
 // can start one there, and one for everything that a CREATE can make.
 func TestServerState(t *testing.T) {
 	const unread = "a statement the agent cannot read"
 	for sql, want := range map[string]string{
-		"set a = 1":                                                    "SET",
-		"SET ROLE NONE":                                                "SET",
-		"begin":                                                        "BEGIN",
-		"START TRANSACTION":                                            "START",
-		"EXECUTE AS bob":                                               "EXECUTE",
-		"RESTORE TEMPORARY TABLE t FROM b":                             "RESTORE",
-		"USE DATABASE db":                                              "a USE the agent cannot follow",
-		"USE {db:Identifier}":                                          "a USE the agent cannot follow",
-		"CREATE HYPOTHETICAL INDEX i ON t (a)":                         "CREATE HYPOTHETICAL",
-		"create /* c */ temporary table t (x Int8)":                    temporaryTable,
-		"CREATE OR REPLACE TEMPORARY TABLE t (x Int8)":                 temporaryTable,
-		"CREATE TEMPORARY VIEW v AS SELECT 1":                          temporaryTable,
-		"REPLACE TEMPORARY TABLE t (x Int8)":                           temporaryTable,
-		"ATTACH TEMPORARY TABLE t (x Int8)":                            temporaryTable,
-		"SELECT 1 PARALLEL WITH SET a = 1":                             statementChain,
-		"drop table t parallel /* c */\nwith use db":                   statementChain,
-		"CREATE TEMPORARY TABLE t (x Int8) PARALLEL WITH DROP TABLE u": statementChain,
+		"set a = 1":                                                  "SET",
+		"SET ROLE NONE":                                              "SET",
+		"begin":                                                      "BEGIN",
+		"START TRANSACTION":                                          "START",
+		"EXECUTE AS bob":                                             "EXECUTE",
+		"RESTORE TEMPORARY TABLE t FROM b":                           "RESTORE",
+		"USE DATABASE db":                                            "a USE the agent cannot follow",
+		"USE {db:Identifier}":                                        "a USE the agent cannot follow",
+		"BACKUP TABLE t TO Memory('b')":                              "BACKUP",
+		"SNAPSHOT TABLE t TO Memory('b')":                            "SNAPSHOT",
+		"CREATE HYPOTHETICAL INDEX i ON t (a)":                       "CREATE HYPOTHETICAL",
+		"create /* c */ temporary table t (x Int8)":                  temporaryTable,
+		"CREATE OR REPLACE TEMPORARY TABLE t (x Int8)":               temporaryTable,
+		"CREATE TEMPORARY VIEW v AS SELECT 1":                        temporaryTable,
+		"REPLACE TEMPORARY TABLE t (x Int8)":                         temporaryTable,
+		"ATTACH TEMPORARY TABLE t (x Int8)":                          temporaryTable,
+		"CREATE DEFINER = CURRENT_USER TEMPORARY VIEW v AS SELECT 1": temporaryTable,
+		"create or replace sql security none temporary view v as select 1": temporaryTable,
+		"SELECT 1 PARALLEL WITH SET a = 1":                                 statementChain,
+		"drop table t parallel /* c */\nwith use db":                       statementChain,
+		"CREATE TEMPORARY TABLE t (x Int8) PARALLEL WITH DROP TABLE u":     statementChain,
+		"SELECT 1. PARALLEL WITH (SELECT 2)":                               statementChain,
+		"SELECT a FROM t GROUP BY a PARALLEL WITH WITH 1 AS x SELECT x":    statementChain,
+		"DROP TABLE by PARALLEL WITH SET a = 1":                            statementChain,
+		"SET a = 1 PARALLEL WITH totals":                                   statementChain, // a SELECT, with implicit_select
+		// An INSERT whose text has no rows can be part of one.
+		"INSERT INTO t SELECT format FROM u PARALLEL WITH SET a = 1":                       statementChain,
+		"INSERT INTO t FROM format SELECT a, b PARALLEL WITH SET a = 1":                    statementChain,
+		"INSERT INTO format SELECT 1 PARALLEL WITH SET a = 1":                              statementChain,
+		"INSERT INTO TABLE format SELECT 1 PARALLEL WITH SET a = 1":                        statementChain,
+		"INSERT INTO FUNCTION f('x') PARTITION BY format SELECT 1 PARALLEL WITH SET a = 1": statementChain,
+		"INSERT INTO t FORMAT CSV PARALLEL WITH SET a = 1":                                 statementChain,
+		"INSERT INTO t (a, b) FORMAT CSV /* c */\nparallel with set a = 1":                 statementChain,
+		"INSERT INTO t FORMAT CSV SETTINGS a = 1 PARALLEL WITH SET b = 1":                  statementChain, // allow_settings_after_format_in_insert
+		"INSERT INTO t FORMAT CSV /* /* */ */ PARALLEL WITH SET a = 1":                     statementChain,
+		"DESCRIBE TABLE t FORMAT CSV x PARALLEL WITH SET a = 1":                            statementChain, // only an INSERT has rows
 
 		// What the agent does not know, or cannot read, may be anything.
 		"DECLARE x = 1":                       "DECLARE",
@@ -678,10 +738,10 @@ func TestServerState(t *testing.T) {
 	for _, sql := range []string{
 		"", "SELECT 1", "(SELECT 1)", "FROM t SELECT x", "WITH 1 AS x SELECT x", "INSERT INTO t VALUES (1)",
 		"SELECT /* /* */ */ 1", // the first word is enough
-		"ALTER TABLE t DELETE WHERE 1", "BACKUP TABLE t TO b", "CHECK TABLE t", "COMMIT", "COPY t TO 'f'", "DELETE FROM t WHERE 1",
+		"ALTER TABLE t DELETE WHERE 1", "CHECK TABLE t", "COMMIT", "COPY t TO 'f'", "DELETE FROM t WHERE 1",
 		"DESC t", "DESCRIBE TABLE t", "DETACH TABLE t", "DROP TABLE t", "EXCHANGE TABLES t AND u", "EXISTS t", "EXPLAIN SELECT 1",
 		"GRANT SELECT ON t TO bob", "KILL QUERY WHERE 1", "MOVE USER bob TO s", "OPTIMIZE TABLE t", "RENAME TABLE t TO u",
-		"REVOKE SELECT ON t FROM bob", "ROLLBACK", "SHOW TABLES", "SNAPSHOT TABLE t TO b", "SYSTEM START MERGES", "TRUNCATE TABLE t",
+		"REVOKE SELECT ON t FROM bob", "ROLLBACK", "SHOW TABLES", "SYSTEM START MERGES", "TRUNCATE TABLE t",
 		"UNDROP TABLE t", "UPDATE t SET x = 1 WHERE 1", "WATCH v",
 		"CREATE TABLE temporary (x Int8)", "CREATE TABLE IF NOT EXISTS t (x Int8)", "CREATE OR REPLACE TABLE temporary AS t",
 		"REPLACE TABLE t (x Int8)", "ATTACH TABLE t", "CREATE DATABASE d", "CREATE DEFINER = bob VIEW v AS SELECT 1",
@@ -693,6 +753,10 @@ func TestServerState(t *testing.T) {
 		// The words of a chain in other places.
 		"SELECT 'PARALLEL WITH', parallel /* PARALLEL WITH */ FROM t -- PARALLEL WITH", "WITH 1 AS parallel SELECT parallel",
 		"SELECT 1 SETTINGS max_parallel_replicas = 2", "SELECT `parallel` WITH TOTALS",
+		"SELECT v AS parallel, count() FROM t GROUP BY parallel WITH TOTALS", "SELECT a AS parallel FROM t GROUP BY b, parallel with rollup",
+		"SELECT count() FROM t GROUP BY t.parallel WITH CUBE", "SELECT v AS parallel FROM t ORDER BY parallel WITH FILL",
+		"INSERT INTO t FORMAT CSV\n1,parallel with\n", "insert into table t format TSV it's done in parallel with the rest\n",
+		"INSERT INTO db.`t` /* c */ (a, `b)`, \"c\".d) FORMAT Values (1, 'x') parallel with nothing",
 	} {
 		if got := serverState(sql); got != "" {
 			t.Errorf("serverState(%q) = %q, want none", sql, got)
@@ -710,15 +774,16 @@ func TestRehomer_AUseOfTheSessionsOwnDatabase(t *testing.T) {
 		r.rehomer.Selector.Databases = &failingHosting{err: errors.New("network state unreachable")}
 	}
 	for _, tc := range []struct {
-		name, database string
-		change         func(r *rehomeTest)
-		stateful       int32 // the code for a session with state
+		name, database, timezone string
+		change                   func(r *rehomeTest)
+		stateful                 int32 // the code for a session with state
 	}{
-		{"the host is down", "db3", nil, chproto.CodeQueryIsProhibited},
-		{"the lookup fails", "db2", failLookups, chproto.CodeNetworkError},
+		{"the host is down", "db3", "UTC", nil, chproto.CodeQueryIsProhibited},
+		{"the host has another timezone", "db2", "Asia/Tokyo", nil, chproto.CodeQueryIsProhibited},
+		{"the lookup fails", "db2", "UTC", failLookups, chproto.CodeNetworkError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newRehomeTest(t, startFakeHost(t, "UTC", acceptAll))
+			r := newRehomeTest(t, startFakeHost(t, tc.timezone, acceptAll))
 			r.sess.State().SetLogicalDatabase(tc.database)
 			if tc.change != nil {
 				tc.change(r)
@@ -757,6 +822,13 @@ func TestRehomer_AUseOfTheSessionsOwnDatabase(t *testing.T) {
 	r.sess.State().SetLogicalDatabase("db2")
 	_, err := r.send("USE db2")
 	requireRefused(t, err, chproto.CodeAccessDenied, "no access")
+
+	// The host may have run, and billed, a USE whose answer is lost: the server
+	// that the session is on does not get it too.
+	r = newRehomeTest(t, startFakeHost(t, "UTC", func(*chproto.Query) error { return errHangUp }))
+	r.sess.State().SetLogicalDatabase("db2")
+	_, err = r.send("USE db2")
+	requireRefused(t, err, chproto.CodeNetworkError, "read the answer to USE", "the session is unchanged")
 }
 
 func TestRehomer_CloseForgetsTheSession(t *testing.T) {

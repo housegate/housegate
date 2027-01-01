@@ -9,11 +9,16 @@ import (
 // clients already treat it as retryable.
 const CodeTooManyParts int32 = 252
 
-// CodePluginRefusal is the code of a plugin's plain error, one without a
-// ClientError: the query was refused before it ran. ClickHouse itself uses 403
-// for INVALID_JOIN_ON_EXPRESSION, with a message that starts with DB::Exception
-// like all of its own.
-const CodePluginRefusal int32 = 403
+// How the messages of two refusals start that a server makes before a statement
+// reaches ClickHouse: the rewriter's (rewriter.RejectedError) and the commit
+// gate's. Their code, 403, is also one of ClickHouse's own errors, whose messages
+// start with DB::Exception. An agent takes a message with such a start for the
+// proof that the statement never ran, whatever the version of the server, so
+// neither may change.
+const (
+	RewriterRefusalPrefix   = "rewriter rejected SQL (code="
+	CommitGateRefusalPrefix = "commitgate ("
+)
 
 // ClickHouse error codes a plugin may give a ClientError. None of them is the
 // 252 back-pressure or the 403 generic plugin rejection, and neither ClickHouse

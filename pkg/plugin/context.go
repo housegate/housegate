@@ -217,7 +217,8 @@ type QueryContext struct {
 	//     treats it like a rejection by the OnQuery chain.
 	//
 	// It fits a statement without input and without a result, such as a USE:
-	// Relay drops the client's terminating empty Data block and runs no input
+	// once the plan has ended the query, Relay drops what the client sent with
+	// it (external tables, the terminating empty Data block) and runs no input
 	// hook. It is mutually exclusive with every other plan of this struct.
 	MoveUpstream func(ctx context.Context) (moved bool, err error)
 

@@ -167,6 +167,8 @@ agent can bring a session to the other host.
 - `TestAgent_AUseThatCannotMoveLeavesTheSession` — the host refuses the
   account, or cannot be reached: the `USE` fails with the reason and the
   session goes on, on the same ClickHouse connection.
+- `TestAgent_AUseWithAnExternalTable` — a client sends an external table with
+  the `USE`: the session goes on after it, whether it moved or not.
 - `TestAgent_AMoveIsBilledAsOneStatement` — the host takes the `USE` once:
   one balance check, one usage report.
 - `TestAgent_ACanceledUseIsAnswered` — a client that cancels the `USE` while

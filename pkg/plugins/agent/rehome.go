@@ -162,13 +162,19 @@ func (h *Rehomer) cannotMove(ctx context.Context, db string, stays bool, code in
 func (h *Rehomer) move(ctx context.Context, qctx *plugin.QueryContext, db string, host Choice, stays bool) (moved bool, err error) {
 	sess := qctx.Session
 	from := upstreamAddress(sess.Upstream())
-	err = h.switchTo(ctx, sess, db, host.Addr(), qctx.Query)
+	sent := false
+	err = h.switchTo(ctx, sess, db, host.Addr(), func(up *chproto.Codec) error {
+		sent = true
+		return complete(up, qctx.Query)
+	})
 	var refusal *chproto.ClientError
 	switch {
 	case errors.As(err, &refusal): // the host's own
 		return false, refusal
 	case err != nil:
-		return false, h.cannotMove(ctx, db, stays, chproto.CodeNetworkError, fmt.Sprintf(
+		// The host may have run a USE that it got, and billed it. No other server
+		// gets the USE then.
+		return false, h.cannotMove(ctx, db, stays && !sent, chproto.CodeNetworkError, fmt.Sprintf(
 			"USE %s: cannot move the session to indexer %d (%s), which hosts the database: %v; the session is unchanged; reconnect with --database %s",
 			db, host.IndexerId, host.Addr(), err, db))
 	}
@@ -179,9 +185,8 @@ func (h *Rehomer) move(ctx context.Context, qctx *plugin.QueryContext, db string
 }
 
 // switchTo opens the session in db on the housegate at addr and switches to it
-// once that housegate has completed use. A *chproto.ClientError is its refusal
-// of use.
-func (h *Rehomer) switchTo(ctx context.Context, sess chsession.Session, db, addr string, use *chproto.Query) error {
+// once use has run there. It returns the error of use as it is.
+func (h *Rehomer) switchTo(ctx context.Context, sess chsession.Session, db, addr string, use func(*chproto.Codec) error) error {
 	hello := sess.State().UpstreamHello() // a clone
 	switcher, ok := sess.(chsession.ConfirmedSwitcher)
 	if hello == nil || !ok {
@@ -195,7 +200,7 @@ func (h *Rehomer) switchTo(ctx context.Context, sess chsession.Session, db, addr
 		return err
 	}
 	return switcher.SwitchUpstreamConfirmed(ctx, up, hello, func(_ context.Context, up *chproto.Codec) error {
-		return complete(up, use)
+		return use(up)
 	})
 }
 
@@ -252,18 +257,15 @@ func (h *Rehomer) OnQuerySuccess(_ context.Context, sess chsession.Session, quer
 	st.last = rehomeStatement{}
 }
 
-// OnException takes back the state of a statement that failed, unless ClickHouse
-// may have kept it: the table of a CREATE ... AS SELECT whose SELECT failed, or
-// what the other statements of a PARALLEL WITH did. Only a refusal by the server's
-// housegate shows that the statement never reached ClickHouse.
+// OnException takes back the state of a statement whose failure shows that it
+// left none.
 func (h *Rehomer) OnException(_ context.Context, sess chsession.Session, exc *chproto.Exception) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	st := h.state(sess.ID())
-	refusedByHousegate := int32(exc.Code) == chproto.CodePluginRefusal && !strings.HasPrefix(exc.Message, "DB::Exception")
 	switch leaves := st.last.leaves; {
 	case leaves == "": // and what an earlier statement left stays
-	case refusedByHousegate || (leaves != temporaryTable && leaves != statementChain):
+	case leftNothing(leaves, exc):
 		st.holds = ""
 	case leaves == temporaryTable:
 		st.holds = temporaryTable + ", which its failed creation may have left"
@@ -308,20 +310,53 @@ func (h *Rehomer) state(id int64) *rehomeState {
 	return st
 }
 
-// The states (serverState) that a statement can leave although it failed.
+// States that serverState names by more than the statement's first words.
 const (
 	temporaryTable = "a temporary table"
 	statementChain = "a PARALLEL WITH statement"
+	unfollowedUse  = "a USE the agent cannot follow"
+	unreadable     = "a statement the agent cannot read"
 )
+
+// Error codes of ClickHouse.
+const (
+	codeSyntaxError         = 62  // SYNTAX_ERROR
+	codeTemporaryInDatabase = 442 // BAD_DATABASE_FOR_TEMPORARY_TABLE
+)
+
+// leftNothing reports whether exc, which ended a statement, shows that nothing
+// is left of leaves, the state that the statement can leave (serverState).
+// ClickHouse keeps what some statements did before they failed: the table of a
+// CREATE ... AS SELECT, the first of the tables of a RESTORE, the other statements
+// of a PARALLEL WITH.
+func leftNothing(leaves string, exc *chproto.Exception) bool {
+	if strings.HasPrefix(exc.Message, chproto.RewriterRefusalPrefix) || strings.HasPrefix(exc.Message, chproto.CommitGateRefusalPrefix) {
+		return true // the statement did not reach ClickHouse
+	}
+	switch leaves {
+	case "SET", "BEGIN", "START", unfollowedUse:
+		return true // these take effect as a whole or not at all
+	case temporaryTable:
+		// A server's rewriter may put the table in a database. ClickHouse makes no
+		// temporary table there.
+		return exc.Code == codeTemporaryInDatabase
+	case statementChain, unreadable, "RESTORE", "EXECUTE":
+		return false
+	}
+	// A statement the agent does not know is, more often than not, a typo.
+	return exc.Code == codeSyntaxError
+}
 
 // What leaves nothing in the server's session: statements, by their first word,
 // and what a CREATE, an ATTACH or a REPLACE makes. These are all the words that
-// ClickHouse 25.8 and 26.8 take in these places, except those that serverState
-// names as state.
+// ClickHouse 25.8 and 26.8 take in these places, except those of the statements
+// that write to its session context: settings, query parameters, roles, the user,
+// the database, temporary tables and views, hypothetical indexes, a transaction,
+// and backups TO Memory(...).
 var (
-	harmlessStatements = strings.Fields(`ALTER BACKUP CHECK COMMIT COPY DELETE DESC DESCRIBE DETACH
-		DROP EXCHANGE EXISTS EXPLAIN FROM GRANT INSERT KILL MOVE OPTIMIZE RENAME REVOKE ROLLBACK
-		SELECT SHOW SNAPSHOT SYSTEM TRUNCATE UNDROP UPDATE WATCH WITH`)
+	harmlessStatements = strings.Fields(`ALTER CHECK COMMIT COPY DELETE DESC DESCRIBE DETACH DROP
+		EXCHANGE EXISTS EXPLAIN FROM GRANT INSERT KILL MOVE OPTIMIZE RENAME REVOKE ROLLBACK SELECT
+		SHOW SYSTEM TRUNCATE UNDROP UPDATE WATCH WITH`)
 	harmlessObjects = strings.Fields(`DATABASE DEFINER DICTIONARY FUNCTION HANDLER INDEX LIVE MASKING
 		MATERIALIZED NAMED POLICY PROFILE QUOTA RESOURCE ROLE ROW SETTINGS SQL TABLE UNIQUE USER VIEW
 		WINDOW WORKLOAD`)
@@ -334,7 +369,6 @@ var (
 // move loses nothing. A USE gets here only when ParseUseDatabaseStrict does not
 // take it (USE DATABASE db), so the database it selects is unknown.
 func serverState(sql string) string {
-	const unreadable = "a statement the agent cannot read"
 	if chain, err := isChain(sql); err != nil {
 		return unreadable
 	} else if chain {
@@ -347,7 +381,7 @@ func serverState(sql string) string {
 	case len(words) == 0 || slices.Contains(harmlessStatements, words[0]): // (SELECT 1) starts with no word
 		return ""
 	case words[0] == "USE":
-		return "a USE the agent cannot follow"
+		return unfollowedUse
 	case words[0] != "CREATE" && words[0] != "ATTACH" && words[0] != "REPLACE":
 		return words[0]
 	}
@@ -362,7 +396,10 @@ func serverState(sql string) string {
 	switch {
 	case len(object) == 0:
 		return words[0]
-	case object[0] == "TEMPORARY":
+	case object[0] == "TEMPORARY",
+		// CREATE DEFINER = ... SQL SECURITY ... TEMPORARY VIEW. Another view that
+		// has the word counts too.
+		(object[0] == "DEFINER" || object[0] == "SQL") && strings.Contains(strings.ToUpper(sql), "TEMPORARY"):
 		return temporaryTable
 	case slices.Contains(harmlessObjects, object[0]):
 		return ""
@@ -372,24 +409,70 @@ func serverState(sql string) string {
 
 // isChain reports whether sql is several statements in one, <statement> PARALLEL
 // WITH <statement>. Any statement can be part of it, a SET or a USE too, and has
-// its effect even if another one fails.
+// its effect even if another one fails. A column may be called parallel as well:
+// GROUP BY parallel WITH TOTALS is no chain.
 func isChain(sql string) (bool, error) {
-	if !strings.Contains(strings.ToUpper(sql), "PARALLEL") {
+	if !strings.Contains(strings.ToUpper(sql), "PARALLEL") || carriesRows(sql) {
 		return false, nil // without reading all of it
 	}
 	surfaces, err := sqlsurface.ScanWith(sql, sqlsurface.Options{AllowStringEscapes: true, DecodeIdentifierEscapes: true})
 	if err != nil {
 		return false, err
 	}
-	isWord := func(t sqlsurface.Token, word string) bool {
-		return t.Kind == sqlsurface.TokenWord && strings.EqualFold(t.Text, word)
+	// is reports whether the token at i is one of texts, unquoted.
+	is := func(i int, texts ...string) bool {
+		if i < 0 || i >= len(surfaces.Tokens) {
+			return false
+		}
+		token := surfaces.Tokens[i]
+		return (token.Kind == sqlsurface.TokenWord || token.Kind == sqlsurface.TokenPunct) &&
+			slices.ContainsFunc(texts, func(text string) bool { return strings.EqualFold(token.Text, text) })
 	}
-	for i, token := range surfaces.Tokens {
-		if i > 0 && isWord(surfaces.Tokens[i-1], "PARALLEL") && isWord(token, "WITH") {
+	for i := range surfaces.Tokens {
+		if !is(i, "PARALLEL") || !is(i+1, "WITH") {
+			continue
+		}
+		if isColumn := is(i-1, "BY", ",", ".") && is(i+2, "TOTALS", "ROLLUP", "CUBE", "FILL"); !isColumn {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// carriesRows reports whether sql is INSERT INTO <table> [(<columns>)] FORMAT
+// <name> with rows after it. They are no SQL, and whatever they say, no statement
+// follows them. It says no to an INSERT of any other form, whose rows, if it has
+// some, are then read as SQL.
+func carriesRows(sql string) bool {
+	s := sqlsurface.Scanner{SQL: sql}
+	is := func(text string) bool {
+		word, _, err := s.BareWord()
+		return err == nil && strings.EqualFold(word, text)
+	}
+	names := func() bool { // one or more, db.t or a, b
+		for {
+			if _, _, ok, err := s.Identifier(); !ok || err != nil || s.Skip() != nil {
+				return false
+			}
+			if !s.Take('.') && !s.Take(',') {
+				return true
+			}
+		}
+	}
+	if !is("INSERT") || !is("INTO") {
+		return false
+	}
+	if start := s.Pos; !is("TABLE") { // INTO [TABLE]
+		s.Pos = start
+	}
+	if !names() || s.Take('(') && (!names() || !s.Take(')')) || !is("FORMAT") {
+		return false
+	}
+	if _, ok, err := s.BareWord(); !ok || err != nil { // the format
+		return false
+	}
+	next, _, err := s.BareWord()
+	return err == nil && !strings.EqualFold(next, "PARALLEL") && !strings.EqualFold(next, "SETTINGS")
 }
 
 // withoutDatabase returns a copy of settings without the database setting.
